@@ -46,18 +46,6 @@ Code comments and lint or type suppressions follow `$no-comments`. Keep legal no
 
 ## Agent skills
 
-### Issue tracker
-
-Track each feature locally under `.scratch/<feature>/`: the spec at `spec.md` and one ticket per file at `issues/<NN>-<slug>.md`, numbered from `01`. Record triage state in a `Status:` line near the top and blockers in a `Blocked by:` line. Append discussion under a `## Comments` heading at the bottom.
-
-### Triage labels
-
-Use the five canonical triage labels as written: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, and `wontfix`.
-
-### Domain vocabulary
-
-Before exploring the codebase, read the root `GLOSSARY.md`, and use its terms in issues, tests, and code. Record decisions in code, executable checks, `README.md`, or this file.
-
 ### UI review
 
 Before preparing or reviewing a UI refactor, read `.agents/skills/review-krab-ui/SKILL.md`; its handoff defines shared evidence and independent visual review.
