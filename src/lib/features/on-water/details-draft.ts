@@ -3,6 +3,7 @@ import {
   SPECIES,
   type Catch,
   type Drop,
+  type DropDetails,
   type DropEdit,
   type Fate,
   type Kind,
@@ -24,11 +25,11 @@ export const emptyDraft = (): DetailsDraft => ({
   notes: ''
 });
 
-export const draftOf = (drop: Drop): DetailsDraft => ({
-  label: drop.label,
-  bait: drop.bait,
-  depth: drop.depthFt === null ? '' : String(drop.depthFt),
-  notes: drop.notes
+export const draftOf = (details: DropDetails): DetailsDraft => ({
+  label: details.label,
+  bait: details.bait,
+  depth: details.depthFt === null ? '' : String(details.depthFt),
+  notes: details.notes
 });
 
 export type CatchCount = `${Species}-${Fate}`;
@@ -56,7 +57,9 @@ export type GearDraft = {
   baitQuery: string;
 };
 
-export type InvalidField = 'bait' | 'depth' | CatchCount;
+type InvalidDetail = 'bait' | 'depth';
+
+export type InvalidField = InvalidDetail | CatchCount;
 
 export type CheckedDraft =
   | { valid: true; edit: DropEdit; kind: Kind | null }
@@ -100,26 +103,46 @@ const catchOf = (
   };
 };
 
-export const checkDraft = (draft: GearDraft, stored: Kind): CheckedDraft => {
-  const searching = baitKey(draft.baitQuery) !== '';
-  const depth = depthOf(draft.details.depth);
-  const recorded = catchOf(draft.catch);
-  if (!searching && depth && recorded.valid) {
-    const { label, bait, notes } = draft.details;
+export type DetailsCheck =
+  | { valid: true; details: DropDetails }
+  | { valid: false; invalid: InvalidDetail[] };
+
+export const checkDetails = (
+  details: DetailsDraft,
+  baitQuery: string
+): DetailsCheck => {
+  const searching = baitKey(baitQuery) !== '';
+  const depth = depthOf(details.depth);
+  if (!searching && depth) {
+    const { label, bait, notes } = details;
     return {
       valid: true,
-      edit: {
-        details: { label, bait, depthFt: depth.depthFt, notes },
-        catch: recorded.catch
-      },
-      kind: draft.kind === stored ? null : draft.kind
+      details: { label, bait, depthFt: depth.depthFt, notes }
     };
   }
   return {
     valid: false,
     invalid: [
       ...(searching ? (['bait'] as const) : []),
-      ...(depth ? [] : (['depth'] as const)),
+      ...(depth ? [] : (['depth'] as const))
+    ]
+  };
+};
+
+export const checkDraft = (draft: GearDraft, stored: Kind): CheckedDraft => {
+  const details = checkDetails(draft.details, draft.baitQuery);
+  const recorded = catchOf(draft.catch);
+  if (details.valid && recorded.valid) {
+    return {
+      valid: true,
+      edit: { details: details.details, catch: recorded.catch },
+      kind: draft.kind === stored ? null : draft.kind
+    };
+  }
+  return {
+    valid: false,
+    invalid: [
+      ...(details.valid ? [] : details.invalid),
       ...(recorded.valid ? [] : recorded.invalid)
     ]
   };

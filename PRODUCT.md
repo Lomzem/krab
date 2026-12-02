@@ -27,11 +27,11 @@ Offline-first, on-water crabbing log that works with wet hands and weak or absen
 
 ## Capabilities and Constraints
 
-- **Core workflows:** On Water tabs (`Map`, `Gear`, `Past trips`), one-tap `Drop` (Pot or Net) with Undo, map pins and overlap grouping, nearest-gear indicator, map filtering (collected, past trips, time labels, day filters), Gear sheet (Collect, Catch kept/released for Dungeness and Rock, Depth, Label, Bait with saved reuse, Notes, Drop again, Show on map, Undo collect, Delete drop), Compass heading cue, End trip confirmation, Past trips map and catch review.
+- **Core workflows:** On Water tabs (`Map`, `Gear`, `Past trips`), one-tap `Drop` (Pot or Net) with Undo, `Next drop` sheet to prepare the next drop's Label, Bait, Depth and Notes before the tap, map pins and overlap grouping, nearest-gear indicator, map filtering (collected, past trips, time labels, day filters), Gear sheet (Collect, Catch kept/released for Dungeness and Rock, Depth, Label, Bait with saved reuse, Notes, Drop again, Show on map, Undo collect, Delete drop), Compass heading cue, End trip confirmation, Past trips map and catch review.
 - **Storage and sync:** Today all trip data lives in on-device IndexedDB with no account. A future PR will add optional accounts (Clerk) and best-effort cloud sync (Convex) so past trips survive Safari data eviction; offline/local-first behavior remains primary.
 - **Map provider and privacy:** OpenFreeMap Street is the only base map. Its OpenMapTiles and OpenStreetMap credits show when the map opens and stay one tap away under `Map credits`. The provider never receives raw user position or position bounding boxes.
 - **Stack and repo gates:** SvelteKit, Svelte 5, Tailwind 4, `@ui-sdk/svelte` (sole headless UI library), MapLibre GL. Custom ESLint gates enforce semantic CSS tokens (`src/app.css`), concise UI copy (max 5 words, no sentence punctuation, no second person, no em/en dashes), feature boundaries, and zero Svelte compiler/a11y warnings.
-- **Terminology:** Current glossary defines `Gear`, `Drop`, `Trip`, `Day`, `Active trip`, `Past trip`, `Active drop`, `Uncollected drop`, `Collect`, `Time in the water`, and `Catch`. Clearer labels are welcome when they improve comprehension.
+- **Terminology:** Current glossary defines `Gear`, `Drop`, `Next drop`, `Trip`, `Day`, `Active trip`, `Past trip`, `Active drop`, `Uncollected drop`, `Collect`, `Time in the water`, and `Catch`. Clearer labels are welcome when they improve comprehension.
 - **Open for redesign:** Colors, icons, layout polish, and visual test assertions may change freely while preserving core functional, privacy, timing, tap-budget, and accessibility contracts.
 
 ## Brand Commitments

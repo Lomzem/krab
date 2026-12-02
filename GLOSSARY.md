@@ -12,6 +12,10 @@ _Avoid_: Pod
 A placement of gear at a particular time, with or without a recorded location. Placing the same gear again creates a new drop.
 _Avoid_: Pin
 
+**Next drop**:
+Details (label, bait, depth, notes) prepared before a drop. The next new drop takes them, which clears the next drop; undoing that drop brings them back unless a newer next drop was prepared. It is not a drop and belongs to no trip.
+_Avoid_: Draft drop, template
+
 **Trip**:
 One crabbing outing, over one or more days, containing one or more drops.
 

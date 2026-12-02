@@ -122,11 +122,11 @@
       {said}
     </p>
     {#if footer}
-      <footer
+      <div
         class="relative flex flex-wrap gap-2 bg-card px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-4px_12px_-8px_var(--color-scrim)]"
       >
         {@render footer()}
-      </footer>
+      </div>
     {/if}
   </DialogContent>
 </Dialog>

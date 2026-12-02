@@ -17,7 +17,8 @@
   import {
     activeGear,
     type Drop,
-    type DropAttempt
+    type DropAttempt,
+    type DropDetails
   } from '#lib/features/trip/index.js';
   import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
   import DirectionCue from './DirectionCue.svelte';
@@ -38,8 +39,10 @@
   import LocationIntro from './LocationIntro.svelte';
   import LoadFailed from './LoadFailed.svelte';
   import LocationSteps from './LocationSteps.svelte';
+  import { baitChoices } from './bait-options';
   import { DEFAULT_MAP_FILTER, filterToShow } from './map-filter';
   import MapTab from './MapTab.svelte';
+  import NextDropSheet from './NextDropSheet.svelte';
   import PastTrips from './PastTrips.svelte';
   import { OnWater, type Undo } from './on-water.svelte';
   import {
@@ -71,6 +74,8 @@
   let now = $state(Date.now());
   let acquireNow = $state(Date.now());
   let dropButton = $state<HTMLButtonElement>();
+  let prepareButton = $state<HTMLButtonElement>();
+  let nextOpen = $state(false);
   let camera = $state.raw<Camera | null>(null);
   let main = $state<HTMLElement>();
   const scrolls: Record<Tab, number> = { map: 0, gear: 0, trips: 0 };
@@ -326,6 +331,16 @@
     pastTrips?.heading()?.focus();
   };
 
+  const nextBaits = $derived(
+    baitChoices(
+      water.trip ? [water.trip, ...water.past] : water.past,
+      water.trip?.id ?? ''
+    )
+  );
+
+  const nextReturnFocus = () =>
+    prepareButton?.isConnected ? prepareButton : restingFocus();
+
   const endReturnFocus = () =>
     endButton?.isConnected ? endButton : restingFocus();
 </script>
@@ -479,6 +494,23 @@
     {/snippet}
   </GearSheet>
 
+  <NextDropSheet
+    open={nextOpen}
+    bind:kind
+    details={water.next.details}
+    prepared={water.next.ready}
+    baits={nextBaits}
+    onsave={(details: DropDetails) => water.next.save(details)}
+    onclear={() => {
+      water.next.clear();
+    }}
+    onclose={() => {
+      nextOpen = false;
+    }}
+    returnFocus={nextReturnFocus}
+    notice={water.notice}
+  />
+
   <EndTripSheet
     trip={water.trip}
     open={endOpen && water.trip !== null}
@@ -523,7 +555,14 @@
               finding={water.notice !== null &&
                 readiness.status.kind === 'finding'}
               busy={water.pending !== null}
+              prepared={water.next.ready}
+              attachPrepare={elementRef<HTMLButtonElement>((element) => {
+                prepareButton = element;
+              })}
               ondrop={drop}
+              onprepare={() => {
+                nextOpen = true;
+              }}
             />
           </section>
         {:else if tab === 'map'}

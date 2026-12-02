@@ -352,7 +352,7 @@ The app is a single full-height column (`100dvh`) in three bands. The top band i
 
 Spacing follows three tokens: `gap` (8px) between sibling controls, `edge` (12px) for map-control margins and row padding, and `section` (16px) for screen gutters and sheet padding. Gear cards sit 16 px in from each side on the stone ground; section headings sit 20 px in, aligned with the row content.
 
-Responsive behavior is height-first and container-first, not width-first. A `compact` variant applies at a viewport height of 26rem or less and shortens the tab bar, dock and Drop button. The map is a size container: at a map height of 26rem or less (`short-map`) the map controls turn horizontal, and at 13rem or less (`tiny-map`) they reflow again. Gear rows wrap their distance column under the name when the row is narrower than 22rem (18rem when a direction shows). The Pot/Net switch and Drop button share a wrapping row so the Drop button takes the remaining width at 320 px.
+Responsive behavior is height-first and container-first, not width-first. A `compact` variant applies at a viewport height of 26rem or less and shortens the tab bar, dock and Drop button. The map is a size container: at a map height of 26rem or less (`short-map`) the map controls turn horizontal, and at 13rem or less (`tiny-map`) they reflow again. Gear rows wrap their distance column under the name when the row is narrower than 22rem (18rem when a direction shows). The Pot/Net switch, the 44 px `Next drop` edit button and the Drop button share one row so the Drop button takes the remaining width at 320 px; a dot on `Next drop` shows prepared details.
 
 ### Named Rules
 

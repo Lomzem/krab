@@ -50,6 +50,7 @@ export type {
   SpeciesCatch,
   Deletion,
   Drop,
+  DropDetails,
   DropEdit,
   Fix,
   Gear,
@@ -76,10 +77,14 @@ export {
   canChangeKind,
   canDropAgain,
   canUndoCollect,
+  checkedDetails,
   findDrop,
   gearName,
+  hasDetails,
   KIND_NAMES,
   KINDS,
+  NO_DETAILS,
+  type CheckedDetails,
   type DropTarget
 } from './rules';
 export { compassPoint } from './format';

@@ -9,6 +9,7 @@
     | 'close'
     | 'compass'
     | 'compass-off'
+    | 'edit'
     | 'filter'
     | 'forward'
     | 'info'
@@ -61,6 +62,11 @@
   {:else if name === 'compass-off'}
     <circle cx="12" cy="12" r="8.5" />
     <path d="M4.5 4.5l15 15" />
+  {:else if name === 'edit'}
+    <path
+      d="M4.5 19.5v-3.75L15.75 4.5a1.8 1.8 0 0 1 2.55 0l1.2 1.2a1.8 1.8 0 0 1 0 2.55L8.25 19.5z"
+    />
+    <path d="m13.5 6.75 3.75 3.75" />
   {:else if name === 'filter'}
     <path d="M4 6h16M7 12h10M10 18h4" />
   {:else if name === 'forward'}

@@ -102,7 +102,7 @@ export type TripDeps = {
   stored: (trips: Trips) => void;
 };
 
-type DropDetails = Pick<Drop, 'label' | 'bait' | 'depthFt' | 'notes'>;
+export type DropDetails = Pick<Drop, 'label' | 'bait' | 'depthFt' | 'notes'>;
 
 export type DropEdit = { details: DropDetails; catch: Catch | null };
 

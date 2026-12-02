@@ -1,9 +1,10 @@
-import { Effect } from 'effect';
+import { Effect, Result } from 'effect';
 import { IDBDatabase, IDBFactory, IDBTransaction } from 'fake-indexeddb';
 import { afterEach, assert, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   activeGear,
   canDropAgain,
+  checkedDetails,
   canUndoCollect,
   dayGroups,
   dayOf,
@@ -484,6 +485,62 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   expect(reopened?.drops).toEqual([first.drop, unrelated.drop]);
   expect(reopened?.gear.map((gear) => gear.number)).toEqual([1, 2]);
   expect(next.name).toBe('Pot 3');
+});
+
+const prepared = (details: Parameters<typeof checkedDetails>[0]) => {
+  const checked = checkedDetails(details);
+  assert(Result.isSuccess(checked));
+  return checked.success;
+};
+
+it('checks prepared drop details by trimming text and refusing a negative or non-numeric depth', () => {
+  const refused = [-1, Number.NaN, Number.POSITIVE_INFINITY].map((depthFt) =>
+    checkedDetails({ label: '', bait: '', depthFt, notes: '' })
+  );
+
+  expect(
+    prepared({ label: ' red ', bait: ' squid ', depthFt: 0, notes: ' a\n' })
+  ).toEqual({ label: 'red', bait: 'squid', depthFt: 0, notes: 'a' });
+  expect(
+    refused.map((result) => Result.isFailure(result) && result.failure._tag)
+  ).toEqual(['InvalidDepth', 'InvalidDepth', 'InvalidDepth']);
+});
+
+it('stores prepared details with a new drop in the write that numbers it, and replaying its Retry saves them once under one drop and one number', async () => {
+  const { open } = harness();
+  const book = await open();
+  const details = prepared({
+    label: 'red float',
+    bait: 'squid',
+    depthFt: 40,
+    notes: 'by the rock'
+  });
+  const tapped = { ...details };
+  abortNextTransaction();
+
+  const attempt = book.placeDrop({ kind: 'net', details });
+  const failure = await run(Effect.flip(attempt.result));
+  const afterFailure = await run(activeIn(book));
+  Object.assign(details, { label: 'changed', depthFt: 1 });
+  assert(failure._tag === 'DropNotSaved');
+  const first = await run(failure.retry);
+  const replays = await run(
+    Effect.all([failure.retry, failure.retry], { concurrency: 'unbounded' })
+  );
+  const reopened = await run(activeIn(await open()));
+
+  expect(afterFailure).toBeNull();
+  expect(first.name).toBe('Net 1');
+  expect(first.drop).toMatchObject({ ...tapped, collectedAt: null });
+  expect(replays.map((replay) => [replay.drop.id, replay.name])).toEqual([
+    [first.drop.id, 'Net 1'],
+    [first.drop.id, 'Net 1']
+  ]);
+  expect(reopened?.drops).toEqual([first.drop]);
+  expect(reopened?.gear).toEqual([
+    { id: first.drop.gearId, kind: 'net', number: 1 }
+  ]);
+  expect(reopened?.next).toEqual({ pot: 1, net: 2 });
 });
 
 type DropFields = Pick<

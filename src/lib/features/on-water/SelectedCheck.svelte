@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '#lib/shared/Icon.svelte';
 
-  let { shown }: { shown: boolean } = $props();
+  let { shown, size = 20 }: { shown: boolean; size?: number } = $props();
 </script>
 
-<Icon name="check" size={20} class={shown ? undefined : 'invisible'} />
+<Icon name="check" {size} class={shown ? undefined : 'invisible'} />

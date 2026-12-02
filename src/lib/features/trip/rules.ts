@@ -12,6 +12,7 @@ import {
   Catch,
   type Deletion,
   type Drop,
+  type DropDetails,
   type DropEdit,
   type Gear,
   type Kind,
@@ -51,12 +52,52 @@ const newTrip = (startedAt: number): Trip => ({
   next: { pot: 1, net: 1 }
 });
 
-export type DropTarget = { kind: Kind } | { again: string };
+declare const checked: unique symbol;
+
+export type CheckedDetails = DropDetails & { readonly [checked]: true };
+
+const badDepth = (depthFt: number | null): depthFt is number =>
+  depthFt !== null && !(Number.isFinite(depthFt) && depthFt >= 0);
+
+export const checkedDetails = (
+  details: DropDetails
+): Result.Result<CheckedDetails, InvalidDepth> =>
+  badDepth(details.depthFt)
+    ? Result.fail(new InvalidDepth({ depthFt: details.depthFt }))
+    : Result.succeed({
+        label: details.label.trim(),
+        bait: details.bait.trim(),
+        depthFt: details.depthFt,
+        notes: details.notes.trim()
+      } as CheckedDetails);
+
+export const NO_DETAILS = {
+  label: '',
+  bait: '',
+  depthFt: null,
+  notes: ''
+} as CheckedDetails;
+
+export const hasDetails = (details: DropDetails) =>
+  details.label !== '' ||
+  details.bait !== '' ||
+  details.depthFt !== null ||
+  details.notes !== '';
+
+export type DropTarget =
+  | { kind: Kind; details?: CheckedDetails }
+  | { again: string };
 
 export type DropCommand = {
-  dropId: string;
-  tapAt: number;
-  target: { kind: Kind; gearId: string } | { again: string };
+  readonly dropId: string;
+  readonly tapAt: number;
+  readonly target:
+    | {
+        readonly kind: Kind;
+        readonly gearId: string;
+        readonly details: DropDetails;
+      }
+    | { readonly again: string };
 };
 
 export const dropCommand = (
@@ -67,7 +108,11 @@ export const dropCommand = (
   tapAt,
   target:
     'kind' in target
-      ? { kind: target.kind, gearId: crypto.randomUUID() }
+      ? {
+          kind: target.kind,
+          gearId: crypto.randomUUID(),
+          details: { ...(target.details ?? NO_DETAILS) }
+        }
       : { again: target.again }
 });
 
@@ -123,30 +168,30 @@ const newDrop = (
   command: DropCommand,
   gear: Gear,
   where: Located,
-  copied: Pick<Drop, 'label' | 'bait' | 'depthFt'>
+  details: DropDetails
 ): Drop => ({
   id: command.dropId,
   gearId: gear.id,
   placedAt: command.tapAt,
   ...where,
-  ...copied,
-  notes: '',
+  label: details.label,
+  bait: details.bait,
+  depthFt: details.depthFt,
+  notes: details.notes,
   collectedAt: null,
   catch: null
 });
 
-const NOTHING_COPIED = { label: '', bait: '', depthFt: null };
-
 const placeNew = (
   trips: readonly Trip[],
   command: DropCommand,
-  target: { kind: Kind; gearId: string },
+  target: { kind: Kind; gearId: string; details: DropDetails },
   where: Located
 ): Placed => {
   const base = activeOf(trips) ?? newTrip(command.tapAt);
   const { kind } = target;
   const gear: Gear = { id: target.gearId, kind, number: base.next[kind] };
-  const drop = newDrop(command, gear, where, NOTHING_COPIED);
+  const drop = newDrop(command, gear, where, target.details);
   const trip: Trip = {
     ...base,
     gear: [...base.gear, gear],
@@ -169,7 +214,12 @@ const placeAgain = (
   }
   const { gear } = source;
   const { label, bait, depthFt } = source.drop;
-  const drop = newDrop(command, gear, where, { label, bait, depthFt });
+  const drop = newDrop(command, gear, where, {
+    label,
+    bait,
+    depthFt,
+    notes: ''
+  });
   const trip = { ...source.trip, drops: [...source.trip.drops, drop] };
   return Result.succeed({ trip, drop, gear, isNew: true });
 };
@@ -195,9 +245,6 @@ export const withoutDrop = (trip: Trip, dropId: string): Trip | null => {
   return drops.length === 0 ? null : { ...trip, gear, drops };
 };
 
-const badDepth = (depthFt: number | null): depthFt is number =>
-  depthFt !== null && !(Number.isFinite(depthFt) && depthFt >= 0);
-
 const isCatch = Schema.is(Catch);
 
 const replaceDrop = (trip: Trip, changed: Drop): Trip => ({
@@ -210,19 +257,12 @@ export const editDrop = (
   drop: Drop,
   edit: DropEdit
 ): Result.Result<Trip, InvalidDepth | InvalidCatch | NotCollected> => {
-  const { details } = edit;
-  if (badDepth(details.depthFt)) {
-    return Result.fail(new InvalidDepth({ depthFt: details.depthFt }));
-  }
+  const checked = checkedDetails(edit.details);
+  if (Result.isFailure(checked)) return Result.fail(checked.failure);
   if (edit.catch && !isCatch(edit.catch)) {
     return Result.fail(new InvalidCatch({ catch: edit.catch }));
   }
-  const trimmed = {
-    label: details.label.trim(),
-    bait: details.bait.trim(),
-    depthFt: details.depthFt,
-    notes: details.notes.trim()
-  };
+  const trimmed = checked.success;
   if (drop.collectedAt === null) {
     return edit.catch
       ? Result.fail(new NotCollected({ dropId: drop.id }))
