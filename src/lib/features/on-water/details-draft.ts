@@ -1,4 +1,13 @@
-import type { Catch, Drop, DropEdit, Kind } from '#lib/features/trip/index.js';
+import {
+  FATES,
+  SPECIES,
+  type Catch,
+  type Drop,
+  type DropEdit,
+  type Fate,
+  type Kind,
+  type Species
+} from '#lib/features/trip/index.js';
 import { baitKey } from './bait-options';
 
 export type DetailsDraft = {
@@ -22,13 +31,23 @@ export const draftOf = (drop: Drop): DetailsDraft => ({
   notes: drop.notes
 });
 
-export type CatchDraft = Record<keyof Catch, string>;
+export type CatchCount = `${Species}-${Fate}`;
 
-export const catchDraftOf = (recorded: Catch | null): CatchDraft | null =>
-  recorded && {
-    kept: String(recorded.kept),
-    released: String(recorded.released)
-  };
+export const CATCH_COUNTS = SPECIES.flatMap((species) =>
+  FATES.map((fate) => ({ species, fate, key: `${species}-${fate}` as const }))
+);
+
+export type CatchDraft = Record<CatchCount, string>;
+
+export const countsDraft = (recorded: Catch): CatchDraft => ({
+  'dungeness-kept': String(recorded.dungeness.kept),
+  'dungeness-released': String(recorded.dungeness.released),
+  'rock-kept': String(recorded.rock.kept),
+  'rock-released': String(recorded.rock.released)
+});
+
+export const catchDraftOf = (recorded: Catch | null) =>
+  recorded && countsDraft(recorded);
 
 export type GearDraft = {
   details: DetailsDraft;
@@ -37,13 +56,11 @@ export type GearDraft = {
   baitQuery: string;
 };
 
-export type InvalidField = 'bait' | 'depth' | keyof Catch;
+export type InvalidField = 'bait' | 'depth' | CatchCount;
 
 export type CheckedDraft =
   | { valid: true; edit: DropEdit; kind: Kind | null }
   | { valid: false; invalid: readonly InvalidField[] };
-
-const SIDES = ['kept', 'released'] as const;
 
 const depthOf = (text: string): { depthFt: number | null } | null => {
   const trimmed = text.trim().replace(',', '.');
@@ -60,20 +77,26 @@ export const countOf = (text: string) => {
   return /^\d+$/.test(trimmed) && Number.isSafeInteger(count) ? count : null;
 };
 
+const speciesOf = (typed: CatchDraft, species: Species) => {
+  const kept = countOf(typed[`${species}-kept`]);
+  const released = countOf(typed[`${species}-released`]);
+  return kept === null || released === null ? null : { kept, released };
+};
+
 const catchOf = (
   typed: CatchDraft | null
 ):
   | { valid: true; catch: Catch | null }
-  | { valid: false; invalid: (keyof Catch)[] } => {
+  | { valid: false; invalid: CatchCount[] } => {
   if (typed === null) return { valid: true, catch: null };
-  const kept = countOf(typed.kept);
-  const released = countOf(typed.released);
-  if (kept !== null && released !== null) {
-    return { valid: true, catch: { kept, released } };
-  }
+  const dungeness = speciesOf(typed, 'dungeness');
+  const rock = speciesOf(typed, 'rock');
+  if (dungeness && rock) return { valid: true, catch: { dungeness, rock } };
   return {
     valid: false,
-    invalid: SIDES.filter((side) => countOf(typed[side]) === null)
+    invalid: CATCH_COUNTS.flatMap(({ key }) =>
+      countOf(typed[key]) === null ? [key] : []
+    )
   };
 };
 
@@ -110,6 +133,6 @@ export const draftChanged = (drop: Drop, stored: Kind, draft: GearDraft) => {
     draft.kind !== stored ||
     baitKey(draft.baitQuery) !== '' ||
     fields.some((field) => details[field] !== draft.details[field]) ||
-    SIDES.some((side) => draft.catch?.[side] !== recorded?.[side])
+    CATCH_COUNTS.some(({ key }) => draft.catch?.[key] !== recorded?.[key])
   );
 };

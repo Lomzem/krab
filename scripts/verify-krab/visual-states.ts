@@ -176,14 +176,16 @@ test('visual inventory through a dense overnight trip', async ({
   ).toBeVisible();
   await page.clock.runFor(8001);
   await capture('11a-catch-not-recorded');
-  await sheet.getByRole('button', { name: 'One more kept' }).click();
-  await sheet.getByRole('button', { name: 'One more released' }).click();
+  await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
+  await sheet
+    .getByRole('button', { name: 'One more Dungeness released' })
+    .click();
   await capture('11-catch-sheet');
-  const kept = sheet.getByRole('textbox', { name: 'Kept' });
-  const released = sheet.getByRole('textbox', { name: 'Released' });
+  const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
+  const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
   const beforeTaps = await catchGeometry(sheet);
   for (let tap = 0; tap < 12; tap += 1) {
-    await sheet.getByRole('button', { name: 'One more kept' }).tap();
+    await sheet.getByRole('button', { name: 'One more Dungeness kept' }).tap();
   }
   await expect(kept).toHaveValue('13');
   await released.fill('1400');

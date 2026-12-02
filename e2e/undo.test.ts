@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import {
+  crabs,
   expect,
   holdStorage,
   releaseStorage,
@@ -583,22 +584,26 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
   await expectExpiresAfter(page, 6000);
 
   await collectInSheet(page, 'Pot 2');
-  await sheet.getByRole('textbox', { name: 'Kept' }).fill('4');
-  await sheet.getByRole('textbox', { name: 'Released' }).fill('-1');
+  await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('-1');
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(sheet.getByRole('textbox', { name: 'Released' })).toBeFocused();
+  await expect(
+    sheet.getByRole('textbox', { name: 'Dungeness released' })
+  ).toBeFocused();
   await expect(
     toastOf(page),
     'A refused Save commits nothing; keep the Collect Undo.'
   ).toContainText('Pot 2 collected');
-  await sheet.getByRole('textbox', { name: 'Released' }).fill('2');
+  await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await page.clock.runFor(1000);
   await closeSheet(page, 'Save');
   await expect(
     toastOf(page),
     'The Collect Undo outlived the catch it would clear.'
   ).toBeHidden();
-  await expect(collectedRow(page, 'Pot 2')).toContainText('4 kept, 2 released');
+  await expect(collectedRow(page, 'Pot 2')).toContainText(
+    '4 Dungeness kept, 2 Dungeness released'
+  );
 
   await collectInSheet(page, 'Pot 3');
   await closeSheet(page, 'Escape');
@@ -630,14 +635,16 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
 
   const expected = [
     { collected: true, catch: null },
-    { collected: true, catch: { kept: 4, released: 2 } },
+    { collected: true, catch: crabs(4, 2) },
     notCollected,
     notCollected
   ];
   expect(await storedCollections(page)).toEqual(expected);
   await page.reload();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-  await expect(collectedRow(page, 'Pot 2')).toContainText('4 kept, 2 released');
+  await expect(collectedRow(page, 'Pot 2')).toContainText(
+    '4 Dungeness kept, 2 Dungeness released'
+  );
   await expect(collectedRow(page, 'Pot 1')).toContainText('Catch not recorded');
   expect(await storedCollections(page)).toEqual(expected);
 });
@@ -653,8 +660,8 @@ test("a Collect Undo cannot clear a catch whose Save is still storing, even from
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
   await collectInSheet(page, 'Pot 1');
-  await sheet.getByRole('textbox', { name: 'Kept' }).fill('4');
-  await sheet.getByRole('textbox', { name: 'Released' }).fill('2');
+  await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await holdStorage(page);
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(
@@ -680,16 +687,18 @@ test("a Collect Undo cannot clear a catch whose Save is still storing, even from
       return toastOf(page).count();
     }, 'The saved catch retires its Collect Undo.')
     .toBe(0);
-  await expect(collectedRow(page, 'Pot 1')).toContainText('4 kept, 2 released');
+  await expect(collectedRow(page, 'Pot 1')).toContainText(
+    '4 Dungeness kept, 2 Dungeness released'
+  );
   expect(await storedCollections(page)).toEqual([
-    { collected: true, catch: { kept: 4, released: 2 } },
+    { collected: true, catch: crabs(4, 2) },
     { collected: false, catch: null }
   ]);
 
   await collectInSheet(page, 'Pot 2');
   await closeSheet(page, 'Escape');
   await collectedRow(page, 'Pot 1').click();
-  await sheet.getByRole('textbox', { name: 'Kept' }).fill('5');
+  await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('5');
   await holdStorage(page);
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await closeSheet(page, 'Escape');
@@ -699,12 +708,14 @@ test("a Collect Undo cannot clear a catch whose Save is still storing, even from
     "Another gear's catch Save leaves this Undo usable."
   ).not.toHaveAttribute('aria-disabled', 'true');
   await releaseStorage(page);
-  await expect(collectedRow(page, 'Pot 1')).toContainText('5 kept, 2 released');
+  await expect(collectedRow(page, 'Pot 1')).toContainText(
+    '5 Dungeness kept, 2 Dungeness released'
+  );
   await expect(toastOf(page)).toContainText('Pot 2 collected');
   await undoOf(page).click();
   await expect(toastOf(page)).toContainText('Pot 2 back in the water');
   expect(await storedCollections(page)).toEqual([
-    { collected: true, catch: { kept: 5, released: 2 } },
+    { collected: true, catch: crabs(5, 2) },
     { collected: false, catch: null }
   ]);
 });
@@ -720,8 +731,8 @@ test('a catch Save that fails to store keeps its Collect Undo for the remaining 
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
   await collectInSheet(page, 'Pot 1');
-  await sheet.getByRole('textbox', { name: 'Kept' }).fill('4');
-  await sheet.getByRole('textbox', { name: 'Released' }).fill('2');
+  await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await page.clock.runFor(2000);
   await failStorage(page, 'writes');
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
@@ -745,10 +756,12 @@ test('a catch Save that fails to store keeps its Collect Undo for the remaining 
     }, 'Saving again while storage still fails says so again.')
     .toBe("Couldn't save");
   await expectFailureInSight(page);
-  await expect(sheet.getByRole('textbox', { name: 'Kept' })).toHaveValue('4');
-  await expect(sheet.getByRole('textbox', { name: 'Released' })).toHaveValue(
-    '2'
-  );
+  await expect(
+    sheet.getByRole('textbox', { name: 'Dungeness kept' })
+  ).toHaveValue('4');
+  await expect(
+    sheet.getByRole('textbox', { name: 'Dungeness released' })
+  ).toHaveValue('2');
   await failStorage(page, null);
   expect(await storedCollections(page)).toEqual([
     { collected: true, catch: null }
@@ -772,7 +785,7 @@ test('a catch Save that stops on an unexpected storage error leaves its Collect 
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
   await collectInSheet(page, 'Pot 1');
-  await sheet.getByRole('textbox', { name: 'Kept' }).fill('4');
+  await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
   await failStorage(page, 'defect');
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await failStorage(page, null);
@@ -803,8 +816,8 @@ test('a catch Save that stops on an unexpected storage error says so in the shee
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
   await collectInSheet(page, 'Pot 1');
-  await sheet.getByRole('textbox', { name: 'Kept' }).fill('4');
-  await sheet.getByRole('textbox', { name: 'Released' }).fill('2');
+  await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await failStorage(page, 'defect');
   await save.click();
   await expect
@@ -823,10 +836,12 @@ test('a catch Save that stops on an unexpected storage error says so in the shee
     save,
     'A Save that ended without storing must leave Save usable.'
   ).not.toHaveAttribute('aria-disabled', 'true');
-  await expect(sheet.getByRole('textbox', { name: 'Kept' })).toHaveValue('4');
-  await expect(sheet.getByRole('textbox', { name: 'Released' })).toHaveValue(
-    '2'
-  );
+  await expect(
+    sheet.getByRole('textbox', { name: 'Dungeness kept' })
+  ).toHaveValue('4');
+  await expect(
+    sheet.getByRole('textbox', { name: 'Dungeness released' })
+  ).toHaveValue('2');
   await expect(toastOf(page)).toContainText('Pot 1 collected');
   expect(await storedCollections(page)).toEqual([
     { collected: true, catch: null }
@@ -849,15 +864,17 @@ test('a catch Save that stops on an unexpected storage error says so in the shee
     'The saved catch retires its Collect Undo.'
   ).toHaveCount(0);
   expect(await storedCollections(page)).toEqual([
-    { collected: true, catch: { kept: 4, released: 2 } }
+    { collected: true, catch: crabs(4, 2) }
   ]);
   await page.reload();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await collectedRow(page, 'Pot 1').click();
-  await expect(sheet.getByRole('textbox', { name: 'Kept' })).toHaveValue('4');
-  await expect(sheet.getByRole('textbox', { name: 'Released' })).toHaveValue(
-    '2'
-  );
+  await expect(
+    sheet.getByRole('textbox', { name: 'Dungeness kept' })
+  ).toHaveValue('4');
+  await expect(
+    sheet.getByRole('textbox', { name: 'Dungeness released' })
+  ).toHaveValue('2');
   expect(errors).toEqual([]);
 });
 

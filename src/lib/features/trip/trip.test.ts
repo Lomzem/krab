@@ -15,6 +15,7 @@ import {
   type Deletion,
   type PastDaySelection,
   type Drop,
+  type Catch,
   type DropEdit,
   type Fix,
   type Trip,
@@ -29,6 +30,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const SEA = { lat: 0, lon: -140 };
+
+const crabs = (
+  dungenessKept: number,
+  dungenessReleased: number,
+  rockKept = 0,
+  rockReleased = 0
+): Catch => ({
+  dungeness: { kept: dungenessKept, released: dungenessReleased },
+  rock: { kept: rockKept, released: rockReleased }
+});
 
 type Timer = { at: number; wake: () => void };
 
@@ -499,29 +510,32 @@ it('types a drop location as a position or a reason, never both or neither', () 
   >().not.toExtend<Drop>();
 });
 
-it('types a catch as not recorded or both counts, never one count alone', () => {
+it('types a catch as not recorded or both counts for both species, never a species or count alone', () => {
+  type Counts = { kept: number; released: number };
   expectTypeOf<null>().toExtend<Drop['catch']>();
-  expectTypeOf<{ kept: number; released: number }>().toExtend<Drop['catch']>();
-  expectTypeOf<{ kept: number; released: null }>().not.toExtend<
-    Drop['catch']
-  >();
-  expectTypeOf<{ kept: null; released: number }>().not.toExtend<
-    DropEdit['catch']
-  >();
-  expectTypeOf<{ kept: number }>().not.toExtend<DropEdit['catch']>();
+  expectTypeOf<{ dungeness: Counts; rock: Counts }>().toExtend<Drop['catch']>();
+  expectTypeOf<Counts>().not.toExtend<Drop['catch']>();
+  expectTypeOf<{ dungeness: Counts }>().not.toExtend<DropEdit['catch']>();
+  expectTypeOf<{
+    dungeness: { kept: number; released: null };
+    rock: Counts;
+  }>().not.toExtend<Drop['catch']>();
+  expectTypeOf<{
+    dungeness: Counts;
+    rock: { kept: number };
+  }>().not.toExtend<DropEdit['catch']>();
 });
 
 it('types a catch as belonging only to a collected drop', () => {
   type Pulled<C> = DropFields & { position: null; noPosition: 'skipped' } & C;
-  type Counted = { kept: number; released: number };
 
   expectTypeOf<Pulled<{ collectedAt: null; catch: null }>>().toExtend<Drop>();
   expectTypeOf<Pulled<{ collectedAt: number; catch: null }>>().toExtend<Drop>();
   expectTypeOf<
-    Pulled<{ collectedAt: number; catch: Counted }>
+    Pulled<{ collectedAt: number; catch: Catch }>
   >().toExtend<Drop>();
   expectTypeOf<
-    Pulled<{ collectedAt: null; catch: Counted }>
+    Pulled<{ collectedAt: null; catch: Catch }>
   >().not.toExtend<Drop>();
 });
 
@@ -577,11 +591,21 @@ it.each([
   ],
   [
     'a catch while its gear is in the water',
-    { collectedAt: null, catch: { kept: 2, released: 1 } }
+    { collectedAt: null, catch: crabs(2, 1) }
   ],
-  ['a half-recorded catch', { catch: { kept: 2, released: null } }],
-  ['a negative count', { catch: { kept: 0, released: -1 } }],
-  ['a fractional count', { catch: { kept: 1.5, released: 0 } }]
+  ['a catch with no species', { catch: { kept: 2, released: 1 } }],
+  ['a catch missing Rock', { catch: { dungeness: { kept: 2, released: 1 } } }],
+  [
+    'a half-recorded catch',
+    {
+      catch: {
+        dungeness: { kept: 2, released: null },
+        rock: { kept: 0, released: 0 }
+      }
+    }
+  ],
+  ['a negative count', { catch: crabs(0, 0, 0, -1) }],
+  ['a fractional count', { catch: crabs(0, 0, 1.5, 0) }]
 ])(
   'refuses a stored trip whose drop has %s, and writes nothing',
   async (_, broken) => {
@@ -910,7 +934,7 @@ it('a Save whose kind is locked because the gear was dropped again stores none o
   const second = await dropAgain(book, first.drop.id);
   const details = { label: 'red float', bait: 'squid', depthFt: 18, notes: '' };
   const edits: [string, DropEdit][] = [
-    [first.drop.id, { details, catch: { kept: 2, released: 0 } }],
+    [first.drop.id, { details, catch: crabs(2, 0, 1, 3) }],
     [second.drop.id, { details, catch: null }]
   ];
 
@@ -932,7 +956,7 @@ it('a Save whose kind is locked because the gear was dropped again stores none o
   expect(refused).toEqual(second.trip);
   expect(saved?.gear).toEqual(second.trip.gear);
   expect(saved?.drops).toMatchObject([
-    { id: first.drop.id, ...details, catch: { kept: 2, released: 0 } },
+    { id: first.drop.id, ...details, catch: crabs(2, 0, 1, 3) },
     { id: second.drop.id, ...details, catch: null }
   ]);
 });
@@ -1167,7 +1191,7 @@ it('collects at the tap time once, and undo collect puts it back with no catch',
       pot.drop.id,
       {
         details: { label: '', bait: '', depthFt: null, notes: '' },
-        catch: { kept: 3, released: 1 }
+        catch: crabs(3, 1)
       },
       null
     )
@@ -1206,11 +1230,7 @@ it('reports from each committed write whether a Save recorded a catch and whethe
   await run(book.collect(net.drop.id));
 
   const counted = await run(
-    book.saveDrop(
-      pot.drop.id,
-      { details, catch: { kept: 0, released: 0 } },
-      null
-    )
+    book.saveDrop(pot.drop.id, { details, catch: crabs(0, 0) }, null)
   );
   const skipped = await run(
     book.saveDrop(net.drop.id, { details, catch: null }, null)
@@ -1222,13 +1242,7 @@ it('reports from each committed write whether a Save recorded a catch and whethe
   const unchangedUndo = await run(book.undoCollect(net.drop.id));
   await run(book.collect(net.drop.id));
   const [racingSave, racingUndo] = await Promise.all([
-    run(
-      book.saveDrop(
-        net.drop.id,
-        { details, catch: { kept: 2, released: 1 } },
-        null
-      )
-    ),
+    run(book.saveDrop(net.drop.id, { details, catch: crabs(2, 1) }, null)),
     run(book.undoCollect(net.drop.id))
   ]);
   const clearedUndo = await run(book.undoCollect(pot.drop.id));
@@ -1249,7 +1263,7 @@ it('reports from each committed write whether a Save recorded a catch and whethe
   ]);
 });
 
-it('records nothing caught as 0 and 0, apart from not recorded, and only whole counts from 0 up', async () => {
+it('records nothing caught as all counts 0, apart from not recorded, and only whole counts from 0 up', async () => {
   const { open } = withoutLocation();
   const book = await open();
   const recorded = await place(book, 'pot');
@@ -1258,14 +1272,14 @@ it('records nothing caught as 0 and 0, apart from not recorded, and only whole c
   await run(book.collect(recorded.drop.id));
   await run(book.collect(skipped.drop.id));
   const details = { label: 'red', bait: '', depthFt: null, notes: '' };
-  const edit = (kept: number, released: number) =>
+  const edit = (counts: Catch) =>
     Effect.runPromise(
       Effect.flip(
         book.saveDrop(
           recorded.drop.id,
           {
             details,
-            catch: { kept, released }
+            catch: counts
           },
           null
         )
@@ -1277,17 +1291,17 @@ it('records nothing caught as 0 and 0, apart from not recorded, and only whole c
       recorded.drop.id,
       {
         details,
-        catch: { kept: 0, released: 0 }
+        catch: crabs(0, 0)
       },
       null
     )
   );
   await run(book.saveDrop(skipped.drop.id, { details, catch: null }, null));
   const refusals = await Promise.all([
-    edit(-1, 0),
-    edit(0, 1.5),
-    edit(Number.NaN, 0),
-    edit(2, Number.POSITIVE_INFINITY)
+    edit(crabs(-1, 0)),
+    edit(crabs(0, 1.5)),
+    edit(crabs(0, 0, Number.NaN, 0)),
+    edit(crabs(2, 0, 0, Number.POSITIVE_INFINITY))
   ]);
   const inWaterRefusal = await Effect.runPromise(
     Effect.flip(
@@ -1295,7 +1309,7 @@ it('records nothing caught as 0 and 0, apart from not recorded, and only whole c
         inWater.drop.id,
         {
           details,
-          catch: { kept: 1, released: 0 }
+          catch: crabs(1, 0)
         },
         null
       )
@@ -1311,7 +1325,7 @@ it('records nothing caught as 0 and 0, apart from not recorded, and only whole c
   ]);
   expect(inWaterRefusal._tag).toBe('NotCollected');
   expect(drops?.map((drop) => [drop.label, drop.catch])).toEqual([
-    ['red', { kept: 0, released: 0 }],
+    ['red', crabs(0, 0)],
     ['red', null],
     ['', null]
   ]);
@@ -1333,7 +1347,7 @@ it('drops the same gear again from its latest collected drop with its number, la
           depthFt: 18,
           notes: 'ledge'
         },
-        catch: { kept: 2, released: 0 }
+        catch: crabs(2, 0)
       },
       null
     )
@@ -1453,7 +1467,7 @@ it('counts gear in the water and collected drops from the records, newest collec
       pot2.drop.id,
       {
         details: nothing,
-        catch: { kept: 0, released: 0 }
+        catch: crabs(0, 0)
       },
       null
     )
@@ -1465,7 +1479,7 @@ it('counts gear in the water and collected drops from the records, newest collec
       net1.drop.id,
       {
         details: nothing,
-        catch: { kept: 4, released: 1 }
+        catch: crabs(4, 1, 0, 2)
       },
       null
     )
@@ -1489,7 +1503,7 @@ it('counts gear in the water and collected drops from the records, newest collec
     ])
   ).toEqual([
     ['Net 2', 'Catch not recorded'],
-    ['Net 1', '4 kept, 1 released'],
+    ['Net 1', '4 Dungeness kept, 1 Dungeness released, 2 Rock released'],
     ['Pot 2', 'Nothing caught']
   ]);
 });
@@ -1743,21 +1757,9 @@ it('never collects or undoes a collect on a past trip, refuses a catch on an unc
   const refusals = await Promise.all([
     flip(book.collect(net.drop.id)),
     flip(book.undoCollect(pot.drop.id)),
-    flip(
-      book.saveDrop(
-        net.drop.id,
-        { details, catch: { kept: 1, released: 0 } },
-        null
-      )
-    )
+    flip(book.saveDrop(net.drop.id, { details, catch: crabs(1, 0) }, null))
   ]);
-  await run(
-    book.saveDrop(
-      pot.drop.id,
-      { details, catch: { kept: 3, released: 2 } },
-      null
-    )
-  );
+  await run(book.saveDrop(pot.drop.id, { details, catch: crabs(3, 2) }, null));
   await run(book.saveDrop(net.drop.id, { details, catch: null }, null));
   const [past] = await run(pastIn(book));
   const trimmed = {
@@ -1774,7 +1776,7 @@ it('never collects or undoes a collect on a past trip, refuses a catch on an unc
   ]);
   expect(past.endedAt).toBe(ended.endedAt);
   expect(past.drops).toEqual([
-    { ...collected.drops[0], ...trimmed, catch: { kept: 3, released: 2 } },
+    { ...collected.drops[0], ...trimmed, catch: crabs(3, 2) },
     { ...net.drop, ...trimmed }
   ]);
   expect(past.drops.map((drop) => drop.position)).toEqual([
@@ -1920,11 +1922,7 @@ it.each<{ selection: PastDaySelection; names: string[] }>([
     await placeAt(book, state, '2026-09-04T11:00:00-04:00');
     await run(book.collect(pot1.drop.id));
     await run(
-      book.saveDrop(
-        pot1.drop.id,
-        { ...NO_DETAILS, catch: { kept: 2, released: 0 } },
-        null
-      )
+      book.saveDrop(pot1.drop.id, { ...NO_DETAILS, catch: crabs(2, 0) }, null)
     );
     state.now = Date.parse('2026-09-05T08:00:00-04:00');
     const net = await place(book, 'net');
@@ -1938,7 +1936,7 @@ it.each<{ selection: PastDaySelection; names: string[] }>([
       [
         'Day 1',
         [
-          ['Pot 1', '2 kept, 0 released'],
+          ['Pot 1', '2 Dungeness kept'],
           ['Pot 2', 'Uncollected']
         ]
       ],
@@ -1946,6 +1944,42 @@ it.each<{ selection: PastDaySelection; names: string[] }>([
     ]);
   }
 );
+
+it('totals a past trip’s recorded catch by species, as Nothing caught when every recorded catch is empty, and leaves it out when none is recorded', async () => {
+  const { open } = withoutLocation();
+  const book = await open();
+  const ended = async (catches: (Catch | null)[]) => {
+    const drops = [];
+    for (const recorded of catches) {
+      const placed = await place(book, 'pot');
+      await run(book.collect(placed.drop.id));
+      await run(
+        book.saveDrop(placed.drop.id, { ...NO_DETAILS, catch: recorded }, null)
+      );
+      drops.push(placed);
+    }
+    return run(book.endTrip(drops[0].trip.id));
+  };
+
+  const mixed = await ended([
+    crabs(2, 1),
+    null,
+    crabs(0, 0, 3, 0),
+    crabs(1, 0, 0, 0)
+  ]);
+  const empty = await ended([crabs(0, 0), null]);
+  const unrecorded = await ended([null]);
+
+  expect(
+    pastTripSummaries([mixed, empty, unrecorded]).map(
+      ({ catchTotal }) => catchTotal
+    )
+  ).toEqual([
+    '3 Dungeness kept, 1 Dungeness released, 3 Rock kept',
+    'Nothing caught',
+    null
+  ]);
+});
 
 it('dates a stored past trip with no drops by the day it started', async () => {
   const { state, open } = withoutLocation();

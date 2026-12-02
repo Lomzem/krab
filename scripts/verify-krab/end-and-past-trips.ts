@@ -36,8 +36,8 @@ const fishOneMorning = async (page: Page) => {
     .filter({ hasText: 'Pot 1' })
     .click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
-  await sheet.getByRole('button', { name: 'One more kept' }).click();
-  await sheet.getByRole('button', { name: 'One more kept' }).click();
+  await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
+  await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toBeHidden();
 };
@@ -64,7 +64,7 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
   await fishOneMorning(page);
   log(
-    'made-up mid-ocean fix at a fixed June morning; drop Pot 1 and Net 1; collect Pot 1 with 2 kept and Save'
+    'made-up mid-ocean fix at a fixed June morning; drop Pot 1 and Net 1; collect Pot 1 with 2 Dungeness kept and Save'
   );
 
   await tab(page, 'Gear').click();
@@ -142,7 +142,7 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   await pastGroup.click();
   for (const name of [
     `Net 1, past trip, ${TRIP_DATE}, Uncollected`,
-    `Pot 1, past trip, ${TRIP_DATE}, 2 kept, 0 released`
+    `Pot 1, past trip, ${TRIP_DATE}, 2 Dungeness kept`
   ]) {
     await expect(
       sheet.getByRole('button', { name, exact: true })
@@ -174,7 +174,7 @@ test('past trips list an ended trip, open its gear and map, survive reload, and 
   const pastTrip = main.getByRole('button', { name: new RegExp(TRIP_DATE) });
   const detail = page.getByRole('region', { name: TRIP_DATE });
   const pot1 = detail.getByRole('button', {
-    name: 'Pot 1 2 kept, 0 released',
+    name: 'Pot 1 2 Dungeness kept',
     exact: true
   });
   const net1 = detail.getByRole('button', {
@@ -193,15 +193,17 @@ test('past trips list an ended trip, open its gear and map, survive reload, and 
   await expect(page.getByRole('alertdialog')).toContainText(STILL_IN);
   await confirmEnd(page);
   log(
-    'made-up fix; drop Pot 1 and Net 1, collect Pot 1 with 2 kept, End trip from Gear and confirm'
+    'made-up fix; drop Pot 1 and Net 1, collect Pot 1 with 2 Dungeness kept, End trip from Gear and confirm'
   );
 
   await tab(page, 'Past trips').click();
   await expect(pastTrip).toHaveAccessibleName(
-    `${TRIP_DATE} 2 drops, 1 uncollected`
+    `${TRIP_DATE} 2 drops, 1 uncollected 2 Dungeness kept`
   );
   keep('indexeddb-before.json', await readTrips(page));
-  log('Past trips lists the trip by date with 2 drops, 1 uncollected');
+  log(
+    'Past trips lists the trip by date with 2 drops, 1 uncollected and its catch total 2 Dungeness kept'
+  );
   await capture('01-list');
 
   await pastTrip.click();
@@ -216,7 +218,7 @@ test('past trips list an ended trip, open its gear and map, survive reload, and 
   });
   await expect(detailGroup).toBeVisible();
   log(
-    'open the trip; its date heading takes focus; rows Pot 1 2 kept, 0 released and Net 1 Uncollected; one group of 2 for Net 1 and Pot 1 on the trip map, since they share a position'
+    'open the trip; its date heading takes focus; rows Pot 1 2 Dungeness kept and Net 1 Uncollected; one group of 2 for Net 1 and Pot 1 on the trip map, since they share a position'
   );
   await capture('02-detail');
 
@@ -230,8 +232,8 @@ test('past trips list an ended trip, open its gear and map, survive reload, and 
   await expect(net1).toBeFocused();
   await pot1.click();
   await expect(
-    sheet.getByRole('group', { name: 'Kept' }).getByRole('status')
-  ).toContainText('Kept: 2');
+    sheet.getByRole('group', { name: 'Dungeness kept' }).getByRole('status')
+  ).toContainText('Dungeness kept: 2');
   await expect(sheet.getByRole('button', { name: /again here/ })).toHaveCount(
     0
   );
@@ -239,28 +241,38 @@ test('past trips list an ended trip, open its gear and map, survive reload, and 
   await expect(sheet).toBeHidden();
   await expect(detailGroup).toBeFocused();
   log(
-    'Net 1 sheet says Uncollected with no Collect; Escape refocuses its row; Pot 1 sheet shows Kept: 2 and no drop again; Show on map focuses the group holding it'
+    'Net 1 sheet says Uncollected with no Collect; Escape refocuses its row; Pot 1 sheet shows Dungeness kept: 2 and no drop again; Show on map focuses the group holding it'
   );
   await capture('04-show-on-map');
 
   await pot1.click();
-  await sheet.getByRole('button', { name: 'One more kept' }).click();
+  await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toBeHidden();
   await expect(
     detail.getByRole('button', {
-      name: 'Pot 1 3 kept, 0 released',
+      name: 'Pot 1 3 Dungeness kept',
       exact: true
     })
   ).toBeVisible();
   await expect(pot1).toHaveCount(0);
   const edited = await readTrips(page);
   expect(edited).toMatchObject([
-    { drops: [{ catch: { kept: 3, released: 0 } }, { catch: null }] }
+    {
+      drops: [
+        {
+          catch: {
+            dungeness: { kept: 3, released: 0 },
+            rock: { kept: 0, released: 0 }
+          }
+        },
+        { catch: null }
+      ]
+    }
   ]);
   keep('indexeddb-catch-edited.json', edited);
   log(
-    'edit the past Pot 1 catch to 3 kept and Save; the trip list shows Pot 1 3 kept, 0 released once the sheet closes, and the store holds it'
+    'edit the past Pot 1 catch to 3 Dungeness kept and Save; the trip list shows Pot 1 3 Dungeness kept once the sheet closes, and the store holds it'
   );
   await capture('05-catch-edited');
 
@@ -268,10 +280,12 @@ test('past trips list an ended trip, open its gear and map, survive reload, and 
   await page.reload();
   await tab(page, 'Past trips').click();
   await expect(pastTrip).toHaveAccessibleName(
-    `${TRIP_DATE} 2 drops, 1 uncollected`
+    `${TRIP_DATE} 2 drops, 1 uncollected 3 Dungeness kept`
   );
   expect(await readTrips(page)).toEqual(before);
-  log('reload; the past trip and read-only IndexedDB are unchanged');
+  log(
+    'reload; the past trip, its catch total 3 Dungeness kept and read-only IndexedDB are unchanged'
+  );
 
   await pastTrip.click();
   const deleteTrip = main.getByRole('button', { name: 'Delete trip' });

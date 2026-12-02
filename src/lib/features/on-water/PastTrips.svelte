@@ -244,9 +244,12 @@
           class="sr-only">{tripTitle(current, false)}</span
         >
       </h1>
-      <p class="pb-3 text-sm text-muted-foreground tabular-nums">
-        {current.counts}
-      </p>
+      <div class="pb-3 text-sm text-muted-foreground tabular-nums">
+        <p>{current.counts}</p>
+        {#if current.catchTotal}
+          <p>{current.catchTotal}</p>
+        {/if}
+      </div>
     </div>
 
     <div
@@ -356,6 +359,11 @@
                 <p class="text-sm text-muted-foreground tabular-nums">
                   {item.counts}
                 </p>
+                {#if item.catchTotal}
+                  <p class="text-sm text-muted-foreground tabular-nums">
+                    {item.catchTotal}
+                  </p>
+                {/if}
               </div>
               <Icon name="forward" size={20} class="text-muted-foreground" />
             </Button>

@@ -1015,12 +1015,14 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await gearRow('Pot 2').click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
-  const released = sheet.getByRole('textbox', { name: 'Released' });
-  await sheet.getByRole('button', { name: 'One more released' }).click();
+  const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
+  await sheet
+    .getByRole('button', { name: 'One more Dungeness released' })
+    .click();
   const one = await released.evaluate(countFit);
   const stepsOf = () =>
     sheet
-      .getByRole('button', { name: /^One (more|fewer) released$/ })
+      .getByRole('button', { name: /^One (more|fewer) Dungeness released$/ })
       .evaluateAll(rectsOf);
   const stepsAtOne = await stepsOf();
   await released.fill('12345');
@@ -1055,8 +1057,11 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
     height: one.height
   });
   expect(stepsAtFive).toEqual(stepsAtOne);
-  expect(stored).toEqual({ kept: 0, released: 12345 });
+  expect(stored).toEqual({
+    dungeness: { kept: 0, released: 12345 },
+    rock: { kept: 0, released: 0 }
+  });
   log(
-    'Six drops created through the UI 0.0012 N and 0.0004 E apart (five pots then a net) are each drawn once, alone or in a group of several, with no empty marker, while Undo shows, once settled, zoomed in, back, further out and after Show all gear (six-in-a-line.json). Show on map rings Pot 3 alone while focused and after focus moves on, then the group that holds Pot 6 and Pot 1 at one position; a keyboard pan clears the ring (show-on-map-selection.json). Released 12345 fits its unchanged field with steppers unmoved, is saved and reads back on reopening (five-digit-count.json).'
+    'Six drops created through the UI 0.0012 N and 0.0004 E apart (five pots then a net) are each drawn once, alone or in a group of several, with no empty marker, while Undo shows, once settled, zoomed in, back, further out and after Show all gear (six-in-a-line.json). Show on map rings Pot 3 alone while focused and after focus moves on, then the group that holds Pot 6 and Pot 1 at one position; a keyboard pan clears the ring (show-on-map-selection.json). Dungeness released 12345 fits its unchanged field with steppers unmoved, is saved and reads back on reopening (five-digit-count.json).'
   );
 });

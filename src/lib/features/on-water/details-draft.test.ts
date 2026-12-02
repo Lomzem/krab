@@ -13,6 +13,18 @@ import {
 
 const T0 = Date.UTC(2026, 5, 1, 13, 0, 0);
 
+const counts = (
+  dungenessKept: string,
+  dungenessReleased: string,
+  rockKept = '0',
+  rockReleased = '0'
+): CatchDraft => ({
+  'dungeness-kept': dungenessKept,
+  'dungeness-released': dungenessReleased,
+  'rock-kept': rockKept,
+  'rock-released': rockReleased
+});
+
 const typed = (changes: Partial<GearDraft> = {}): GearDraft => ({
   details: emptyDraft(),
   catch: null,
@@ -76,16 +88,16 @@ it.each(['deep', '12 ft', '1,2,3', '-4', 'Infinity'])(
 it.each([
   [null, null],
   [
-    { kept: '0', released: '0' },
-    { kept: 0, released: 0 }
+    counts('0', '0'),
+    { dungeness: { kept: 0, released: 0 }, rock: { kept: 0, released: 0 } }
   ],
   [
-    { kept: ' 12 ', released: '007' },
-    { kept: 12, released: 7 }
+    counts(' 12 ', '007', '3', ' 1'),
+    { dungeness: { kept: 12, released: 7 }, rock: { kept: 3, released: 1 } }
   ],
   [
-    { kept: '1400', released: '3' },
-    { kept: 1400, released: 3 }
+    counts('0', '0', '1400', '0'),
+    { dungeness: { kept: 0, released: 0 }, rock: { kept: 1400, released: 0 } }
   ]
 ])('a catch typed as %j is saved as %j', async (recorded, expected) => {
   expect((await saved(typed({ catch: recorded }), true))?.catch).toEqual(
@@ -94,13 +106,18 @@ it.each([
 });
 
 it.each<[CatchDraft, string[]]>([
-  [{ kept: '', released: '3' }, ['kept']],
-  [{ kept: '2.5', released: '0' }, ['kept']],
-  [{ kept: '-1', released: '0' }, ['kept']],
-  [{ kept: '1e3', released: '0' }, ['kept']],
-  [{ kept: '4', released: 'four' }, ['released']],
-  [{ kept: '99999999999999999999', released: '0' }, ['kept']],
-  [{ kept: '', released: '' }, ['kept', 'released']]
+  [counts('', '3'), ['dungeness-kept']],
+  [counts('2.5', '0'), ['dungeness-kept']],
+  [counts('-1', '0'), ['dungeness-kept']],
+  [counts('1e3', '0'), ['dungeness-kept']],
+  [counts('4', 'four'), ['dungeness-released']],
+  [counts('0', '0', '1.5'), ['rock-kept']],
+  [counts('0', '0', '2', ''), ['rock-released']],
+  [counts('99999999999999999999', '0'), ['dungeness-kept']],
+  [
+    counts('', '', '', ''),
+    ['dungeness-kept', 'dungeness-released', 'rock-kept', 'rock-released']
+  ]
 ])('a catch typed as %j is refused on %j with no edit', (recorded, invalid) => {
   expect(checkDraft(typed({ catch: recorded }), 'pot')).toEqual({
     valid: false,
@@ -114,11 +131,14 @@ it('refuses unchosen bait search text first, then the depth and catch it also fi
       typed({
         baitQuery: ' squid ',
         details: { ...emptyDraft(), depth: 'deep' },
-        catch: { kept: 'x', released: '1' }
+        catch: counts('x', '1', '2', 'y')
       }),
       'pot'
     )
-  ).toEqual({ valid: false, invalid: ['bait', 'depth', 'kept'] });
+  ).toEqual({
+    valid: false,
+    invalid: ['bait', 'depth', 'dungeness-kept', 'rock-released']
+  });
   expect(checkDraft(typed({ baitQuery: '   ' }), 'pot').valid).toBe(true);
 });
 
@@ -146,7 +166,18 @@ it('counts kind, bait search text, details and catch as unsaved changes', async 
       typed({ details: { ...emptyDraft(), notes: 'tangled' } })
     )
   ).toBe(true);
+  expect(draftChanged(drop, 'pot', typed({ catch: counts('0', '0') }))).toBe(
+    true
+  );
+});
+
+it('counts a changed Rock count against a saved catch as an unsaved change', async () => {
+  const recorded = counts('2', '1', '0', '3');
+  const drop = await saved(typed({ catch: recorded }), true);
+  assert(drop);
+  expect(draftChanged(drop, 'pot', typed({ catch: recorded }))).toBe(false);
   expect(
-    draftChanged(drop, 'pot', typed({ catch: { kept: '0', released: '0' } }))
+    draftChanged(drop, 'pot', typed({ catch: counts('2', '1', '1', '3') }))
   ).toBe(true);
+  expect(draftChanged(drop, 'pot', typed())).toBe(true);
 });

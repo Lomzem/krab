@@ -62,8 +62,8 @@ const startMixedTrip = async (page: Page, afterAllow?: () => Promise<void>) => {
   await tab(page, 'Gear').click();
   await main.getByRole('button').filter({ hasText: 'Pot 1' }).click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
-  await sheet.getByRole('button', { name: 'One more kept' }).click();
-  await sheet.getByRole('button', { name: 'One more kept' }).click();
+  await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
+  await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toBeHidden();
 
@@ -147,7 +147,7 @@ test('ending a mixed trip preserves collected and uncollected gear on the main m
   ).toHaveText([/Net 1 past trip/, /Pot 1 past trip/]);
   for (const name of [
     `Net 1, past trip, ${TRIP_DATE}, Uncollected`,
-    `Pot 1, past trip, ${TRIP_DATE}, 2 kept, 0 released`
+    `Pot 1, past trip, ${TRIP_DATE}, 2 Dungeness kept`
   ]) {
     await expect(
       sheet.getByRole('button', { name, exact: true })
@@ -183,7 +183,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await tab(page, 'Past trips').click();
   const pastTrip = main.getByRole('button', { name: new RegExp(TRIP_DATE) });
   await expect(pastTrip).toHaveAccessibleName(
-    `${TRIP_DATE} 3 drops, 2 uncollected`
+    `${TRIP_DATE} 3 drops, 2 uncollected 2 Dungeness kept`
   );
   await expectAccessibleInBothThemes(page);
   await pastTrip.click();
@@ -196,7 +196,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
     detail.getByRole('button', { name: 'Centre on my position' })
   ).toHaveCount(0);
   const pot1 = detail.getByRole('button', {
-    name: 'Pot 1 2 kept, 0 released',
+    name: 'Pot 1 2 Dungeness kept',
     exact: true
   });
   const net1 = detail.getByRole('button', {
@@ -218,7 +218,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await detailGroup.click();
   await expect(
     sheet.getByRole('button', {
-      name: 'Pot 1, 2 kept, 0 released',
+      name: 'Pot 1, 2 Dungeness kept',
       exact: true
     })
   ).toBeVisible();
@@ -240,16 +240,16 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
 
   await pot1.click();
   await expect(
-    sheet.getByRole('group', { name: 'Kept' }).getByRole('status')
-  ).toContainText('Kept: 2');
+    sheet.getByRole('group', { name: 'Dungeness kept' }).getByRole('status')
+  ).toContainText('Dungeness kept: 2');
   await expect(sheet.getByRole('button', { name: /again here/ })).toHaveCount(
     0
   );
-  await sheet.getByRole('button', { name: 'One more kept' }).click();
+  await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toBeHidden();
   const savedPot1 = detail.getByRole('button', {
-    name: 'Pot 1 3 kept, 0 released',
+    name: 'Pot 1 3 Dungeness kept',
     exact: true
   });
   await expect(savedPot1).toBeVisible();
@@ -265,7 +265,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await detailGroup.click();
   await expect(
     sheet.getByRole('button', {
-      name: 'Pot 1, 3 kept, 0 released',
+      name: 'Pot 1, 3 Dungeness kept',
       exact: true
     })
   ).toBeVisible();

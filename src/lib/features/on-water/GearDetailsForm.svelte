@@ -16,11 +16,9 @@
   import type { GearSheetSession, SheetDraft } from './gear-sheet.svelte';
   import KindField from './KindField.svelte';
 
-  const FIELD_IDS: Record<InvalidField, string> = {
-    bait: 'bait-search',
-    depth: 'depth',
-    kept: 'kept-count',
-    released: 'released-count'
+  const fieldId = (field: InvalidField) => {
+    if (field === 'bait') return 'bait-search';
+    return field === 'depth' ? 'depth' : `${field}-count`;
   };
 
   let {
@@ -50,8 +48,7 @@
   const busy = $derived(session.busy);
   const refused = $derived(session.refusal?.invalid ?? []);
   const catchRefused = $derived(
-    refused.includes('kept') ||
-      refused.includes('released') ||
+    refused.some((field) => field !== 'bait' && field !== 'depth') ||
       session.problem === 'catch'
   );
   let wasCollected = untrack(() => drop.collectedAt !== null);
@@ -81,7 +78,7 @@
     const first = session.refusal?.invalid.at(0);
     if (!first) return;
     void tick().then(() => {
-      const input = document.getElementById(`${idPrefix}-${FIELD_IDS[first]}`);
+      const input = document.getElementById(`${idPrefix}-${fieldId(first)}`);
       input?.focus({ preventScroll: true });
       shownOf(first, input)?.scrollIntoView({ block: 'nearest' });
     });

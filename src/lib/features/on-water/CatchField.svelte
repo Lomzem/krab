@@ -3,16 +3,30 @@
   import { Input } from '@ui-sdk/svelte/input';
   import Icon from '#lib/shared/Icon.svelte';
   import { FOCUS, PRESS } from '#lib/shared/control-states.js';
-  import { countOf, type CatchDraft } from './details-draft';
+  import {
+    NOTHING_CAUGHT,
+    SPECIES,
+    SPECIES_NAMES,
+    type Fate
+  } from '#lib/features/trip/index.js';
+  import {
+    CATCH_COUNTS,
+    countOf,
+    countsDraft,
+    type CatchCount,
+    type CatchDraft
+  } from './details-draft';
   import SelectedCheck from './SelectedCheck.svelte';
 
-  type Side = keyof CatchDraft;
-
-  const SIDES: readonly [Side, string][] = [
-    ['kept', 'Kept'],
-    ['released', 'Released']
-  ];
-  const NOTHING: CatchDraft = { kept: '0', released: '0' };
+  const FATE_NAMES: Record<Fate, string> = {
+    kept: 'Kept',
+    released: 'Released'
+  };
+  const COUNTS = CATCH_COUNTS.map((count) => ({
+    ...count,
+    name: `${SPECIES_NAMES[count.species]} ${count.fate}`
+  }));
+  const NOTHING = countsDraft(NOTHING_CAUGHT);
   const ARROW_STEPS: Partial<Record<string, number>> = {
     ArrowUp: 1,
     ArrowDown: -1
@@ -38,22 +52,22 @@
     onchange: (next: CatchDraft | null) => void;
   } = $props();
 
-  let left = $state<Side[]>([]);
+  let left = $state<CatchCount[]>([]);
 
-  const set = (side: Side, text: string) => {
+  const set = (side: CatchCount, text: string) => {
     if (countOf(text) !== null) left = left.filter((other) => other !== side);
     const next = { ...(value ?? NOTHING), [side]: text };
-    const empty = SIDES.every(([each]) => next[each].trim() === '');
+    const empty = COUNTS.every(({ key }) => next[key].trim() === '');
     if (empty) left = [];
     onchange(empty ? null : next);
   };
 
-  const leave = (side: Side) => {
+  const leave = (side: CatchCount) => {
     if (value && countOf(value[side]) === null && !left.includes(side))
       left = [...left, side];
   };
 
-  const step = (side: Side, by: number) => {
+  const step = (side: CatchCount, by: number) => {
     const text = value?.[side] ?? '';
     const from = countOf(text);
     if (from === null && text.trim() !== '') {
@@ -73,24 +87,26 @@
 
   const noteId = $derived(`${idPrefix}-catch-note`);
   const nothing = $derived(
-    value !== null && SIDES.every(([side]) => countOf(value[side]) === 0)
+    value !== null && COUNTS.every(({ key }) => countOf(value[key]) === 0)
   );
   const wrong = $derived(
     value === null
       ? []
-      : SIDES.filter(
-          ([side]) =>
-            countOf(value[side]) === null && (invalid || left.includes(side))
+      : COUNTS.filter(
+          ({ key }) =>
+            countOf(value[key]) === null && (invalid || left.includes(key))
         )
   );
   const refused = $derived(wrong.length > 0);
   const guidance = $derived.by(() => {
     if (value === null || wrong.length === 0) return '';
     if (wrong.length > 1) return 'Whole numbers only';
-    const [[side, name]] = wrong;
-    const blank = value[side].trim() === '';
+    const [{ key, name }] = wrong;
+    const blank = value[key].trim() === '';
     return blank &&
-      SIDES.every(([each]) => each === side || countOf(value[each]) !== null)
+      COUNTS.every(
+        (each) => each.key === key || countOf(value[each.key]) !== null
+      )
       ? `Enter ${name} too`
       : `Whole number for ${name}`;
   });
@@ -122,68 +138,86 @@
       }}>Nothing caught<SelectedCheck shown={nothing} /></Button
     >
   </div>
-  {#each SIDES as [side, name] (side)}
-    {@const text = value?.[side]}
-    {@const count = countOf(text ?? '')}
+  {#each SPECIES as species (species)}
     <div
       role="group"
-      aria-labelledby="{idPrefix}-{side}"
-      class="grid touch-manipulation grid-cols-[minmax(0,1fr)_auto_4.5rem_auto] items-center gap-2"
+      aria-labelledby="{idPrefix}-{species}"
+      class="grid gap-2 border-t border-border pt-3"
     >
-      <label
-        id="{idPrefix}-{side}"
-        for="{idPrefix}-{side}-count"
-        class="text-control font-medium select-none">{name}</label
+      <h4
+        id="{idPrefix}-{species}"
+        class="text-sm font-semibold text-muted-foreground"
       >
-      <Button
-        class={stepper}
-        aria-label="One fewer {side}"
-        aria-disabled={count === 0 || (text ?? '').trim() === ''
-          ? 'true'
-          : undefined}
-        onclick={() => {
-          step(side, -1);
-        }}
-      >
-        <Icon name="minus" />
-      </Button>
-      <Input
-        id="{idPrefix}-{side}-count"
-        type="text"
-        inputmode="numeric"
-        autocomplete="off"
-        value={text ?? ''}
-        aria-invalid={wrong.some(([wrongSide]) => wrongSide === side)
-          ? 'true'
-          : undefined}
-        aria-describedby={noteId}
-        class="h-12 w-full min-w-0 rounded-control border border-input bg-card px-1 text-center {countSize(
-          text ?? ''
-        )} font-semibold text-foreground tabular-nums {FOCUS} aria-invalid:border-2 aria-invalid:border-destructive"
-        onValueChange={(next) => {
-          set(side, next);
-        }}
-        onkeydown={(event) => {
-          const by = ARROW_STEPS[event.key];
-          if (by === undefined || modified(event)) return;
-          event.preventDefault();
-          step(side, by);
-        }}
-        onblur={() => {
-          leave(side);
-        }}
-      />
-      <Button
-        class={stepper}
-        aria-label="One more {side}"
-        aria-disabled={count === Number.MAX_SAFE_INTEGER ? 'true' : undefined}
-        onclick={() => {
-          step(side, 1);
-        }}
-      >
-        <Icon name="plus" />
-      </Button>
-      <output class="sr-only">{name}: {spoken(text)}</output>
+        {SPECIES_NAMES[species]}
+      </h4>
+      {#each COUNTS.filter((count) => count.species === species) as { key, fate, name } (key)}
+        {@const text = value?.[key]}
+        {@const count = countOf(text ?? '')}
+        <div
+          role="group"
+          aria-labelledby="{idPrefix}-{key}"
+          class="grid touch-manipulation grid-cols-[minmax(0,1fr)_auto_4.5rem_auto] items-center gap-2"
+        >
+          <label
+            id="{idPrefix}-{key}"
+            for="{idPrefix}-{key}-count"
+            class="text-control font-medium select-none"
+            ><span class="sr-only">{SPECIES_NAMES[species]}</span>
+            {FATE_NAMES[fate]}</label
+          >
+          <Button
+            class={stepper}
+            aria-label="One fewer {name}"
+            aria-disabled={count === 0 || (text ?? '').trim() === ''
+              ? 'true'
+              : undefined}
+            onclick={() => {
+              step(key, -1);
+            }}
+          >
+            <Icon name="minus" />
+          </Button>
+          <Input
+            id="{idPrefix}-{key}-count"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            value={text ?? ''}
+            aria-invalid={wrong.some((each) => each.key === key)
+              ? 'true'
+              : undefined}
+            aria-describedby={noteId}
+            class="h-12 w-full min-w-0 rounded-control border border-input bg-card px-1 text-center {countSize(
+              text ?? ''
+            )} font-semibold text-foreground tabular-nums {FOCUS} aria-invalid:border-2 aria-invalid:border-destructive"
+            onValueChange={(next) => {
+              set(key, next);
+            }}
+            onkeydown={(event) => {
+              const by = ARROW_STEPS[event.key];
+              if (by === undefined || modified(event)) return;
+              event.preventDefault();
+              step(key, by);
+            }}
+            onblur={() => {
+              leave(key);
+            }}
+          />
+          <Button
+            class={stepper}
+            aria-label="One more {name}"
+            aria-disabled={count === Number.MAX_SAFE_INTEGER
+              ? 'true'
+              : undefined}
+            onclick={() => {
+              step(key, 1);
+            }}
+          >
+            <Icon name="plus" />
+          </Button>
+          <output class="sr-only">{name}: {spoken(text)}</output>
+        </div>
+      {/each}
     </div>
   {/each}
   <div class="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">

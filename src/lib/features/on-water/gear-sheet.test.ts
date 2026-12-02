@@ -1,6 +1,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, assert, expect, it, vi } from 'vitest';
 import type { Drop, Trip } from '#lib/features/trip/index.js';
+import type { CatchDraft } from './details-draft';
 import { GearSheetSession, type SheetOrigin } from './gear-sheet.svelte';
 import { OnWater, type SaveProblem } from './on-water.svelte';
 
@@ -125,20 +126,54 @@ it('refuses a Save while the bait search has unchosen text and sends nothing to 
   expect(session.open).toBe(true);
 });
 
-it('saves a blank catch as none and a typed 0 and 0 as a recorded empty catch', async () => {
+const ZEROS: CatchDraft = {
+  'dungeness-kept': '0',
+  'dungeness-released': '0',
+  'rock-kept': '0',
+  'rock-released': '0'
+};
+
+it('saves a blank catch as none, Nothing caught as all zeros, a mixed Dungeness and Rock catch by species, and Clear catch as none', async () => {
   const { session, commands } = sessionWith();
   session.show(origin('d1'));
   session.save();
-  session.show(origin('d1'));
-  const subject = session.subject;
-  assert(subject);
-  session.draft?.typeCatch(subject.drop, { kept: '0', released: '0' });
-  await settled();
-  session.save();
+  const typeAndSave = async (value: CatchDraft | null) => {
+    session.show(origin('d1'));
+    const subject = session.subject;
+    assert(subject);
+    session.draft?.typeCatch(subject.drop, value);
+    await settled();
+    session.save();
+  };
+  await typeAndSave(ZEROS);
+  await typeAndSave({ ...ZEROS, 'dungeness-kept': '2', 'rock-released': '3' });
+  await typeAndSave(null);
 
   expect(
     vi.mocked(commands.save).mock.calls.map(([, edit]) => edit.catch)
-  ).toEqual([null, { kept: 0, released: 0 }]);
+  ).toEqual([
+    null,
+    { dungeness: { kept: 0, released: 0 }, rock: { kept: 0, released: 0 } },
+    { dungeness: { kept: 2, released: 0 }, rock: { kept: 0, released: 3 } },
+    null
+  ]);
+});
+
+it('refuses a Save on each count that is not a whole number, in Dungeness then Rock order, and sends nothing', () => {
+  const { session, commands } = sessionWith();
+  session.show(origin('d1'));
+  const subject = session.subject;
+  assert(subject);
+  session.draft?.typeCatch(subject.drop, {
+    ...ZEROS,
+    'dungeness-released': '',
+    'rock-kept': '1.5'
+  });
+
+  session.save();
+
+  expect(commands.save).not.toHaveBeenCalled();
+  expect(session.refusal?.invalid).toEqual(['dungeness-released', 'rock-kept']);
 });
 
 it('ignores a late Save of a closed sheet in the newer sheet and reports it lost', async () => {
@@ -257,7 +292,11 @@ it('refuses Undo collect in a reopened sheet while a catch Save of that drop is 
   session.show(origin(dropId));
   const subject = session.subject;
   assert(subject);
-  session.draft?.typeCatch(subject.drop, { kept: '3', released: '1' });
+  session.draft?.typeCatch(subject.drop, {
+    ...ZEROS,
+    'dungeness-kept': '3',
+    'rock-kept': '1'
+  });
   session.save();
   expect(session.dismiss()).toBe('left');
   session.show(origin(dropId));
@@ -271,7 +310,10 @@ it('refuses Undo collect in a reopened sheet while a catch Save of that drop is 
   });
   await water.reload();
   expect(stored()?.collectedAt).not.toBe(null);
-  expect(stored()?.catch).toEqual({ kept: 3, released: 1 });
+  expect(stored()?.catch).toEqual({
+    dungeness: { kept: 3, released: 0 },
+    rock: { kept: 1, released: 0 }
+  });
 
   session.undoCollect();
   expect(session.asking).toBe('catch');

@@ -7,8 +7,9 @@ import {
 } from './format';
 import type { LatLon } from '#lib/shared/lat-lon.js';
 import { bearingDeg, distanceFt, metresToFeet } from './geo';
+import { catchText, totalCatch } from './catch';
 import { gearName } from './rules';
-import type { Catch, Drop, Gear, Position, Trip } from './types';
+import type { Drop, Gear, Position, Trip } from './types';
 
 const ROUGH_ACCURACY_M = 50;
 
@@ -178,13 +179,6 @@ const gearCounts = (trip: Trip) => {
   };
 };
 
-const catchText = (recorded: Catch | null) => {
-  if (!recorded) return 'Catch not recorded';
-  const { kept, released } = recorded;
-  if (kept === 0 && released === 0) return 'Nothing caught';
-  return `${String(kept)} kept, ${String(released)} released`;
-};
-
 export type CollectedRow = {
   drop: Drop;
   gear: Gear;
@@ -313,6 +307,12 @@ export type PastTripSummary = {
   startTime: string | null;
   counts: string;
   dropCount: string;
+  catchTotal: string | null;
+};
+
+const tripCatch = (trip: Trip) => {
+  const total = totalCatch(trip.drops.map((drop) => drop.catch));
+  return total && catchText(total);
 };
 
 export const pastTripSummaries = (
@@ -325,7 +325,8 @@ export const pastTripSummaries = (
       dates: tripDates(trip),
       shortDates: shortDateRange(span.first, span.last),
       counts: pastTripCounts(trip),
-      dropCount: dropCount(trip)
+      dropCount: dropCount(trip),
+      catchTotal: tripCatch(trip)
     };
   });
   const byDate = new Map<string, number>();

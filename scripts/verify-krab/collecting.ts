@@ -67,26 +67,36 @@ test('collecting a pot records its catch, survives reload, and drops it again', 
 
   const step = (name: string) =>
     sheet.getByRole('button', { name, exact: true });
-  await step('One more kept').click();
-  await step('One more kept').click();
-  await step('One more released').click();
+  await step('One more Dungeness kept').click();
+  await step('One more Dungeness kept').click();
+  await step('One more Dungeness released').click();
+  await step('One more Rock kept').click();
   expect(await latest()).toMatchObject({ catch: null });
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toBeHidden();
-  expect(await latest()).toMatchObject({ catch: { kept: 2, released: 1 } });
-  await expect(collectedRow(page)).toContainText('2 kept, 1 released');
+  expect(await latest()).toMatchObject({
+    catch: {
+      dungeness: { kept: 2, released: 1 },
+      rock: { kept: 1, released: 0 }
+    }
+  });
+  await expect(collectedRow(page)).toContainText(
+    '2 Dungeness kept, 1 Dungeness released, 1 Rock kept'
+  );
   await expect(page.getByRole('main')).toContainText('1 collected');
   await expect(page.getByRole('main')).toContainText('Nothing in the water');
   const saved = await readTrips(page);
   keep('indexeddb-catch-saved.json', saved);
   log(
-    'step kept to 2 and released to 1 (store unchanged until Save); Save stores the catch; Collected row reads 2 kept, 1 released'
+    'step Dungeness kept to 2, Dungeness released to 1 and Rock kept to 1 (store unchanged until Save); Save stores the catch by species; Collected row reads 2 Dungeness kept, 1 Dungeness released, 1 Rock kept'
   );
   await capture('04-catch-saved');
 
   await page.reload();
   await gearTab(page).click();
-  await expect(collectedRow(page)).toContainText('2 kept, 1 released');
+  await expect(collectedRow(page)).toContainText(
+    '2 Dungeness kept, 1 Dungeness released, 1 Rock kept'
+  );
   expect(await readTrips(page)).toEqual(saved);
   log('reload; Collected row and read-only IndexedDB unchanged');
   await capture('05-restored');

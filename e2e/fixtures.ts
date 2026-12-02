@@ -132,7 +132,18 @@ export const releaseStorage = (page: Page) =>
     (window as HeldStorage).releaseStorage = true;
   });
 
-type StoredCatch = { kept: number; released: number } | null;
+type SpeciesCatch = { kept: number; released: number };
+type StoredCatch = { dungeness: SpeciesCatch; rock: SpeciesCatch } | null;
+
+export const crabs = (
+  dungenessKept: number,
+  dungenessReleased: number,
+  rockKept = 0,
+  rockReleased = 0
+): StoredCatch => ({
+  dungeness: { kept: dungenessKept, released: dungenessReleased },
+  rock: { kept: rockKept, released: rockReleased }
+});
 
 type StoredTrip = {
   startedAt: number;

@@ -45,6 +45,9 @@ import type { Deletion, DropEdit, Kind, Trip, TripDeps, Trips } from './types';
 export type {
   Catch,
   Clock,
+  Fate,
+  Species,
+  SpeciesCatch,
   Deletion,
   Drop,
   DropEdit,
@@ -80,6 +83,13 @@ export {
   type DropTarget
 } from './rules';
 export { compassPoint } from './format';
+export {
+  catchText,
+  FATES,
+  NOTHING_CAUGHT,
+  SPECIES,
+  SPECIES_NAMES
+} from './catch';
 export { availability, type Availability } from './availability';
 export {
   activeGear,
