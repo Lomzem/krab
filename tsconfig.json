@@ -11,6 +11,6 @@
     "strict": true,
     "moduleResolution": "bundler"
   },
-  "include": ["src", "*.ts", "scripts", "e2e"],
+  "include": ["src", "*.ts", "scripts", "e2e", "convex"],
   "exclude": ["src/service-worker"]
 }

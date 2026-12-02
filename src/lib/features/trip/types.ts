@@ -100,6 +100,7 @@ export type TripDeps = {
   positions: PositionSource;
   idb: IDBFactory;
   stored: (trips: Trips) => void;
+  queued?: (pending: number) => void;
 };
 
 export type DropDetails = Pick<Drop, 'label' | 'bait' | 'depthFt' | 'notes'>;

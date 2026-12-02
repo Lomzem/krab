@@ -2,11 +2,11 @@
 
 A client-rendered SvelteKit app for keeping track of crab pots and nets on the water. It drops gear at the phone's location, records bait and depth for each drop and can record catch for collected drops, and lists gear in the water with distance, direction and time in the water. The Map tab shows drops on an OpenFreeMap street map. Ending a trip keeps it under Past trips, where its days and drops can be reviewed on the map or the trip deleted. After one online load, Krab launches and restores the active trip with no signal.
 
-All trip data stays on the phone in IndexedDB. There is no account, cloud database or authentication, and clearing or evicting the site's data loses the active trip and past trips. Map provider requests carry no position. Read [GLOSSARY.md](GLOSSARY.md) before product work.
+Trip data lives on the phone in IndexedDB. An optional account (Clerk email code) backs up the active trip and past trips to Convex, so a phone whose site data is cleared or evicted gets them back after signing in. Without an account, Krab sends nothing to Clerk or Convex. Map provider requests carry no position. Read [GLOSSARY.md](GLOSSARY.md) before product work.
 
 ## Setup
 
-Install [Bun](https://bun.sh/docs/installation) **1.4.4** and Node.js **26.13.0** (recorded in `.node-version`; the minimum is 22.18.0, which runs TypeScript files directly). No environment file, cloud account, API key or service credential is needed.
+Install [Bun](https://bun.sh/docs/installation) **1.4.4** and Node.js **26.13.0** (recorded in `.node-version`; the minimum is 22.18.0, which runs TypeScript files directly). No environment file, cloud account, API key or service credential is needed: without the two cloud sync values, the Account sheet says Cloud sync unavailable and everything else works. To turn on cloud sync, follow [Cloud sync](#cloud-sync).
 
 ```sh
 bun install --frozen-lockfile
@@ -54,6 +54,32 @@ CodeRabbit automatic reviews are off in `.coderabbit.yaml`. Request a manual rev
 ## Offline shell
 
 The service worker in `src/service-worker/index.ts` keeps one `krab-shell-<version>` cache of the app shell, immutable build files and static assets. It serves only same-origin `GET` requests; map tiles and other third-party requests go to the network. It never touches IndexedDB. A new build installs in the background, has no `skipWaiting`, and takes over on the next launch after every Krab page has closed. While a trip is active and Krab is visible, Krab requests a screen wake lock, which the browser may not support or may refuse. Use the [device checklist](.agents/skills/verify-krab/features/device-checks.md) for Home Screen installation, offline launch, updates and wake lock on a real iPhone.
+
+## Cloud sync
+
+Cloud sync is optional. Krab reads two public build-time values; copy `.env.example` to `.env` and fill them in, or set them in the Cloudflare build environment:
+
+| Variable                       | Value                                                       |
+| ------------------------------ | ----------------------------------------------------------- |
+| `PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk publishable key (`pk_test_…` or `pk_live_…`)          |
+| `PUBLIC_CONVEX_URL`            | Convex deployment URL (`https://<deployment>.convex.cloud`) |
+
+Both are public identifiers that ship in the bundle. When either is empty, the build still succeeds and cloud sync stays off.
+
+Set up the free tiers once:
+
+1. **Clerk.** Create an application. Under **User & authentication**, turn on **Email address** with **Email verification code** for sign-in and sign-up, and turn off passwords, usernames, phone numbers and social connections, so a sign-up needs only the email and its code. Under **Integrations**, activate **Convex**; it creates the `convex` JWT template. Copy the publishable key and the Frontend API URL (the JWT issuer domain).
+2. **Convex.** Run `bunx convex dev` once, sign in, create a project, and let it push `convex/` and generate the ignored `convex/_generated/`. In the Convex dashboard, set the deployment environment variable `CLERK_JWT_ISSUER_DOMAIN` to the Clerk Frontend API URL. Run `bunx convex deploy` for production and use that deployment URL.
+3. Put both values in `.env` (local) and the Cloudflare build environment, then rebuild.
+
+How Krab keeps within the free tiers:
+
+- A phone that never opened Account sends nothing to Clerk or Convex and never loads `@clerk/clerk-js`. Clerk loads when someone sends a code, or at launch only on a phone that is already signed in. Clerk session polling and focus touches are off.
+- Sync uses `ConvexHttpClient` over HTTPS only, with no WebSocket or live query.
+- Every local trip write and delete records the trip in an outbox in the same IndexedDB transaction. Writes push 5 s after the last one, as one `trips:pushBatch` call; Trip End pushes at once; sign-in pulls, then backs up every trip the server lacks; coming back online or to the foreground pulls and pushes at most once a minute; Account has Sync now. GPS fixes and typing never sync.
+- One sync runs at a time. Failures back off exponentially with jitter, and a `429` waits for its `Retry-After`. A push whose answer was lost retries with the same batch id, and the server replays its stored receipt.
+- Each trip carries a server revision. A push that expected an older revision gets the server copy back instead of overwriting it; Krab merges the two (drops and gear unioned by id, a collected drop and a recorded catch kept, clashing gear numbers renumbered) and pushes the result. A deleted trip leaves a tombstone that wins over a stale edit.
+- Signing out keeps every trip on the phone and forgets only the sync cursor and server revisions.
 
 ## Deploy
 

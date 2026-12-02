@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { Button } from '@ui-sdk/svelte/button';
   import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
   import { elementRef } from '#lib/shared/element-ref.js';
   import { tick } from 'svelte';
   import { keepScreenAwakeWhile } from '#lib/features/app-shell/index.js';
+  import { CloudSync } from '#lib/features/cloud-sync/index.js';
   import {
     Compass,
     compassChoice,
@@ -21,6 +23,8 @@
     type DropDetails
   } from '#lib/features/trip/index.js';
   import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
+  import Icon from '#lib/shared/Icon.svelte';
+  import AccountSheet from './AccountSheet.svelte';
   import DirectionCue from './DirectionCue.svelte';
   import DockRow from './DockRow.svelte';
   import DockStatus from './DockStatus.svelte';
@@ -59,6 +63,10 @@
 
   const watch = new PositionWatch();
   const water = new OnWater(watch);
+  const cloud = CloudSync.fromEnv(water.sync);
+  water.observeQueued((pending) => {
+    cloud.wrote(pending);
+  });
   const readiness = watchReadiness(watch);
   keepScreenAwakeWhile(() => water.trip !== null);
   const compass = new Compass({
@@ -89,6 +97,8 @@
   let endOpen = $state(false);
   let ending = $state(false);
   let endedTripId = $state<string | null>(null);
+  let accountOpen = $state(false);
+  let accountButton = $state<HTMLButtonElement>();
   let pastTripId = $state<string | null>(null);
   let pastTrips = $state<{ heading: () => HTMLElement | null }>();
   let pastShow = $state<string | null>(null);
@@ -213,6 +223,8 @@
     };
   });
 
+  $effect(() => cloud.connect());
+
   $effect(() => {
     compass.start();
     return () => {
@@ -320,6 +332,7 @@
     if (ended) {
       endedTripId = trip.id;
       endOpen = false;
+      cloud.tripEnded();
     }
   };
 
@@ -343,6 +356,26 @@
 
   const endReturnFocus = () =>
     endButton?.isConnected ? endButton : restingFocus();
+
+  const account = $derived.by(() => {
+    const status = cloud.status;
+    if (status.kind !== 'signed-in') {
+      return { label: 'Account', dot: null };
+    }
+    if (status.phase === 'error') {
+      return {
+        label: 'Account, sync failed',
+        dot: 'bg-destructive ring-2 ring-shell-foreground'
+      };
+    }
+    if (status.phase === 'offline') {
+      return { label: 'Account, offline', dot: 'bg-shell-indicator' };
+    }
+    if (status.phase === 'syncing' || status.pending > 0) {
+      return { label: 'Account, pending changes', dot: 'bg-shell-indicator' };
+    }
+    return { label: 'Account, synced', dot: 'bg-shell-muted' };
+  });
 </script>
 
 <Tabs
@@ -357,19 +390,39 @@
   <header
     class="border-b border-seam bg-shell pt-[env(safe-area-inset-top,0px)]"
   >
-    <TabsList class="grid grid-cols-3" aria-label="Screens">
-      {#each TABS as item (item.tab)}
-        <TabsTab
-          value={item.tab}
-          {@attach (node: HTMLButtonElement) => {
-            if (item.tab === 'map') mapTabButton = node;
-          }}
-          class="relative flex min-h-12 w-full touch-manipulation items-center justify-center px-2 py-1 text-center text-control font-medium text-shell-muted after:absolute after:inset-x-4 after:bottom-0 after:h-0.75 after:rounded-t-sm after:bg-shell-indicator after:opacity-0 compact:min-h-11 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100"
-        >
-          {item.name}
-        </TabsTab>
-      {/each}
-    </TabsList>
+    <div class="flex">
+      <TabsList class="grid min-w-0 flex-1 grid-cols-3" aria-label="Screens">
+        {#each TABS as item (item.tab)}
+          <TabsTab
+            value={item.tab}
+            {@attach (node: HTMLButtonElement) => {
+              if (item.tab === 'map') mapTabButton = node;
+            }}
+            class="relative flex min-h-12 w-full touch-manipulation items-center justify-center px-2 py-1 text-center text-control font-medium text-shell-muted after:absolute after:inset-x-4 after:bottom-0 after:h-0.75 after:rounded-t-sm after:bg-shell-indicator after:opacity-0 compact:min-h-11 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100"
+          >
+            {item.name}
+          </TabsTab>
+        {/each}
+      </TabsList>
+      <Button
+        {@attach (node: HTMLButtonElement) => {
+          accountButton = node;
+        }}
+        class="relative flex w-12 flex-none touch-manipulation items-center justify-center text-shell-muted {FOCUS_SHELL} {PRESS} active:bg-shell-press"
+        aria-label={account.label}
+        onclick={() => {
+          accountOpen = true;
+        }}
+      >
+        <Icon name="account" />
+        {#if account.dot}
+          <span
+            class="absolute top-2.5 right-2.5 size-2 rounded-full {account.dot}"
+            aria-hidden="true"
+          ></span>
+        {/if}
+      </Button>
+    </div>
   </header>
 
   <main bind:this={main} class="flex min-h-0 flex-1 flex-col overflow-y-auto">
@@ -605,6 +658,16 @@
     </div>
   </footer>
 </Tabs>
+
+<AccountSheet
+  open={accountOpen}
+  {cloud}
+  onclose={() => {
+    accountOpen = false;
+  }}
+  returnFocus={() =>
+    accountButton?.isConnected ? accountButton : restingFocus()}
+/>
 
 <LocationSteps
   open={stepsOpen}

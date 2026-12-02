@@ -164,7 +164,7 @@ const withStoredTrips = async <A>(
   mode: IDBTransactionMode,
   use: (trips: IDBObjectStore) => IDBRequest<A>
 ) => {
-  const db = await request(() => idb.open('krab', 1));
+  const db = await request(() => idb.open('krab'));
   const result = await request(() =>
     use(db.transaction('trips', mode).objectStore('trips'))
   );
@@ -2118,5 +2118,154 @@ it('adds start times only to past trips that share a date text, with singular an
       startTime: '6:05 AM',
       dropCount: '2 drops'
     }
+  ]);
+});
+
+const outboxOf = (book: TripBook) =>
+  Effect.map(book.sync.readSyncState(), (state) =>
+    state.outbox.map((entry) => ({
+      tripId: entry.tripId,
+      deleted: entry.trip === null
+    }))
+  );
+
+it('upgrades a version 1 database with its stored trips kept, and starts its sync outbox empty', async () => {
+  const { idb, open } = harness();
+  const db = await request(() => {
+    const opening = idb.open('krab', 1);
+    opening.onupgradeneeded = () => {
+      opening.result.createObjectStore('trips', { keyPath: 'id' });
+    };
+    return opening;
+  });
+  const stored: Trip = {
+    id: 'stored-trip',
+    startedAt: T0,
+    endedAt: T0 + 60_000,
+    gear: [],
+    drops: [],
+    next: { pot: 1, net: 1 }
+  };
+  await request(() =>
+    db.transaction('trips', 'readwrite').objectStore('trips').put(stored)
+  );
+  db.close();
+
+  const book = await open();
+
+  expect(await run(pastIn(book))).toEqual([stored]);
+  expect(await run(book.sync.readSyncState())).toEqual({
+    owner: null,
+    cursor: 0,
+    outbox: []
+  });
+});
+
+it('queues each committed trip write and delete for sync in its own transaction, and a write that fails queues nothing', async () => {
+  const { open } = harness();
+  const book = await open();
+  const placed = await place(book, 'pot');
+  const queued = await run(outboxOf(book));
+
+  abortNextTransaction();
+  const failed = await run(Effect.flip(book.placeDrop({ kind: 'net' }).result));
+  const afterFailure = await run(outboxOf(book));
+  await run(book.undoDrop(placed.drop.id));
+
+  expect(queued).toEqual([{ tripId: placed.trip.id, deleted: false }]);
+  expect(failed._tag).toBe('DropNotSaved');
+  expect(afterFailure).toEqual(queued);
+  expect(await run(outboxOf(book))).toEqual([
+    { tripId: placed.trip.id, deleted: true }
+  ]);
+});
+
+it('acknowledges a pushed trip only while it is unchanged since the push, so a later edit stays queued', async () => {
+  const { open } = harness();
+  const book = await open();
+  const placed = await place(book, 'pot');
+  const [sent] = (await run(book.sync.readSyncState())).outbox;
+  assert(sent);
+  await place(book, 'net');
+
+  await run(
+    book.sync.ackSyncBatch([
+      { tripId: sent.tripId, generation: sent.generation, serverRevision: 7 }
+    ])
+  );
+  const [edited] = (await run(book.sync.readSyncState())).outbox;
+  assert(edited);
+  await run(
+    book.sync.ackSyncBatch([
+      {
+        tripId: edited.tripId,
+        generation: edited.generation,
+        serverRevision: 8
+      }
+    ])
+  );
+
+  expect(edited).toMatchObject({
+    tripId: placed.trip.id,
+    expectedRevision: 7
+  });
+  expect(edited.trip?.drops).toHaveLength(2);
+  expect((await run(book.sync.readSyncState())).outbox).toEqual([]);
+});
+
+it('applies remote trips, a tombstone and the cursor in one write shown as the newest snapshot, skips its own echo, and merges into a queued local trip', async () => {
+  const shown: Trip[][] = [];
+  const { open } = harness((trips) => {
+    shown.push(trips.active ? [trips.active, ...trips.past] : [...trips.past]);
+  });
+  const book = await open();
+  const local = await place(book, 'pot');
+  const remoteTrip = (id: string, endedAt: number | null): Trip => ({
+    id,
+    startedAt: T0 - 86_400_000,
+    endedAt,
+    gear: [],
+    drops: [],
+    next: { pot: 1, net: 1 }
+  });
+  await run(
+    book.sync.applyRemoteSync({
+      changes: [
+        { tripId: 'gone', serverRevision: 1, trip: remoteTrip('gone', T0) }
+      ],
+      cursor: 1,
+      merge: (mine) => mine
+    })
+  );
+  const merges: string[] = [];
+
+  await run(
+    book.sync.applyRemoteSync({
+      changes: [
+        { tripId: 'gone', serverRevision: 1, trip: remoteTrip('gone', T0 + 1) },
+        { tripId: 'gone', serverRevision: 2, trip: null },
+        { tripId: 'past', serverRevision: 3, trip: remoteTrip('past', T0) },
+        {
+          tripId: local.trip.id,
+          serverRevision: 4,
+          trip: { ...local.trip, endedAt: T0 + 5 }
+        }
+      ],
+      cursor: 4,
+      merge: (mine, theirs) => {
+        merges.push(`${mine.id}:${String(theirs.endedAt)}`);
+        return { ...mine, endedAt: theirs.endedAt };
+      }
+    })
+  );
+  const state = await run(book.sync.readSyncState());
+
+  expect(merges).toEqual([`${local.trip.id}:${String(T0 + 5)}`]);
+  expect(shown.at(-1)?.map((trip) => trip.id)).toEqual([local.trip.id, 'past']);
+  expect(state.cursor).toBe(4);
+  expect(state.outbox).toEqual([]);
+  expect(await run(pastIn(book))).toEqual([
+    { ...local.trip, endedAt: T0 + 5 },
+    remoteTrip('past', T0)
   ]);
 });

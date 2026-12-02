@@ -958,13 +958,13 @@ const openNewerStorageVersion = (page: Page) =>
   page.evaluate(
     () =>
       new Promise<void>((opened, failed) => {
-        const request = indexedDB.open('krab', 2);
+        const request = indexedDB.open('krab', 3);
         request.onsuccess = () => {
           request.result.close();
           opened();
         };
         request.onerror = () => {
-          failed(new Error('could not open krab at version 2'));
+          failed(new Error('could not open krab at version 3'));
         };
       })
   );

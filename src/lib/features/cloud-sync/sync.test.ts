@@ -1,0 +1,697 @@
+import { Effect } from 'effect';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { pull, pushBatch } from '../../../../convex/trips';
+import {
+  tripBook,
+  type Catch,
+  type Trip,
+  type TripBook,
+  type Trips
+} from '#lib/features/trip/index.js';
+import { CloudSync, type CloudParts } from './controller.svelte';
+import { convexTransport } from './convex';
+import { SyncEngine, type EngineState } from './engine';
+import { mergeTrips } from './merge';
+
+const URL = 'https://krab-test.convex.cloud';
+const T0 = Date.UTC(2026, 5, 1, 13, 0, 0);
+
+type Value = string | number | boolean | null | object | undefined;
+type Row = { _id: string; _creationTime: number } & Record<string, Value>;
+type Condition = { field: string; op: 'eq' | 'gt' | 'lt'; value: Value };
+
+const INDEXES: Record<string, readonly string[]> = {
+  by_user_trip: ['userId', 'tripId'],
+  by_user_revision: ['userId', 'serverRevision'],
+  by_user: ['userId'],
+  by_user_batch: ['userId', 'batchId'],
+  by_user_created: ['userId', 'createdAt']
+};
+
+const compare = (a: Value, b: Value) => {
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  return typeof a === 'string' && typeof b === 'string'
+    ? a.localeCompare(b)
+    : 0;
+};
+
+const holds = (row: Row, { field, op, value }: Condition) => {
+  const order = compare(row[field], value);
+  if (op === 'eq') return row[field] === value;
+  return op === 'gt' ? order > 0 : order < 0;
+};
+
+const fakeDb = () => {
+  const tables = new Map<string, Row[]>();
+  let created = 0;
+  const rows = (table: string) => tables.get(table) ?? [];
+  const sorted = (index: string) => (a: Row, b: Row) =>
+    (INDEXES[index] ?? []).reduce(
+      (order, field) => order || compare(a[field], b[field]),
+      0
+    ) || a._creationTime - b._creationTime;
+  const matching = (table: string, index: string, conditions: Condition[]) =>
+    rows(table)
+      .filter((row) => conditions.every((condition) => holds(row, condition)))
+      .sort(sorted(index));
+  const query = (table: string) => ({
+    withIndex: (index: string, build: (q: unknown) => unknown) => {
+      const conditions: Condition[] = [];
+      const range = {
+        eq: (field: string, value: Value) => {
+          conditions.push({ field, op: 'eq', value });
+          return range;
+        },
+        gt: (field: string, value: Value) => {
+          conditions.push({ field, op: 'gt', value });
+          return range;
+        },
+        lt: (field: string, value: Value) => {
+          conditions.push({ field, op: 'lt', value });
+          return range;
+        }
+      };
+      build(range);
+      const found = () => matching(table, index, conditions);
+      return {
+        unique: () => Promise.resolve(found()[0] ?? null),
+        take: (count: number) => Promise.resolve(found().slice(0, count))
+      };
+    }
+  });
+  const replaceIn = (table: string, id: string, next: Row | null) => {
+    tables.set(
+      table,
+      rows(table).flatMap((row) => {
+        if (row._id !== id) return [row];
+        return next ? [next] : [];
+      })
+    );
+    return Promise.resolve();
+  };
+  const find = (table: string, id: string) =>
+    rows(table).find((row) => row._id === id);
+  return {
+    rows,
+    db: {
+      query,
+      insert: (table: string, document: Record<string, Value>) => {
+        created += 1;
+        const row = {
+          ...document,
+          _id: `${table}:${String(created)}`,
+          _creationTime: created
+        };
+        tables.set(table, [...rows(table), row]);
+        return Promise.resolve(row._id);
+      },
+      replace: (table: string, id: string, document: Record<string, Value>) => {
+        const row = find(table, id);
+        return replaceIn(
+          table,
+          id,
+          row
+            ? { ...document, _id: id, _creationTime: row._creationTime }
+            : null
+        );
+      },
+      patch: (table: string, id: string, value: Record<string, Value>) => {
+        const row = find(table, id);
+        return replaceIn(table, id, row ? { ...row, ...value } : null);
+      },
+      delete: (table: string, id: string) => replaceIn(table, id, null)
+    }
+  };
+};
+
+type Handler = (ctx: unknown, args: unknown) => Promise<unknown>;
+
+const handlerOf = (registered: unknown) =>
+  Reflect.get(registered as object, '_handler') as Handler;
+
+const HANDLERS = new Map<string, Handler>([
+  ['trips:pull', handlerOf(pull)],
+  ['trips:pushBatch', handlerOf(pushBatch)]
+]);
+
+type Call = {
+  path: string;
+  userId: string | null;
+  args: Record<string, Value>;
+};
+
+type Mode =
+  | { kind: 'up' }
+  | { kind: 'down' }
+  | { kind: 'rate-limited'; retryAfterS: number }
+  | { kind: 'lose-response' }
+  | { kind: 'hold'; release: Promise<void> };
+
+const fakeServer = () => {
+  const store = fakeDb();
+  const calls: Call[] = [];
+  let mode: Mode = { kind: 'up' };
+  const respond = (value: unknown) =>
+    new Response(JSON.stringify({ status: 'success', value, logLines: [] }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  let attempts = 0;
+  const fetch = async (input: string, init: RequestInit & { body: string }) => {
+    attempts += 1;
+    const current = mode;
+    if (current.kind === 'down')
+      return Promise.reject(new TypeError('offline'));
+    if (current.kind === 'rate-limited') {
+      return new Response('slow down', {
+        status: 429,
+        headers: { 'retry-after': String(current.retryAfterS) }
+      });
+    }
+    expect(input).toContain(URL);
+    const body = JSON.parse(init.body) as {
+      path: string;
+      args: Record<string, Value>[];
+    };
+    const auth = new Headers(init.headers).get('authorization');
+    const userId = auth?.replace(/^Bearer /, '') ?? null;
+    const args = body.args[0] ?? {};
+    const pushing = body.path === 'trips:pushBatch';
+    calls.push({ path: body.path, userId, args });
+    if (pushing && current.kind === 'hold') await current.release;
+    const ctx = {
+      auth: {
+        getUserIdentity: () =>
+          Promise.resolve(userId === null ? null : { subject: userId })
+      },
+      db: store.db
+    };
+    const handler = HANDLERS.get(body.path);
+    const value = handler ? await handler(ctx, args) : null;
+    if (pushing && current.kind === 'lose-response') {
+      mode = { kind: 'up' };
+      return Promise.reject(new TypeError('connection lost'));
+    }
+    return respond(value);
+  };
+  return {
+    fetch,
+    calls,
+    attempts: () => attempts,
+    pushes: () => calls.filter((call) => call.path === 'trips:pushBatch'),
+    pulls: () => calls.filter((call) => call.path === 'trips:pull'),
+    rows: (userId: string) =>
+      store.rows('trips').filter((row) => row.userId === userId),
+    set: (next: Mode) => {
+      mode = next;
+    }
+  };
+};
+
+type Server = ReturnType<typeof fakeServer>;
+
+type Timer = { at: number; wake: () => void; id: number };
+
+const fakeTimers = () => {
+  let now = T0;
+  let ids = 0;
+  let timers: Timer[] = [];
+  return {
+    now: () => now,
+    set: (wake: () => void, ms: number) => {
+      ids += 1;
+      timers = [...timers, { at: now + ms, wake, id: ids }];
+      return ids;
+    },
+    clear: (handle: unknown) => {
+      timers = timers.filter((timer) => timer.id !== handle);
+    },
+    advance: (ms: number) => {
+      now += ms;
+      const due = timers.filter((timer) => timer.at <= now);
+      timers = timers.filter((timer) => timer.at > now);
+      for (const timer of due) timer.wake();
+    },
+    pending: () => timers.length
+  };
+};
+
+type Timers = ReturnType<typeof fakeTimers>;
+
+let devices = 0;
+
+const device = (timers: Timers, userId: string) => {
+  devices += 1;
+  const name = `phone-${String(devices)}`;
+  const shown: Trips[] = [];
+  const states: EngineState[] = [];
+  let batches = 0;
+  const relay = { wrote: (pending: number) => pending };
+  const book: TripBook = tripBook({
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ lat: 0, lon: -140, accuracyM: 5, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    idb: new IDBFactory(),
+    stored: (trips) => {
+      shown.push(trips);
+    },
+    queued: (pending) => relay.wrote(pending)
+  });
+  const engine = new SyncEngine({
+    trips: book.sync,
+    transport: convexTransport(URL),
+    token: () => Effect.succeed(userId),
+    timers,
+    random: () => 0.5,
+    batchId: () => {
+      batches += 1;
+      return `${name}-batch-${String(batches)}`;
+    },
+    changed: (state) => {
+      states.push(state);
+    }
+  });
+  relay.wrote = (pending) => {
+    engine.wrote(pending);
+    return pending;
+  };
+  const trips = () => Effect.runPromise(book.trips());
+  const all = async () => {
+    const { active, past } = await trips();
+    return active ? [active, ...past] : [...past];
+  };
+  return { book, engine, shown, states, trips, all };
+};
+
+type Device = ReturnType<typeof device>;
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+
+const drop = (phone: Device, kind: 'pot' | 'net') =>
+  run(phone.book.placeDrop({ kind }).result);
+
+const pending = async (phone: Device) =>
+  (await run(phone.book.sync.readSyncState())).outbox.length;
+
+const settled = (phone: Device) =>
+  vi.waitFor(() => {
+    expect(phone.engine.state.phase).not.toBe('syncing');
+  });
+
+const names = (trip: Trip | null | undefined) =>
+  (trip?.gear ?? []).map((gear) => `${gear.kind} ${String(gear.number)}`);
+
+const crabs = (kept: number): Catch => ({
+  dungeness: { kept, released: 0 },
+  rock: { kept: 0, released: 0 }
+});
+
+let server: Server;
+let timers: Timers;
+
+beforeEach(() => {
+  server = fakeServer();
+  timers = fakeTimers();
+  vi.stubGlobal('fetch', server.fetch);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+it('makes no Clerk or Convex call while nobody has signed in, through drops, Trip End, reconnect and resume', async () => {
+  const touched: string[] = [];
+  const note = (name: string) => () => {
+    touched.push(name);
+    return Effect.void;
+  };
+  const parts: CloudParts = {
+    auth: {
+      restoreSession: () => {
+        touched.push('restoreSession');
+        return Effect.succeed(null);
+      },
+      sendCode: note('sendCode'),
+      verifyCode: () => {
+        touched.push('verifyCode');
+        return Effect.succeed({ userId: 'u', email: 'e' });
+      },
+      signOut: note('signOut'),
+      getToken: () => {
+        touched.push('getToken');
+        return Effect.succeed(null);
+      }
+    },
+    transport: {
+      pull: () => {
+        touched.push('pull');
+        return Effect.succeed({ changes: [], cursor: 0, hasMore: false });
+      },
+      push: () => {
+        touched.push('push');
+        return Effect.succeed([]);
+      }
+    },
+    remembered: () => null,
+    remember: () => undefined
+  };
+  const page = new EventTarget();
+  vi.stubGlobal('window', page);
+  vi.stubGlobal(
+    'document',
+    Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  );
+  const phone = device(timers, 'nobody');
+  const cloud = new CloudSync(phone.book.sync, parts);
+  const disconnect = cloud.connect();
+
+  const placed = await drop(phone, 'pot');
+  cloud.wrote(await pending(phone));
+  await run(phone.book.endTrip(placed.trip.id));
+  cloud.tripEnded();
+  page.dispatchEvent(new Event('online'));
+  document.dispatchEvent(new Event('visibilitychange'));
+  timers.advance(10 * 60_000);
+  disconnect();
+
+  expect(cloud.status).toEqual({ kind: 'signed-out' });
+  expect(touched).toEqual([]);
+  expect(server.calls).toEqual([]);
+  expect(CloudSync.fromEnv(phone.book.sync).status).toEqual({
+    kind: 'unconfigured'
+  });
+});
+
+it('coalesces rapid drops into one push 5 s after the last write, and pushes at once on Trip End', async () => {
+  const phone = device(timers, 'ana');
+  await phone.engine.start('ana');
+  expect(server.pulls()).toHaveLength(1);
+
+  const first = await drop(phone, 'pot');
+  timers.advance(1000);
+  await drop(phone, 'net');
+  timers.advance(1000);
+  await drop(phone, 'pot');
+  timers.advance(4999);
+  expect(server.pushes()).toHaveLength(0);
+  timers.advance(1);
+  await vi.waitFor(() => {
+    expect(server.pushes()).toHaveLength(1);
+  });
+  await settled(phone);
+
+  expect(server.rows('ana')).toHaveLength(1);
+  expect(server.rows('ana')[0]?.payload).toMatchObject({
+    id: first.trip.id,
+    drops: [{}, {}, {}]
+  });
+  expect(await pending(phone)).toBe(0);
+
+  await run(phone.book.endTrip(first.trip.id));
+  await phone.engine.tripEnded();
+
+  expect(server.pushes()).toHaveLength(2);
+  expect(server.rows('ana')[0]?.payload).toMatchObject({ endedAt: T0 + 7000 });
+  expect(timers.pending()).toBe(0);
+});
+
+it('retries a push whose answer was lost under the same batch id, so the server applies it once', async () => {
+  const phone = device(timers, 'ana');
+  await phone.engine.start('ana');
+  await drop(phone, 'pot');
+  server.set({ kind: 'lose-response' });
+
+  await phone.engine.syncNow();
+  expect(phone.engine.state.phase).toBe('offline');
+  expect(await pending(phone)).toBe(1);
+  timers.advance(2000);
+  await vi.waitFor(() => {
+    expect(server.pushes()).toHaveLength(2);
+  });
+  await settled(phone);
+
+  const batchIds = server.pushes().map((call) => call.args.batchId);
+  expect(batchIds).toHaveLength(2);
+  expect(new Set(batchIds).size).toBe(1);
+  expect(server.rows('ana').map((row) => row.serverRevision)).toEqual([1]);
+  expect(phone.engine.state).toEqual({ phase: 'idle', pending: 0 });
+});
+
+it('keeps a drop made while its trip is being pushed queued, and pushes it next', async () => {
+  const phone = device(timers, 'ana');
+  await phone.engine.start('ana');
+  await drop(phone, 'pot');
+  let release: () => void = () => undefined;
+  server.set({
+    kind: 'hold',
+    release: new Promise<void>((resolve) => {
+      release = resolve;
+    })
+  });
+
+  const pushing = phone.engine.syncNow();
+  await vi.waitFor(() => {
+    expect(server.pushes()).toHaveLength(1);
+  });
+  await drop(phone, 'net');
+  server.set({ kind: 'up' });
+  release();
+  await pushing;
+
+  expect(await pending(phone)).toBe(1);
+  expect(server.rows('ana')[0]?.payload).toMatchObject({ drops: [{}] });
+  timers.advance(5000);
+  await vi.waitFor(() => {
+    expect(server.pushes()).toHaveLength(2);
+  });
+  await settled(phone);
+  expect(server.rows('ana')[0]?.payload).toMatchObject({ drops: [{}, {}] });
+  expect(await pending(phone)).toBe(0);
+});
+
+it('pulls by cursor and applies remote changes with the cursor in one write, keeping an unsynced local edit and showing the result as the newest snapshot', async () => {
+  const ana = device(timers, 'ana');
+  const phone = device(timers, 'ana');
+  await ana.engine.start('ana');
+  const first = await drop(ana, 'pot');
+  await drop(ana, 'pot');
+  await ana.engine.syncNow();
+  await phone.engine.start('ana');
+  expect(names((await phone.trips()).active)).toEqual(['pot 1', 'pot 2']);
+
+  await run(
+    phone.book.saveDrop(
+      first.drop.id,
+      {
+        details: { label: 'red float', bait: '', depthFt: null, notes: '' },
+        catch: null
+      },
+      null
+    )
+  );
+  await run(ana.book.collect(first.drop.id));
+  await ana.engine.syncNow();
+  const pullsBefore = server.pulls().length;
+  await phone.engine.syncNow();
+  const lastShown = phone.shown.at(-1);
+
+  const merged = (await phone.trips()).active;
+  expect(server.pulls().slice(pullsBefore)).toMatchObject([
+    { args: { sinceRevision: 1 } }
+  ]);
+  expect(merged?.drops[0]).toMatchObject({
+    label: 'red float',
+    collectedAt: T0
+  });
+  expect(lastShown?.active).toEqual(merged);
+  expect(await run(phone.book.sync.readSyncState())).toMatchObject({
+    owner: 'ana',
+    cursor: 2,
+    outbox: []
+  });
+  await ana.engine.syncNow();
+  expect((await ana.trips()).active).toEqual(merged);
+});
+
+it('merges drops that two phones added to the same active trip offline, renumbering a clashing gear number', async () => {
+  const ana = device(timers, 'ana');
+  const ben = device(timers, 'ana');
+  await ana.engine.start('ana');
+  await drop(ana, 'pot');
+  await ana.engine.syncNow();
+  await ben.engine.start('ana');
+
+  timers.advance(1000);
+  await drop(ana, 'pot');
+  timers.advance(1000);
+  await drop(ben, 'pot');
+  timers.advance(1000);
+  await drop(ben, 'net');
+  await ana.engine.syncNow();
+  await ben.engine.syncNow();
+  await ana.engine.syncNow();
+
+  const onAna = (await ana.trips()).active;
+  const onBen = (await ben.trips()).active;
+  expect(onAna).toEqual(onBen);
+  expect(names(onAna)).toEqual(['pot 1', 'pot 2', 'pot 3', 'net 1']);
+  expect(onAna?.drops).toHaveLength(4);
+  expect(onAna?.next).toEqual({ pot: 4, net: 2 });
+  expect(server.rows('ana')).toHaveLength(1);
+});
+
+it('merges catches that two phones recorded on different drops of the same past trip', async () => {
+  const ana = device(timers, 'ana');
+  const ben = device(timers, 'ana');
+  await ana.engine.start('ana');
+  const first = await drop(ana, 'pot');
+  const second = await drop(ana, 'net');
+  await run(ana.book.collect(first.drop.id));
+  await run(ana.book.collect(second.drop.id));
+  await run(ana.book.endTrip(first.trip.id));
+  await ana.engine.tripEnded();
+  await ben.engine.start('ana');
+
+  const details = { label: '', bait: '', depthFt: null, notes: '' };
+  await run(
+    ana.book.saveDrop(first.drop.id, { details, catch: crabs(3) }, null)
+  );
+  await run(
+    ben.book.saveDrop(second.drop.id, { details, catch: crabs(5) }, null)
+  );
+  await ana.engine.syncNow();
+  await ben.engine.syncNow();
+  await ana.engine.syncNow();
+
+  const [onAna] = (await ana.trips()).past;
+  expect(onAna.drops.map((item) => item.catch)).toEqual([crabs(3), crabs(5)]);
+  expect((await ben.trips()).past).toEqual([onAna]);
+});
+
+it('propagates a deleted past trip as a tombstone that a stale edit on another phone never brings back', async () => {
+  const ana = device(timers, 'ana');
+  const ben = device(timers, 'ana');
+  await ana.engine.start('ana');
+  const placed = await drop(ana, 'pot');
+  await run(ana.book.endTrip(placed.trip.id));
+  await ana.engine.tripEnded();
+  await ben.engine.start('ana');
+
+  await run(ana.book.deleteTrip(placed.trip.id));
+  await run(
+    ben.book.saveDrop(
+      placed.drop.id,
+      {
+        details: { label: 'late edit', bait: '', depthFt: null, notes: '' },
+        catch: null
+      },
+      null
+    )
+  );
+  await ana.engine.syncNow();
+  await ben.engine.syncNow();
+  await ana.engine.syncNow();
+
+  expect(await ana.all()).toEqual([]);
+  expect(await ben.all()).toEqual([]);
+  expect(server.rows('ana')).toMatchObject([{ deleted: true }]);
+  expect(server.rows('ana')[0]?.payload).toBeUndefined();
+  expect(await pending(ben)).toBe(0);
+});
+
+it('waits out a 429 for its Retry-After, then pushes once', async () => {
+  const phone = device(timers, 'ana');
+  await phone.engine.start('ana');
+  await drop(phone, 'pot');
+  server.set({ kind: 'rate-limited', retryAfterS: 30 });
+
+  await phone.engine.syncNow();
+  expect(phone.engine.state.phase).toBe('error');
+  server.set({ kind: 'up' });
+  await phone.engine.syncNow();
+  timers.advance(29_000);
+  expect(server.pushes()).toHaveLength(0);
+  timers.advance(1000);
+  await vi.waitFor(() => {
+    expect(server.pushes()).toHaveLength(1);
+  });
+  await settled(phone);
+
+  expect(phone.engine.state).toEqual({ phase: 'idle', pending: 0 });
+  expect(server.rows('ana')).toHaveLength(1);
+});
+
+it('backs off while the network is down, and recovers at once on reconnect', async () => {
+  const phone = device(timers, 'ana');
+  await phone.engine.start('ana');
+  await drop(phone, 'pot');
+  server.set({ kind: 'down' });
+
+  await phone.engine.syncNow();
+  expect(phone.engine.state.phase).toBe('offline');
+  const before = server.attempts();
+  for (let second = 1; second < 60; second += 1) {
+    timers.advance(1000);
+    await settled(phone);
+  }
+  const whileDown = server.attempts() - before;
+  await phone.engine.resumed();
+  expect(server.attempts() - before).toBe(whileDown);
+  server.set({ kind: 'up' });
+  timers.advance(1000);
+  await phone.engine.resumed();
+
+  expect(whileDown).toBeGreaterThan(2);
+  expect(whileDown).toBeLessThan(7);
+  expect(phone.engine.state).toEqual({ phase: 'idle', pending: 0 });
+  expect(server.rows('ana')).toHaveLength(1);
+  expect(timers.pending()).toBe(0);
+});
+
+it('merges two copies of a trip the same way in either order', () => {
+  const firstDrop: Trip['drops'][number] = {
+    id: 'd1',
+    gearId: 'g1',
+    placedAt: T0,
+    position: null,
+    noPosition: 'skipped',
+    label: '',
+    bait: '',
+    depthFt: null,
+    notes: '',
+    collectedAt: null,
+    catch: null
+  };
+  const base: Trip = {
+    id: 'trip',
+    startedAt: T0,
+    endedAt: null,
+    gear: [{ id: 'g1', kind: 'pot', number: 1 }],
+    drops: [firstDrop],
+    next: { pot: 2, net: 1 }
+  };
+  const withPot = (gearId: string, dropId: string, at: number): Trip => ({
+    ...base,
+    gear: [...base.gear, { id: gearId, kind: 'pot', number: 2 }],
+    drops: [...base.drops, { ...firstDrop, id: dropId, gearId, placedAt: at }],
+    next: { pot: 3, net: 1 }
+  });
+  const left = withPot('g2', 'd2', T0 + 1);
+  const right = { ...withPot('g3', 'd3', T0 + 2), endedAt: T0 + 9 };
+
+  expect(mergeTrips(left, right)).toEqual(mergeTrips(right, left));
+  expect(mergeTrips(left, right)).toMatchObject({
+    endedAt: T0 + 9,
+    gear: [
+      { id: 'g1', number: 1 },
+      { id: 'g2', number: 2 },
+      { id: 'g3', number: 3 }
+    ],
+    next: { pot: 4, net: 1 }
+  });
+});

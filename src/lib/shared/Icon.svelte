@@ -1,5 +1,6 @@
 <script lang="ts" module>
   export type IconName =
+    | 'account'
     | 'arrow-up'
     | 'back'
     | 'box'
@@ -42,7 +43,10 @@
   stroke-linejoin="round"
   aria-hidden="true"
 >
-  {#if name === 'arrow-up'}
+  {#if name === 'account'}
+    <circle cx="12" cy="8" r="3.75" />
+    <path d="M4.75 20c.9-3.6 3.75-5.5 7.25-5.5s6.35 1.9 7.25 5.5" />
+  {:else if name === 'arrow-up'}
     <path d="M12 20V4M5.5 10.5 12 4l6.5 6.5" />
   {:else if name === 'back'}
     <path d="m15 5-7 7 7 7" />

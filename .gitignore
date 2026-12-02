@@ -4,6 +4,8 @@
 /build/
 /.env
 /.env.*
+!/.env.example
 
 .tools/
 /test-results/
+/convex/_generated/

@@ -24,10 +24,11 @@ const krab = {
 
 const ALLOWED_FEATURE_IMPORTS = {
   'app-shell': [],
+  'cloud-sync': ['trip'],
   compass: [],
   location: ['trip'],
   map: [],
-  'on-water': ['app-shell', 'compass', 'location', 'map', 'trip'],
+  'on-water': ['app-shell', 'cloud-sync', 'compass', 'location', 'map', 'trip'],
   trip: []
 };
 
@@ -87,7 +88,8 @@ export default defineConfig([
       '.svelte-kit/**',
       'build/**',
       '.scratch/**',
-      '.tools/**'
+      '.tools/**',
+      'convex/_generated/**'
     ]
   },
   {

@@ -24,7 +24,8 @@ import {
   type PositionSource,
   type StorageFailed,
   type Trips,
-  type TripBook
+  type TripBook,
+  type TripSync
 } from '#lib/features/trip/index.js';
 import { NextDrop } from './next-drop.svelte';
 
@@ -163,6 +164,7 @@ export class OnWater {
   #saving = $state.raw<readonly string[]>([]);
   readonly #book: TripBook;
   #observers: readonly (() => void)[] = [];
+  #queuedObservers: readonly ((pending: number) => void)[] = [];
   #shown = 0;
   #persistAsked = false;
   #noticeKey = 0;
@@ -177,6 +179,9 @@ export class OnWater {
         this.load = 'ready';
         this.#shown += 1;
         for (const observer of this.#observers) observer();
+      },
+      queued: (pending) => {
+        for (const observer of this.#queuedObservers) observer(pending);
       }
     });
     void this.reload();
@@ -190,8 +195,16 @@ export class OnWater {
     return this.#trips.past;
   }
 
+  get sync(): TripSync {
+    return this.#book.sync;
+  }
+
   observeStored(observer: () => void) {
     this.#observers = [...this.#observers, observer];
+  }
+
+  observeQueued(observer: (pending: number) => void) {
+    this.#queuedObservers = [...this.#queuedObservers, observer];
   }
 
   drop(kind: Kind) {

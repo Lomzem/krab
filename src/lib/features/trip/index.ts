@@ -1,4 +1,4 @@
-import { Effect, Result } from 'effect';
+import { Effect, Result, Schema } from 'effect';
 import {
   DropCancelled,
   DropNotSaved,
@@ -39,8 +39,17 @@ import {
   type Change,
   type TripStorage
 } from './storage';
+import { tripSync, type TripSync } from './sync';
 import type { DropTarget, FoundDrop } from './rules';
-import type { Deletion, DropEdit, Kind, Trip, TripDeps, Trips } from './types';
+import {
+  Trip as TripSchema,
+  type Deletion,
+  type DropEdit,
+  type Kind,
+  type Trip,
+  type TripDeps,
+  type Trips
+} from './types';
 
 export type {
   Catch,
@@ -73,6 +82,17 @@ export {
   StorageFailed
 };
 export type { DropAttempt, DropPhase, PlacedDrop };
+export type {
+  MergeTrips,
+  OutboxEntry,
+  RemoteSync,
+  RemoteTrip,
+  SyncAck,
+  SyncSnapshot,
+  TripSync
+} from './sync';
+
+export const decodeTrip = Schema.decodeUnknownResult(TripSchema);
 export {
   canChangeKind,
   canDropAgain,
@@ -133,6 +153,7 @@ type DeletedDrop = {
 
 export type TripBook = {
   trips: () => Effect.Effect<Trips, StorageFailed>;
+  sync: TripSync;
   placeDrop: (target: DropTarget) => DropAttempt;
   undoDrop: (dropId: string) => Effect.Effect<Trip | null, StorageFailed>;
   saveDrop: (
@@ -199,6 +220,7 @@ const collection = (
 
 const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
   trips: () => Effect.map(storage.readTrips(), tripsOf),
+  sync: tripSync(storage),
   placeDrop: (target) => startDrop(deps, storage, target),
   undoDrop: (dropId) =>
     storage.readModifyWrite((trips) => {
@@ -329,7 +351,10 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
 export const tripBook = (deps: TripDeps): TripBook =>
   bookFor(
     deps,
-    tripStorage(deps.idb, (trips) => {
-      deps.stored(tripsOf(trips));
+    tripStorage(deps.idb, {
+      stored: (trips) => {
+        deps.stored(tripsOf(trips));
+      },
+      queued: deps.queued
     })
   );

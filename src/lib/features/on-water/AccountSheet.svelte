@@ -1,0 +1,263 @@
+<script lang="ts">
+  import { Button } from '@ui-sdk/svelte/button';
+  import { Input } from '@ui-sdk/svelte/input';
+  import { tick, untrack } from 'svelte';
+  import type {
+    AuthProblem,
+    CloudStatus,
+    CloudSync
+  } from '#lib/features/cloud-sync/index.js';
+  import { FOCUS } from '#lib/shared/control-states.js';
+  import {
+    ACTION_BUTTON,
+    PRIMARY_BUTTON,
+    PROBLEM,
+    QUIET_BUTTON
+  } from './controls';
+  import Sheet from './Sheet.svelte';
+
+  const FORM_ID = 'account-form';
+  const EMAIL_ID = 'account-email';
+  const CODE_ID = 'account-code';
+  const PROBLEM_ID = 'account-problem';
+  const SYNC_NOW_ID = 'account-sync-now';
+  const CODE_LENGTH = 6;
+
+  type Step = 'email' | 'code';
+  type Busy = 'send' | 'verify' | 'sign-out' | null;
+  type Problem = AuthProblem | 'no-email' | 'short-code';
+
+  const PROBLEMS: Record<Problem, string> = {
+    'no-email': 'Enter an email address',
+    'short-code': 'Enter the 6 digit code',
+    email: 'Check the email address',
+    code: 'Wrong code',
+    expired: 'Code expired',
+    busy: 'Too many tries',
+    offline: 'No connection',
+    failed: "Couldn't sign in"
+  };
+
+  const SYNC_TEXT = {
+    syncing: 'Syncing',
+    offline: 'Offline',
+    error: 'Sync failed'
+  } as const;
+
+  let {
+    open,
+    cloud,
+    onclose,
+    returnFocus
+  }: {
+    open: boolean;
+    cloud: CloudSync;
+    onclose: () => void;
+    returnFocus: () => HTMLElement | null | undefined;
+  } = $props();
+
+  let step = $state<Step>('email');
+  let email = $state('');
+  let code = $state('');
+  let busy = $state<Busy>(null);
+  let problem = $state<Problem | null>(null);
+
+  const status = $derived<CloudStatus>(cloud.status);
+  const codeReady = $derived(
+    code.trim().length === CODE_LENGTH && /^\d+$/.test(code.trim())
+  );
+  const syncText = $derived.by(() => {
+    if (status.kind !== 'signed-in') return '';
+    if (status.phase !== 'idle') return SYNC_TEXT[status.phase];
+    return status.pending > 0 ? 'Pending changes' : 'Synced';
+  });
+
+  $effect.pre(() => {
+    if (!open) return;
+    untrack(() => {
+      problem = null;
+      code = '';
+      if (busy === null) step = 'email';
+    });
+  });
+
+  const focus = async (id: string) => {
+    await tick();
+    document.getElementById(id)?.focus();
+  };
+
+  const send = async () => {
+    if (busy) return;
+    if (email.trim() === '') {
+      problem = 'no-email';
+      await focus(EMAIL_ID);
+      return;
+    }
+    busy = 'send';
+    problem = await cloud.sendCode(email);
+    busy = null;
+    if (problem) {
+      await focus(step === 'email' ? EMAIL_ID : CODE_ID);
+      return;
+    }
+    code = '';
+    step = 'code';
+    await focus(CODE_ID);
+  };
+
+  const verify = async () => {
+    if (busy) return;
+    if (!codeReady) {
+      problem = 'short-code';
+      await focus(CODE_ID);
+      return;
+    }
+    busy = 'verify';
+    problem = await cloud.verifyCode(code);
+    busy = null;
+    if (problem) {
+      await focus(CODE_ID);
+      return;
+    }
+    step = 'email';
+    code = '';
+    await focus(SYNC_NOW_ID);
+  };
+
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    void (step === 'email' ? send() : verify());
+  };
+
+  const back = async () => {
+    if (busy) return;
+    problem = null;
+    step = 'email';
+    await focus(EMAIL_ID);
+  };
+
+  const signOut = async () => {
+    if (busy) return;
+    busy = 'sign-out';
+    await cloud.signOut();
+    busy = null;
+    step = 'email';
+    await focus(EMAIL_ID);
+  };
+
+  const field = `min-h-12 w-full rounded-control border border-input bg-card px-3 text-base text-foreground placeholder:text-muted-foreground ${FOCUS} aria-invalid:border-2 aria-invalid:border-destructive`;
+  const label = 'text-sm font-medium text-muted-foreground';
+</script>
+
+<Sheet
+  {open}
+  {onclose}
+  {returnFocus}
+  footer={status.kind === 'unconfigured' ? undefined : actions}
+>
+  {#snippet title()}Account{/snippet}
+
+  {#if status.kind === 'unconfigured'}
+    <p class="text-base text-muted-foreground">Cloud sync unavailable</p>
+  {:else if status.kind === 'signed-in'}
+    <dl class="grid gap-4">
+      <div class="grid gap-1">
+        <dt class={label}>Email</dt>
+        <dd class="text-base font-medium break-all">{status.email}</dd>
+      </div>
+      <div class="grid gap-1">
+        <dt class={label}>Sync</dt>
+        <dd class="text-base font-medium" role="status">{syncText}</dd>
+      </div>
+    </dl>
+  {:else}
+    <form id={FORM_ID} class="grid gap-2" onsubmit={submit} novalidate>
+      {#if step === 'email'}
+        <label class={label} for={EMAIL_ID}>Email</label>
+        <Input
+          id={EMAIL_ID}
+          class={field}
+          type="email"
+          bind:value={email}
+          autocomplete="email"
+          autocapitalize="off"
+          spellcheck="false"
+          inputmode="email"
+          enterkeyhint="send"
+          aria-invalid={problem ? 'true' : undefined}
+          aria-describedby={problem ? PROBLEM_ID : undefined}
+        />
+      {:else}
+        <p class="pb-2 text-base text-muted-foreground">
+          Code sent to <span class="font-medium break-all text-foreground"
+            >{email.trim()}</span
+          >
+        </p>
+        <label class={label} for={CODE_ID}>Code</label>
+        <Input
+          id={CODE_ID}
+          class="{field} max-w-40 tabular-nums"
+          bind:value={code}
+          autocomplete="one-time-code"
+          inputmode="numeric"
+          maxlength={CODE_LENGTH}
+          enterkeyhint="done"
+          aria-invalid={problem ? 'true' : undefined}
+          aria-describedby={problem ? PROBLEM_ID : undefined}
+        />
+      {/if}
+      {#if problem}
+        <p id={PROBLEM_ID} class={PROBLEM} role="alert">
+          {step === 'email' && problem === 'failed'
+            ? "Couldn't send code"
+            : PROBLEMS[problem]}
+        </p>
+      {/if}
+    </form>
+  {/if}
+</Sheet>
+
+{#snippet actions()}
+  {#if status.kind === 'signed-in'}
+    <Button
+      id={SYNC_NOW_ID}
+      class="flex-[1_1_7rem] {PRIMARY_BUTTON}"
+      aria-disabled={status.phase === 'syncing'}
+      onclick={() => {
+        if (status.phase !== 'syncing') void cloud.syncNow();
+      }}>Sync now</Button
+    >
+    <Button
+      class="grow {QUIET_BUTTON}"
+      aria-disabled={busy !== null}
+      onclick={() => void signOut()}
+      >{busy === 'sign-out' ? 'Signing out' : 'Sign out'}</Button
+    >
+  {:else if step === 'email'}
+    <Button
+      type="submit"
+      form={FORM_ID}
+      class="flex-[1_1_7rem] {ACTION_BUTTON}"
+      aria-disabled={busy !== null}
+      >{busy === 'send' ? 'Sending' : 'Send code'}</Button
+    >
+  {:else}
+    <Button
+      type="submit"
+      form={FORM_ID}
+      class="flex-[1_1_7rem] {ACTION_BUTTON}"
+      aria-disabled={busy !== null || !codeReady}
+      >{busy === 'verify' ? 'Checking' : 'Verify'}</Button
+    >
+    <Button
+      class="grow {QUIET_BUTTON}"
+      aria-disabled={busy !== null}
+      onclick={() => void send()}>Resend code</Button
+    >
+    <Button
+      class="grow {QUIET_BUTTON}"
+      aria-disabled={busy !== null}
+      onclick={() => void back()}>Back</Button
+    >
+  {/if}
+{/snippet}
