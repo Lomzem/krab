@@ -438,7 +438,7 @@ Warm Paper, top corners at 16px, Sheet Lift, at most 88% of the viewport height.
 
 ### Floating Map Controls
 
-A single Warm Paper column with 12px corners, a 1 px Wet Rock stroke and Float Mid, 12 px in from the top-right of the map. Each control is 44 px square, separated by a 1 px Driftwood Line inset 8 px. Focus shows a 3 px Signal Blue ring 6 px inside the control edge. The attribution pill uses the same paper, stroke and corners at the bottom-left, in Label type with Float Low.
+A single Warm Paper column with 12px corners, a 1 px Wet Rock stroke and Float Mid, 12 px in from the top-right of the map. Each control is 44 px square, separated by a 1 px Driftwood Line inset 8 px. Focus shows a 3 px Signal Blue ring 6 px inside the control edge. The attribution pill uses the same paper, stroke and corners at the bottom-left, 44 px tall, in Label type with Float Low. It shows `© OpenMapTiles © OpenStreetMap` as the map opens, then folds at once into a 44 px square `Map credits` info button after 5 seconds or on the first touch of the map, and stays folded until the map opens again. Either form opens the Map credits popover with the OpenFreeMap, OpenMapTiles and OpenStreetMap links.
 
 ## Do's and Don'ts
 

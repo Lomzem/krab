@@ -8,10 +8,9 @@ import {
   expectFocusTrapped
 } from './accessibility';
 
-const CHART_TILE =
-  /\/MarineChart_Services_NOAACharts\/default\/default028mm\/(\d+)\/\d+\/\d+\.png$/;
-const NOAA_TOP_LEVEL = 14;
 const OPEN_FREE_MAP = 'https://tiles.openfreemap.org/';
+const STREET_TILE = /^https:\/\/tiles\.openfreemap\.org\/.*\.png$/;
+const CREDIT_LINE = '© OpenMapTiles © OpenStreetMap';
 
 const dropPotAndOpenMap = async (page: Page) => {
   await page.goto('/');
@@ -25,7 +24,9 @@ const dropPotAndOpenMap = async (page: Page) => {
 const mapArea = (page: Page) =>
   page.getByRole('region', { name: 'Map', exact: true });
 const creditsOf = (page: Page) =>
-  mapArea(page).getByRole('button', { name: /not for navigation|OpenFreeMap/ });
+  mapArea(page).getByRole('button', {
+    name: /^(© OpenMapTiles © OpenStreetMap|Map credits)$/
+  });
 const endConfirmation = (page: Page) =>
   page.getByRole('alertdialog', { name: 'End trip?' });
 
@@ -33,8 +34,6 @@ const potOnMap = (page: Page) =>
   mapArea(page).getByRole('button', { name: /^Pot 1,/ });
 const myPosition = (page: Page) =>
   mapArea(page).getByRole('img', { name: /^Current position/ });
-
-const chartLevel = (url: string) => Number(CHART_TILE.exec(url)?.[1]);
 
 const writtenForms = (degrees: number) => {
   const size = Math.abs(degrees);
@@ -62,56 +61,21 @@ const expectNoPositionIn = (requested: string[]) => {
   }
 };
 
-test('the Map tab shows gear and my position from the phone and asks NOAA only for fixed-grid tiles up to its top level', async ({
+test('the Map tab shows gear and my position from the phone, and panning, every map control, Show on map and reload send no position to OpenFreeMap', async ({
   context,
   page
 }) => {
   const requested: string[] = [];
   context.on('request', (request) => requested.push(request.url()));
-  await dropPotAndOpenMap(page);
-
-  await expect(potOnMap(page)).toBeVisible();
-  await expect(myPosition(page)).toBeVisible();
-  await expect(mapArea(page)).toContainText('not for navigation');
-
-  const zoomIn = mapArea(page).getByRole('button', { name: 'Zoom in' });
-  await expect(async () => {
-    await zoomIn.press('Enter');
-    await expect(zoomIn).toBeDisabled({ timeout: 1000 });
-  }).toPass();
-
-  const noaa = () => requested.filter((url) => url.includes('charttools'));
-  await expect.poll(() => noaa().map(chartLevel)).toContain(NOAA_TOP_LEVEL);
-  for (const url of noaa()) {
-    expect(url).toMatch(CHART_TILE);
-    expect(chartLevel(url)).toBeLessThanOrEqual(NOAA_TOP_LEVEL);
-  }
-  expectNoPositionIn(requested);
-});
-
-test('on the Street map, panning, every map control, Show on map and reload send no position to OpenFreeMap', async ({
-  context,
-  page
-}) => {
-  const requested: string[] = [];
-  context.on('request', (request) => requested.push(request.url()));
-  const streetTiles = () =>
-    requested.filter(
-      (url) => url.startsWith(OPEN_FREE_MAP) && url.endsWith('.png')
-    );
+  const streetTiles = () => requested.filter((url) => STREET_TILE.test(url));
   const streetStyles = () =>
     requested.filter(
-      (url) => url.startsWith(OPEN_FREE_MAP) && !url.endsWith('.png')
+      (url) => url.startsWith(OPEN_FREE_MAP) && !STREET_TILE.test(url)
     );
-  const streetMap = streetMapButton(page);
-  const chooseStreet = async () => {
-    const before = streetTiles().length;
-    await streetMap.click();
-    await expect(streetMap).toBeChecked();
-    await expect.poll(() => streetTiles().length).toBeGreaterThan(before);
-  };
   await dropPotAndOpenMap(page);
-  await chooseStreet();
+  await expect(potOnMap(page)).toBeVisible();
+  await expect(myPosition(page)).toBeVisible();
+  await expect.poll(() => streetTiles().length).toBeGreaterThan(0);
 
   const mapView = mapArea(page).getByRole('region', { name: 'Map view' });
   for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowUp']) {
@@ -144,11 +108,12 @@ test('on the Street map, panning, every map control, Show on map and reload send
     .click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
   await expect(potOnMap(page)).toBeFocused();
-  await expect(streetMap).toBeChecked();
 
+  const tilesBefore = streetTiles().length;
   await page.reload();
-  await chooseStreet();
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
   await expect(potOnMap(page)).toBeVisible();
+  await expect.poll(() => streetTiles().length).toBeGreaterThan(tilesBefore);
 
   expect(streetStyles().length).toBeGreaterThanOrEqual(2);
   expectNoPositionIn(requested);
@@ -161,15 +126,8 @@ const reconnect = async (context: BrowserContext) => {
   await context.setOffline(false);
 };
 
-const streetMapButton = (page: Page) =>
-  mapArea(page).getByRole('radio', { name: 'Street map' });
-const chartMapButton = (page: Page) =>
-  mapArea(page).getByRole('radio', { name: 'Chart map' });
 const mapControl = (page: Page, name: string | RegExp) =>
-  mapArea(page).getByRole(name === 'Street map' ? 'radio' : 'button', {
-    name,
-    exact: true
-  });
+  mapArea(page).getByRole('button', { name, exact: true });
 const outageNotice = (page: Page, shown: string | RegExp) =>
   mapArea(page).getByRole('status').filter({ hasText: shown });
 const cannotLoad = (page: Page) =>
@@ -181,110 +139,6 @@ const notAnswering = (page: Page) =>
   outageNotice(page, 'Map service not answering');
 const anyOutage = (page: Page) =>
   outageNotice(page, /Map can't load|Map offline|Map service not answering/);
-
-const underlined = (button: Locator) =>
-  button.evaluate((element) =>
-    getComputedStyle(element).textDecorationLine.includes('underline')
-  );
-
-for (const colorScheme of ['light', 'dark'] as const) {
-  test(`in ${colorScheme} mode, Chart and Street mark the one that is on, take one Tab stop, switch by arrow keys and never turn both off, keep their names and stay the same size so no map control moves`, async ({
-    page
-  }) => {
-    await page.emulateMedia({ colorScheme });
-    await dropPotAndOpenMap(page);
-    const streetMap = streetMapButton(page);
-    const chartMap = chartMapButton(page);
-    const filter = mapControl(page, /^Filter/);
-    const controls = MAP_CONTROLS.map((name) => mapControl(page, name));
-    const boxes = () => Promise.all(controls.map(boxOf));
-    await expect(
-      mapArea(page).getByRole('radiogroup', { name: 'Base map' })
-    ).toBeVisible();
-    await expect(chartMap).toBeChecked();
-    await expect(streetMap).not.toBeChecked();
-    expect([await underlined(chartMap), await underlined(streetMap)]).toEqual([
-      true,
-      false
-    ]);
-    const chart = await boxes();
-
-    await chartMap.focus();
-    await page.keyboard.press('Tab');
-    await expect(filter).toBeFocused();
-    await page.keyboard.press('Shift+Tab');
-    await expect(chartMap).toBeFocused();
-
-    await page.keyboard.press('ArrowDown');
-    await expect(streetMap).toBeFocused();
-    await expect(streetMap).toBeChecked();
-    await expect(chartMap).not.toBeChecked();
-    await expect(streetMap).toHaveAccessibleName('Street map');
-    expect([await underlined(chartMap), await underlined(streetMap)]).toEqual([
-      false,
-      true
-    ]);
-    expect(await boxes()).toEqual(chart);
-
-    await page.keyboard.press('Space');
-    await expect(streetMap).toBeChecked();
-    await page.keyboard.press('Tab');
-    await expect(filter).toBeFocused();
-    await page.keyboard.press('Shift+Tab');
-    await expect(streetMap).toBeFocused();
-
-    await page.keyboard.press('ArrowLeft');
-    await expect(chartMap).toBeFocused();
-    await expect(chartMap).toBeChecked();
-    await expect(streetMap).not.toBeChecked();
-    await expect(chartMap).toHaveAccessibleName('Chart map');
-    await page.keyboard.press('ArrowUp');
-    await expect(streetMap).toBeChecked();
-    await page.keyboard.press('ArrowRight');
-    await expect(chartMap).toBeChecked();
-    await chartMap.click();
-    await expect(chartMap).toBeChecked();
-    await expect(streetMap).not.toBeChecked();
-    expect(await boxes()).toEqual(chart);
-  });
-}
-
-for (const [width, height, axis] of [
-  [402, 681, 'vertical'],
-  [852, 340, 'horizontal']
-] as const) {
-  test(`on a ${String(width)} by ${String(height)} screen, Chart and Street run ${axis === 'vertical' ? 'one above the other' : 'side by side'}, say they run ${axis}ly, and switch by the arrow keys along that line`, async ({
-    page
-  }) => {
-    await page.setViewportSize({ width, height });
-    await dropPotAndOpenMap(page);
-    const choices = mapArea(page).getByRole('radiogroup', { name: 'Base map' });
-    const chartMap = chartMapButton(page);
-    const streetMap = streetMapButton(page);
-    const chart = await boxOf(chartMap);
-    const street = await boxOf(streetMap);
-    if (axis === 'vertical') {
-      expect(street.y).toBeGreaterThanOrEqual(chart.y + chart.height - 1);
-      expect(street.x).toBeCloseTo(chart.x, 0);
-    } else {
-      expect(street.x).toBeGreaterThanOrEqual(chart.x + chart.width - 1);
-      expect(street.y).toBeCloseTo(chart.y, 0);
-    }
-    await expect(choices).toHaveAttribute('aria-orientation', axis);
-
-    const [next, back] =
-      axis === 'vertical'
-        ? (['ArrowDown', 'ArrowUp'] as const)
-        : (['ArrowRight', 'ArrowLeft'] as const);
-    await chartMap.focus();
-    await page.keyboard.press(next);
-    await expect(streetMap).toBeFocused();
-    await expect(streetMap).toBeChecked();
-    await page.keyboard.press(back);
-    await expect(chartMap).toBeFocused();
-    await expect(chartMap).toBeChecked();
-  });
-}
 
 test('map tiles and a Street style the browser cannot load while it is online say the map cannot load right now, never naming a cause, while the toast still expires, gear and my position still show, through reconnects that load nothing, and clear once a map tile arrives', async ({
   context,
@@ -325,13 +179,13 @@ test('map tiles and a Street style the browser cannot load while it is online sa
   await expect(potOnMap(page)).toBeVisible();
 
   providers.refuseCors();
-  await streetMapButton(page).click();
-  await expect(streetMapButton(page)).toBeChecked();
+  await mapControl(page, 'Zoom out').click();
+  await mapControl(page, 'Zoom out').click();
   await expect(notice).toBeVisible();
   await expect(claimsACause(page)).toHaveCount(0);
   await expect(potOnMap(page)).toBeVisible();
   providers.serve();
-  await chartMapButton(page).click();
+  await mapArea(page).getByRole('button', { name: 'Retry map' }).click();
   await expect(notice).toBeHidden();
 });
 
@@ -340,14 +194,14 @@ test('while the browser is offline the Map tab says so for map tiles and the Str
   page,
   providers
 }) => {
+  providers.hold();
   await dropPotAndOpenMap(page);
   await expect(potOnMap(page)).toBeVisible();
-  providers.cutOff();
+  await expect.poll(() => providers.held()).toBeGreaterThan(0);
   await context.setOffline(true);
+  providers.cutOff();
   expect(await page.evaluate(() => navigator.onLine)).toBe(false);
 
-  await streetMapButton(page).click();
-  await expect(streetMapButton(page)).toBeChecked();
   await expect(offline(page)).toBeVisible();
   await expect(
     mapArea(page).getByRole('button', { name: 'Retry map' })
@@ -356,10 +210,18 @@ test('while the browser is offline the Map tab says so for map tiles and the Str
   await expect(potOnMap(page)).toBeVisible();
   await expect(myPosition(page)).toBeVisible();
 
-  await chartMapButton(page).click();
-  await expect(streetMapButton(page)).not.toBeChecked();
+  providers.serve();
+  await context.setOffline(false);
+  await expect(offline(page)).toBeHidden();
+  await expect(potOnMap(page)).toBeVisible();
+
+  await context.setOffline(true);
+  providers.cutOff();
+  await mapControl(page, 'Zoom out').click();
+  await mapControl(page, 'Zoom out').click();
   await expect(offline(page)).toBeVisible();
   await expect(cannotLoad(page)).toHaveCount(0);
+  await expect(potOnMap(page)).toBeVisible();
 
   providers.serve();
   await context.setOffline(false);
@@ -367,7 +229,7 @@ test('while the browser is offline the Map tab says so for map tiles and the Str
   await expect(potOnMap(page)).toBeVisible();
 });
 
-test('when NOAA answers map tiles busy or failing, the Map tab reports that the service is not answering, offers Retry map, still shows gear and clears once a map tile arrives', async ({
+test('when OpenFreeMap answers map tiles busy or failing, the Map tab reports that the service is not answering, offers Retry map, still shows gear and clears once a map tile arrives', async ({
   context,
   page
 }) => {
@@ -375,7 +237,7 @@ test('when NOAA answers map tiles busy or failing, the Map tab reports that the 
   context.on('request', (request) => requested.push(request.url()));
   let mode: number | 'hold' | null = null;
   let held: Route[] = [];
-  await context.route(CHART_TILE, async (route) => {
+  await context.route(STREET_TILE, async (route) => {
     if (mode === null) {
       await route.fallback();
       return;
@@ -410,9 +272,8 @@ test('when NOAA answers map tiles busy or failing, the Map tab reports that the 
     await expect(retryMap).toHaveCount(0);
     const retried = requested
       .slice(before)
-      .filter((url) => url.includes('charttools'));
+      .filter((url) => STREET_TILE.test(url));
     expect(retried.length).toBeGreaterThan(0);
-    for (const url of retried) expect(url).toMatch(CHART_TILE);
   }
   expectNoPositionIn(requested);
 });
@@ -432,7 +293,6 @@ test('a Street style the map service refuses or the map cannot use falls back to
     }
     await route.fulfill({ status: 503, headers: CORS });
   });
-  const streetMap = streetMapButton(page);
   await dropPotAndOpenMap(page);
   await expect(notAnswering(page)).toBeHidden();
 
@@ -464,8 +324,7 @@ test('a Street style the map service refuses or the map cannot use falls back to
   ];
   for (const fail of failures) {
     fail();
-    await streetMap.click();
-    await expect(streetMap).toBeChecked();
+    await reconnect(context);
     await expect(notAnswering(page)).toBeVisible();
     await expect(cannotLoad(page)).toHaveCount(0);
     await expect(offline(page)).toHaveCount(0);
@@ -473,13 +332,13 @@ test('a Street style the map service refuses or the map cannot use falls back to
     await expect(myPosition(page)).toBeVisible();
     refuseStyle = false;
     providers.serve();
-    await chartMapButton(page).click();
+    await mapArea(page).getByRole('button', { name: 'Retry map' }).click();
     await expect(notAnswering(page)).toBeHidden();
   }
   expect(errors).toEqual([]);
 });
 
-test('a Street style still loading when Chart is chosen again or the Map tab closes is cancelled and never shown', async ({
+test('a Street style still loading when the map reconnects or the Map tab closes is cancelled and never shown', async ({
   context,
   page,
   providers
@@ -490,36 +349,22 @@ test('a Street style still loading when Chart is chosen again or the Map tab clo
   context.on('requestfailed', (request) => {
     if (request.url().startsWith(OPEN_FREE_MAP)) cancelled.push(request.url());
   });
-  const streetTiles = () =>
-    requested.filter(
-      (url) => url.startsWith(OPEN_FREE_MAP) && url.endsWith('.png')
-    );
-  const chartTiles = () => requested.filter((url) => CHART_TILE.test(url));
-  const streetMap = streetMapButton(page);
+  const streetTiles = () => requested.filter((url) => STREET_TILE.test(url));
   await dropPotAndOpenMap(page);
+  await expect.poll(() => streetTiles().length).toBeGreaterThan(0);
 
   providers.hold();
-  await streetMap.click();
-  await expect.poll(() => providers.held()).toBeGreaterThan(0);
-  await chartMapButton(page).click();
-  await expect(streetMap).not.toBeChecked();
+  await reconnect(context);
+  await expect.poll(() => providers.held()).toBe(1);
+  await reconnect(context);
+  await expect.poll(() => providers.held()).toBe(2);
   await expect.poll(() => cancelled.length).toBe(1);
-  const chartBefore = chartTiles().length;
-  providers.serve();
-  await expect.poll(() => chartTiles().length).toBeGreaterThan(chartBefore);
-  await expect(anyOutage(page)).toHaveCount(0);
-  expect(streetTiles()).toEqual([]);
-
-  providers.hold();
-  const heldBefore = providers.held();
-  await streetMap.click();
-  await expect.poll(() => providers.held()).toBeGreaterThan(heldBefore);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await expect.poll(() => cancelled.length).toBe(2);
+  const tilesBefore = streetTiles().length;
   providers.serve();
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
-  await expect(streetMap).toBeChecked();
-  await expect.poll(() => streetTiles().length).toBeGreaterThan(0);
+  await expect.poll(() => streetTiles().length).toBeGreaterThan(tilesBefore);
   await expect(anyOutage(page)).toHaveCount(0);
 });
 
@@ -529,7 +374,7 @@ test('the screen tabs take one Tab stop, arrow keys only move focus between them
 }) => {
   const requested: string[] = [];
   context.on('request', (request) => requested.push(request.url()));
-  const chartTiles = () => requested.filter((url) => CHART_TILE.test(url));
+  const streetTiles = () => requested.filter((url) => STREET_TILE.test(url));
   const screenTab = (name: string) =>
     page
       .getByRole('tablist', { name: 'Screens' })
@@ -554,7 +399,7 @@ test('the screen tabs take one Tab stop, arrow keys only move focus between them
   await page.keyboard.press('Shift+Tab');
   await expect(screenTab('Gear')).toBeFocused();
 
-  const tilesBefore = chartTiles().length;
+  const tilesBefore = streetTiles().length;
   await page.keyboard.press('ArrowLeft');
   await expect(screenTab('Map')).toBeFocused();
   await expect(screenTab('Gear')).toHaveAttribute('aria-selected', 'true');
@@ -579,12 +424,12 @@ test('the screen tabs take one Tab stop, arrow keys only move focus between them
   await expect(screenTab('Map')).toBeFocused();
   await expect(panel('Past trips')).toBeVisible();
   await expect(mapView).toHaveCount(0);
-  expect(chartTiles()).toHaveLength(tilesBefore);
+  expect(streetTiles()).toHaveLength(tilesBefore);
   await page.keyboard.press('Enter');
   await expect(screenTab('Map')).toHaveAttribute('aria-selected', 'true');
   await expect(panel('Map')).toBeVisible();
   await expect(potOnMap(page)).toBeVisible();
-  await expect.poll(() => chartTiles().length).toBeGreaterThan(tilesBefore);
+  await expect.poll(() => streetTiles().length).toBeGreaterThan(tilesBefore);
 });
 
 test('a Street style that has not arrived after 10 seconds is cancelled and says the map cannot load right now, with gear and my position still shown', async ({
@@ -596,14 +441,12 @@ test('a Street style that has not arrived after 10 seconds is cancelled and says
   context.on('requestfailed', (request) => {
     if (request.url().startsWith(OPEN_FREE_MAP)) cancelled.push(request.url());
   });
-  const streetMap = streetMapButton(page);
   await page.clock.install();
+  providers.hold();
   await dropPotAndOpenMap(page);
 
   const loading = outageNotice(page, 'Loading map');
   const retryMap = mapArea(page).getByRole('button', { name: 'Retry map' });
-  providers.hold();
-  await streetMap.click();
   await expect.poll(() => providers.held()).toBeGreaterThan(0);
   await expect(loading).toBeVisible();
   await expect(retryMap).toHaveCount(0);
@@ -613,12 +456,11 @@ test('a Street style that has not arrived after 10 seconds is cancelled and says
   await expect(cannotLoad(page)).toBeVisible();
   await expect(retryMap).toBeVisible();
   await expect(claimsACause(page)).toHaveCount(0);
-  await expect(streetMap).toBeChecked();
   await expect(potOnMap(page)).toBeVisible();
   await expect(myPosition(page)).toBeVisible();
 
   providers.serve();
-  await chartMapButton(page).click();
+  await retryMap.click();
   await expect(cannotLoad(page)).toBeHidden();
 });
 
@@ -1135,7 +977,6 @@ const chromeOverGear = async (page: Page) => {
     .locator('.maplibregl-marker[data-place] button')
     .evaluateAll(markerFootprints);
   const chrome = [
-    chartMapButton(page),
     ...MAP_CONTROLS.map((name) => mapControl(page, name)),
     creditsOf(page),
     ...(await anyOutage(page).all())
@@ -1236,8 +1077,73 @@ test('on a 320 by 640 screen, the newest drop and its time label stay clear of i
 const creditsDialog = (page: Page) =>
   page.getByRole('dialog', { name: 'Map credits' });
 
+test('the map credits show OpenMapTiles and OpenStreetMap as the map opens, fold to a Map credits button after 5 seconds and stay folded, and open all three credit links', async ({
+  page
+}) => {
+  await page.clock.install();
+  await dropPotAndOpenMap(page);
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  const credits = creditsOf(page);
+  await expect(credits).toHaveAccessibleName(CREDIT_LINE);
+  await expect(credits).toHaveText(CREDIT_LINE);
+  const opened = await boxOf(credits);
+  expect(opened.height).toBeGreaterThanOrEqual(44);
+
+  await page.clock.runFor(4900);
+  await expect(credits).toHaveAccessibleName(CREDIT_LINE);
+  await page.clock.runFor(200);
+  await expect(credits).toHaveAccessibleName('Map credits');
+  const folded = await boxOf(credits);
+  expect([folded.width, folded.height]).toEqual([44, 44]);
+  expect([folded.x, folded.y + folded.height]).toEqual([
+    opened.x,
+    opened.y + opened.height
+  ]);
+  await page.clock.runFor(60_000);
+  await expect(credits).toHaveAccessibleName('Map credits');
+
+  await page.clock.resume();
+  await credits.tap();
+  const links = creditsDialog(page).getByRole('link');
+  await expect(links).toHaveText([
+    'OpenFreeMap',
+    '© OpenMapTiles',
+    '© OpenStreetMap contributors'
+  ]);
+  for (const [index, href] of [
+    'https://openfreemap.org/',
+    'https://www.openmaptiles.org/',
+    'https://www.openstreetmap.org/copyright'
+  ].entries())
+    await expect(links.nth(index)).toHaveAttribute('href', href);
+  await page.keyboard.press('Escape');
+  await expect(creditsDialog(page)).toBeHidden();
+  await expect(credits).toHaveAccessibleName('Map credits');
+});
+
+test('the map credits fold at once on a first touch of the map, or as they open', async ({
+  page
+}) => {
+  await page.clock.install();
+  await dropPotAndOpenMap(page);
+  const credits = creditsOf(page);
+  await expect(credits).toHaveAccessibleName(CREDIT_LINE);
+  const view = await boxOf(drawnView(page));
+  await page.touchscreen.tap(view.x + view.width / 2, view.y + 20);
+  await expect(credits).toHaveAccessibleName('Map credits');
+
+  await page.reload();
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await expect(credits).toHaveAccessibleName(CREDIT_LINE);
+  await credits.tap();
+  await expect(creditsDialog(page)).toBeVisible();
+  await expect(credits).toHaveAccessibleName('Map credits');
+});
+
 for (const text of ['100%', '200%']) {
-  test(`on an 852 by 340 screen with text at ${text}, the Street map credits open from the keyboard on their first link, scroll inside the screen and show each link whole as Tab reaches it, and Escape closes them back on the credits`, async ({
+  test(`on an 852 by 340 screen with text at ${text}, the map credits open from the keyboard on their first link, scroll inside the screen and show each link whole as Tab reaches it, and Escape closes them back on the credits`, async ({
     page
   }) => {
     await page.setViewportSize({ width: 852, height: 340 });
@@ -1245,8 +1151,7 @@ for (const text of ['100%', '200%']) {
       document.documentElement.style.fontSize = size;
     }, text);
     await dropPotAndOpenMap(page);
-    await streetMapButton(page).click();
-    await expect(creditsOf(page)).toHaveAccessibleName(/OpenFreeMap/);
+    await expect(creditsOf(page)).toHaveAccessibleName(CREDIT_LINE);
 
     await creditsOf(page).focus();
     await page.keyboard.press('Enter');
@@ -1299,7 +1204,7 @@ test('on a map 13rem tall or less, every map control divider shows as a 1 px lin
   await expect(zoomIn).toBeVisible();
   expect((await boxOf(mapArea(page))).height).toBeLessThanOrEqual(208);
   const dividers = await zoomIn.evaluate(capsuleDividers);
-  expect(dividers).toHaveLength(3);
+  expect(dividers).toHaveLength(2);
   for (const { width, height } of dividers)
     expect([Math.min(width, height), Math.max(width, height) >= 20]).toEqual([
       1,
@@ -1384,7 +1289,7 @@ for (const [width, height] of [
   [402, 681],
   [320, 640]
 ] as const) {
-  test(`on a ${String(width)} by ${String(height)} screen with Street chosen while offline, a new drop stays put through its Undo as my position goes stale`, async ({
+  test(`on a ${String(width)} by ${String(height)} screen with the map offline, a new drop stays put through its Undo as my position goes stale`, async ({
     context,
     page,
     providers
@@ -1395,6 +1300,7 @@ for (const [width, height] of [
     await holdFixes(page);
     await letFixAge(page);
     await page.setViewportSize({ width, height });
+    providers.hold();
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
     await deliverFix(page, MADE_UP_SEA);
@@ -1402,9 +1308,9 @@ for (const [width, height] of [
     await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await expect(drawnView(page)).toBeVisible();
-    providers.cutOff();
+    await expect.poll(() => providers.held()).toBeGreaterThan(0);
     await context.setOffline(true);
-    await streetMapButton(page).click();
+    providers.cutOff();
     await expect(offline(page)).toBeVisible();
 
     await page.clock.pauseAt(PAUSED);
@@ -1531,7 +1437,6 @@ test('on a 320 by 640 screen, gear dropped where the map credits show never cove
     creditsText,
     ...[
       /^Filter/,
-      'Street map',
       'Show all gear',
       'Centre on my position',
       'Zoom in',
@@ -1636,7 +1541,6 @@ for (const [width, height] of [
       await expect(potOnMap(page)).toBeVisible();
       const controls = [
         /^Filter/,
-        'Street map',
         'Show all gear',
         'Zoom in',
         'Zoom out',
@@ -1728,7 +1632,9 @@ function watchCredits(frames: number) {
   watched.covered = [];
   const look = () => {
     const credits = [...document.querySelectorAll('button')].find((button) =>
-      /not for navigation|OpenFreeMap/.test(button.textContent)
+      /^(© OpenMapTiles © OpenStreetMap|Map credits)$/.test(
+        button.getAttribute('aria-label') ?? button.textContent.trim()
+      )
     );
     const toast = document.querySelector('[aria-label="Messages"] li');
     const shown = credits?.getBoundingClientRect();
@@ -2242,7 +2148,6 @@ test('on a 320 by 640 screen, opening the Map tab and Show on map from the Gear 
 
 const MAP_CONTROLS = [
   /^Filter/,
-  'Street map',
   'Show all gear',
   'Centre on my position',
   'Zoom in',
@@ -2314,10 +2219,7 @@ for (const [width, height] of [
       .poll(() => chromeOverGear(page), 'chrome over a drop')
       .toEqual([]);
     const told = asFootprint(await boxOf(notice));
-    for (const control of [
-      chartMapButton(page),
-      ...MAP_CONTROLS.map((name) => mapControl(page, name))
-    ])
+    for (const control of MAP_CONTROLS.map((name) => mapControl(page, name)))
       expect(
         overlapping([told, asFootprint(await boxOf(control))]),
         'notice over a map control'
@@ -2377,12 +2279,7 @@ test.describe('with location denied', () => {
       await page.getByRole('button', { name: 'Drop pot' }).click();
       await expect(toastOf(page)).toContainText('Pot 1 dropped');
 
-      await expectMapWhole(page, [
-        /^Filter/,
-        'Street map',
-        'Zoom in',
-        'Zoom out'
-      ]);
+      await expectMapWhole(page, [/^Filter/, 'Zoom in', 'Zoom out']);
     });
   }
 });
@@ -2443,9 +2340,9 @@ test('a focused pin that a resize moves off the map hands focus to the map view'
   const map = mapArea(page);
   const view = map.getByRole('region', { name: 'Map view' });
   const place = map.locator('[data-place]');
-  await view.press('ArrowDown');
+  await view.press('ArrowUp');
   await settled(place);
-  await view.press('ArrowDown');
+  await view.press('ArrowUp');
   await settled(place);
   await expect(potOnMap(page)).toBeInViewport();
   await potOnMap(page).focus();

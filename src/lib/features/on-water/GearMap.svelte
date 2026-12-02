@@ -2,7 +2,6 @@
   import type { Snippet } from 'svelte';
   import {
     loadChartMap,
-    type Base,
     type Camera,
     type MapPlace,
     type MyPosition,
@@ -26,7 +25,6 @@
     items,
     itemOf,
     onopen,
-    base = $bindable('chart'),
     camera = $bindable(null),
     me = null,
     locate = true,
@@ -42,7 +40,6 @@
     items: MapItem[];
     itemOf?: (id: string) => HereItem[];
     onopen: (dropId: string, returnFocus: ReturnFocus) => void;
-    base?: Base;
     camera?: Camera | null;
     me?: MyPosition | null;
     locate?: boolean;
@@ -129,7 +126,6 @@
   {:then ChartMap}
     <ChartMap
       bind:this={chart}
-      bind:base
       bind:camera
       {places}
       {me}

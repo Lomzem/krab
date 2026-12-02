@@ -138,7 +138,7 @@ const cases: PolicyCase[] = [
     invalid: 'export const load = () => import("@playwright/test");',
     command: 'lint',
     diagnostic: "Import test from './fixtures'",
-    risk: 'A dynamic import skips the NOAA and OpenFreeMap fixture, or the fixture and expect are refused'
+    risk: 'A dynamic import skips the OpenFreeMap fixture, or the fixture and expect are refused'
   },
   {
     name: 'template literal Playwright import versus the providers fixture',
@@ -147,7 +147,7 @@ const cases: PolicyCase[] = [
     invalid: 'export const load = () => import(`@playwright/test`);',
     command: 'lint',
     diagnostic: "Import test from './fixtures'",
-    risk: 'A template literal import skips the NOAA and OpenFreeMap fixture, or a template literal import of the fixture is refused'
+    risk: 'A template literal import skips the OpenFreeMap fixture, or a template literal import of the fixture is refused'
   },
   {
     name: 'static Playwright test import versus the providers fixture',
@@ -157,7 +157,7 @@ const cases: PolicyCase[] = [
     invalid: 'import { test } from "@playwright/test"; export { test };',
     command: 'lint',
     diagnostic: "Import test from './fixtures'",
-    risk: 'A static import of test skips the NOAA and OpenFreeMap fixture, or the fixture test is refused'
+    risk: 'A static import of test skips the OpenFreeMap fixture, or the fixture test is refused'
   },
   {
     name: 'static Playwright test import versus the recipe doctor fixture',
@@ -232,7 +232,7 @@ const cases: PolicyCase[] = [
       'import playwright from "@playwright/test"; export const drive = playwright;',
     command: 'lint',
     diagnostic: "Import test from './fixtures'",
-    risk: 'A default import takes the Playwright test without the NOAA and OpenFreeMap fixture, or expect from Playwright is refused'
+    risk: 'A default import takes the Playwright test without the OpenFreeMap fixture, or expect from Playwright is refused'
   },
   {
     name: 'default unscoped Playwright import versus the providers fixture',
@@ -242,7 +242,7 @@ const cases: PolicyCase[] = [
       'import playwright from "playwright/test"; export const drive = playwright;',
     command: 'lint',
     diagnostic: "Import test from './fixtures'",
-    risk: 'A default import of the unscoped playwright/test entry skips the NOAA and OpenFreeMap fixture, or expect from it is refused'
+    risk: 'A default import of the unscoped playwright/test entry skips the OpenFreeMap fixture, or expect from it is refused'
   },
   {
     name: 'dynamic unscoped Playwright import versus the providers fixture',
@@ -251,7 +251,7 @@ const cases: PolicyCase[] = [
     invalid: 'export const load = () => import("playwright/test");',
     command: 'lint',
     diagnostic: "Import test from './fixtures'",
-    risk: 'A dynamic import of the unscoped playwright/test entry skips the NOAA and OpenFreeMap fixture, or a neighbouring Playwright module is refused'
+    risk: 'A dynamic import of the unscoped playwright/test entry skips the OpenFreeMap fixture, or a neighbouring Playwright module is refused'
   },
   {
     name: 'throw syntax in verify-krab recipes',
@@ -691,8 +691,8 @@ const cases: PolicyCase[] = [
     name: 'wildcard re-export',
     file: 'src/lib/features/map/probe.ts',
     valid:
-      "import { chartSource } from './chart-tiles';\nexport const probe = chartSource;\n",
-    invalid: "export * from './chart-tiles';\nexport const probe = 1;\n",
+      "import { accuracyArea } from './accuracy';\nexport const probe = accuracyArea;\n",
+    invalid: "export * from './accuracy';\nexport const probe = 1;\n",
     command: 'lint',
     diagnostic: 'Export each name explicitly instead of export *',
     risk: 'A wildcard publishes every private name of a module'
@@ -701,8 +701,8 @@ const cases: PolicyCase[] = [
     name: 'pass-through re-export file',
     file: 'src/lib/features/map/probe.ts',
     valid:
-      "export { chartSource } from './chart-tiles';\nexport const probe = 1;\n",
-    invalid: "export { chartSource } from './chart-tiles';\n",
+      "export { accuracyArea } from './accuracy';\nexport const probe = 1;\n",
+    invalid: "export { accuracyArea } from './accuracy';\n",
     command: 'lint',
     diagnostic: 'This file only re-exports other modules',
     risk: 'A private barrel adds an indirection that hides the real module'
@@ -711,9 +711,9 @@ const cases: PolicyCase[] = [
     name: 'pass-through file that imports then exports',
     file: 'src/lib/features/map/probe.ts',
     valid:
-      "import { chartSource } from './chart-tiles';\nexport const probe = chartSource;\n",
+      "import { accuracyArea } from './accuracy';\nexport const probe = accuracyArea;\n",
     invalid:
-      "import { chartSource } from './chart-tiles';\nexport { chartSource };\n",
+      "import { accuracyArea } from './accuracy';\nexport { accuracyArea };\n",
     command: 'lint',
     diagnostic: 'This file only re-exports other modules',
     risk: 'An import and export pair hides a private barrel'
@@ -722,8 +722,8 @@ const cases: PolicyCase[] = [
     name: 'pass-through re-export file in another module extension',
     file: 'src/lib/features/map/probe.mjs',
     valid:
-      "export { chartSource } from './chart-tiles.js';\nexport const probe = 1;\n",
-    invalid: "export { chartSource } from './chart-tiles.js';\n",
+      "export { accuracyArea } from './accuracy.js';\nexport const probe = 1;\n",
+    invalid: "export { accuracyArea } from './accuracy.js';\n",
     command: 'lint',
     diagnostic: 'This file only re-exports other modules',
     risk: 'A private barrel hides behind a .mjs or .cjs extension'

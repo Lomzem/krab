@@ -5,12 +5,6 @@ import type {
   SourceSpecification,
   StyleSpecification
 } from 'maplibre-gl';
-import { chartSource } from './chart-tiles';
-
-const CHART_SOURCE = 'chart';
-
-export type Base = 'chart' | 'street';
-
 export type Accuracy = {
   type: 'FeatureCollection';
   features: {
@@ -124,9 +118,7 @@ const layerPaint = (
   if (layer.type === 'background')
     return layer.id === SEA_LAYER ? [] : [['background-color', tones.land]];
   if (layer.type === 'raster')
-    return layer.source === CHART_SOURCE
-      ? []
-      : [['raster-brightness-max', tones.rasterBrightness]];
+    return [['raster-brightness-max', tones.rasterBrightness]];
   if (!('source-layer' in layer) || typeof layer['source-layer'] !== 'string')
     return [];
   const group = layer['source-layer'];
@@ -279,7 +271,7 @@ const unavailable = (
   outage
 });
 
-const streetStyle = (
+export const baseStyle = (
   accuracy: Accuracy,
   theme: Theme,
   signal: AbortSignal
@@ -303,26 +295,6 @@ const streetStyle = (
       ? exit.value
       : unavailable(accuracy, theme, unreached())
   );
-
-export const baseStyle = (
-  base: Base,
-  accuracy: Accuracy,
-  theme: Theme,
-  signal: AbortSignal
-): Promise<BaseStyle> =>
-  base === 'chart'
-    ? Promise.resolve({
-        style: withOverlays(
-          { [CHART_SOURCE]: chartSource },
-          [
-            background(theme),
-            { id: 'chart', type: 'raster', source: CHART_SOURCE }
-          ],
-          accuracy
-        ),
-        outage: null
-      })
-    : streetStyle(accuracy, theme, signal);
 
 export const isOverlay = (sourceId: string) => sourceId === ACCURACY_SOURCE;
 

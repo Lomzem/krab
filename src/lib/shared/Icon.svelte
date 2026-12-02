@@ -11,6 +11,7 @@
     | 'compass-off'
     | 'filter'
     | 'forward'
+    | 'info'
     | 'minus'
     | 'net'
     | 'plus'
@@ -64,6 +65,9 @@
     <path d="M4 6h16M7 12h10M10 18h4" />
   {:else if name === 'forward'}
     <path d="m9 5 7 7-7 7" />
+  {:else if name === 'info'}
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 11v5.5M12 7.75v.01" />
   {:else if name === 'minus'}
     <path d="M5 12h14" />
   {:else if name === 'net'}

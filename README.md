@@ -1,6 +1,6 @@
 # Krab
 
-A client-rendered SvelteKit app for keeping track of crab pots and nets on the water. It drops gear at the phone's location, records bait and depth for each drop and can record catch for collected drops, and lists gear in the water with distance, direction and time in the water. The Map tab shows drops on NOAA charts or OpenFreeMap streets. Ending a trip keeps it under Past trips, where its days and drops can be reviewed on the map or the trip deleted. After one online load, Krab launches and restores the active trip with no signal.
+A client-rendered SvelteKit app for keeping track of crab pots and nets on the water. It drops gear at the phone's location, records bait and depth for each drop and can record catch for collected drops, and lists gear in the water with distance, direction and time in the water. The Map tab shows drops on an OpenFreeMap street map. Ending a trip keeps it under Past trips, where its days and drops can be reviewed on the map or the trip deleted. After one online load, Krab launches and restores the active trip with no signal.
 
 All trip data stays on the phone in IndexedDB. There is no account, cloud database or authentication, and clearing or evicting the site's data loses the active trip and past trips. Map provider requests carry no position. Read [GLOSSARY.md](GLOSSARY.md) before product work.
 

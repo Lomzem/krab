@@ -1,6 +1,13 @@
 import type { LayerSpecification } from 'maplibre-gl';
 import { afterEach, expect, it, vi } from 'vitest';
-import { baseStyle, SEA_LAYER, streetPaint, type Theme } from './base-style';
+import {
+  ACCURACY_SOURCE,
+  baseStyle,
+  noBaseStyle,
+  SEA_LAYER,
+  streetPaint,
+  type Theme
+} from './base-style';
 
 const LIBERTY_LAYERS: LayerSpecification[] = [
   {
@@ -51,7 +58,6 @@ const streetFor = async (theme: Theme) => {
     )
   );
   const { style } = await baseStyle(
-    'street',
     { type: 'FeatureCollection', features: [] },
     theme,
     new AbortController().signal
@@ -94,21 +100,49 @@ it('paints Street land, water, parks and labels in coastal colors for each theme
   });
 });
 
-it('repaints a Street style for a scheme change but leaves the chart, sea and overlays alone', async () => {
-  const chart = (
-    await baseStyle(
-      'chart',
-      { type: 'FeatureCollection', features: [] },
-      'light',
-      new AbortController().signal
+it('repaints Street layers for a scheme change but leaves the sea and accuracy overlay alone', async () => {
+  const street = await streetFor('light');
+  const repainted = new Set(streetPaint(street, 'dark').map(({ id }) => id));
+  expect(street.some((layer) => layer.id === SEA_LAYER)).toBe(true);
+  expect(repainted.has(SEA_LAYER)).toBe(false);
+  expect(
+    street.filter(
+      (layer) => 'source' in layer && layer.source === ACCURACY_SOURCE
     )
-  ).style.layers;
-  expect(streetPaint(chart, 'dark')).toEqual([]);
-  expect(chart.some((layer) => layer.id === SEA_LAYER)).toBe(true);
+  ).toHaveLength(2);
+  expect(
+    street.some(
+      (layer) =>
+        'source' in layer &&
+        layer.source === ACCURACY_SOURCE &&
+        repainted.has(layer.id)
+    )
+  ).toBe(false);
 
   expect(streetPaint(LIBERTY_LAYERS, 'dark')).toContainEqual({
     id: 'water',
     property: 'fill-color',
     value: '#162926'
   });
+});
+
+it('falls back to a plain sea with the accuracy overlay when Street does not answer', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Promise.resolve(new Response(null, { status: 503 })))
+  );
+  const accuracy = { type: 'FeatureCollection' as const, features: [] };
+  const { style, outage } = await baseStyle(
+    accuracy,
+    'dark',
+    new AbortController().signal
+  );
+  expect(outage).toBe('not-answering');
+  expect(style).toEqual(noBaseStyle(accuracy, 'dark'));
+  expect(style.layers.map(({ id }) => id)).toEqual([
+    SEA_LAYER,
+    'krab-accuracy-fill',
+    'krab-accuracy-edge'
+  ]);
+  expect(streetPaint(style.layers, 'light')).toEqual([]);
 });

@@ -13,7 +13,7 @@
     PositionWatch,
     readiness as watchReadiness
   } from '#lib/features/location/index.js';
-  import type { Base, Camera } from '#lib/features/map/index.js';
+  import type { Camera } from '#lib/features/map/index.js';
   import {
     activeGear,
     type Drop,
@@ -71,7 +71,6 @@
   let now = $state(Date.now());
   let acquireNow = $state(Date.now());
   let dropButton = $state<HTMLButtonElement>();
-  let base = $state<Base>('chart');
   let camera = $state.raw<Camera | null>(null);
   let main = $state<HTMLElement>();
   const scrolls: Record<Tab, number> = { map: 0, gear: 0, trips: 0 };
@@ -376,7 +375,6 @@
             compass={$compass}
             compassShown={compassSupported()}
             oncompass={toggleCompass}
-            bind:base
             bind:camera
             bind:filter={mapFilter}
             show={showOnMap}

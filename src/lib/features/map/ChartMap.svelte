@@ -21,10 +21,6 @@
     PopoverTitle,
     PopoverTrigger
   } from '@ui-sdk/svelte/popover';
-  import {
-    SegmentedControl,
-    SegmentedControlItem
-  } from '@ui-sdk/svelte/segmented-control';
   import type { LatLon } from '#lib/shared/lat-lon.js';
   import { accuracyArea } from './accuracy';
   import {
@@ -37,13 +33,10 @@
     streetPaint,
     tileOutage,
     type Accuracy,
-    type Base,
     type Outage,
     type Theme
   } from './base-style';
-  import { chartTileUrl } from './chart-tiles';
   import { MAX_ZOOM, spotsAt, zoomToSeparate, type Spot } from './groups';
-  import { CREDITS } from './credits';
   import type { Camera, MapPlace, MyPosition } from './types';
 
   const SHOW_ZOOM = 15;
@@ -55,6 +48,7 @@
   const CLEAR_GAP = 8;
   const FOCUS_REACH = 11;
   const ICON_BUTTON = `flex h-11 w-full touch-manipulation tiny-map:w-11 items-center justify-center ${FOCUS_INSET} ${PRESS} active:bg-muted`;
+  const CREDITS_HOLD_MS = 5000;
   const CREDIT_LINK = `flex min-h-11 items-center px-3 text-base underline underline-offset-3 ${FOCUS_INSET}`;
   const SAFE_EDGE_SLACK = 1 + 1e-6;
   const OUTAGE_NOTICE: Record<Outage, string> = {
@@ -64,7 +58,6 @@
   };
 
   let {
-    base = $bindable('chart'),
     camera = $bindable(null),
     places,
     me,
@@ -81,7 +74,6 @@
     keepClear = null,
     fitLabel = 'Show all gear'
   }: {
-    base?: Base;
     camera?: Camera | null;
     places: MapPlace[];
     me: MyPosition | null;
@@ -117,7 +109,6 @@
   let notice = $state<HTMLDivElement>();
   let statusNote = $state<HTMLParagraphElement>();
   const statusCover = $derived(status ? statusNote : undefined);
-  let baseAxis = $state<'horizontal' | 'vertical'>('vertical');
   const noticeText = $derived.by(() => {
     if (loadingStyle) return 'Loading map';
     return availability === 'available' ? null : OUTAGE_NOTICE[availability];
@@ -127,9 +118,12 @@
       online &&
       (availability === 'unexplained' || availability === 'not-answering')
   );
+  let root = $state<HTMLDivElement>();
   let chip = $state<HTMLButtonElement>();
-  let rendered = $state<Base | null>(null);
-  const credit = $derived(CREDITS[rendered ?? base]);
+  let creditsFolded = $state(false);
+  const foldCredits = () => {
+    creditsFolded = true;
+  };
   let selected = $state<string | null>(null);
   const isSelected = (ids: string[]) =>
     selected !== null && ids.includes(selected);
@@ -489,13 +483,21 @@
     )
       return;
     const box = target.getBoundingClientRect();
+    const key = target.closest<HTMLElement>('[data-place]')?.dataset['place'];
+    const spot = spots.find((candidate) => candidate.key === key);
+    const drawn = (spot && drawnOf(spot)) ?? {
+      left: box.left - area.left,
+      right: box.right - area.left,
+      top: box.top - area.top,
+      bottom: box.bottom - area.top
+    };
     const shift = clearShift(
       [
         {
-          left: box.left - area.left - FOCUS_REACH,
-          right: box.right - area.left + FOCUS_REACH,
-          top: box.top - area.top - FOCUS_REACH,
-          bottom: box.bottom - area.top + FOCUS_REACH
+          left: Math.min(box.left - area.left, drawn.left) - FOCUS_REACH,
+          right: Math.max(box.right - area.left, drawn.right) + FOCUS_REACH,
+          top: Math.min(box.top - area.top, drawn.top) - FOCUS_REACH,
+          bottom: Math.max(box.bottom - area.top, drawn.bottom) + FOCUS_REACH
         }
       ],
       area,
@@ -545,17 +547,16 @@
     return generation;
   };
 
-  const apply = async (wanted: Base) => {
+  const apply = async () => {
     const current = startGeneration();
     const loading = new AbortController();
     request = loading;
-    loadingStyle = wanted === 'street';
-    const next = await baseStyle(wanted, latest, theme, loading.signal);
+    loadingStyle = true;
+    const next = await baseStyle(latest, theme, loading.signal);
     if (!map || current !== generation) return;
     request = null;
     loadingStyle = false;
     map.setStyle(next.style, { diff: false });
-    rendered = wanted;
     awaitingStyle = true;
     baseSources = new Set(
       Object.keys(next.style.sources).filter((id) => !isOverlay(id))
@@ -566,7 +567,6 @@
   const fallBack = () => {
     startGeneration();
     map?.setStyle(noBaseStyle(latest, theme), { diff: false });
-    rendered = null;
     availability = 'not-answering';
   };
 
@@ -664,8 +664,7 @@
               pitchWithRotate: false,
               rollEnabled: false,
               attributionControl: false,
-              locale: { 'Map.Title': 'Map view' },
-              transformRequest: (url) => ({ url: chartTileUrl(url) })
+              locale: { 'Map.Title': 'Map view' }
             })
         ),
         () => null
@@ -704,6 +703,7 @@
     });
     created.on('movestart', (event) => {
       if (!event.originalEvent) return;
+      foldCredits();
       selected = null;
       leaveOverview();
     });
@@ -720,12 +720,11 @@
     const refit = new ResizeObserver(() => {
       if (overview) void frameSoon();
     });
-    if (chip) refit.observe(chip);
     if (capsule) refit.observe(capsule);
     online = navigator.onLine;
     const reconnect = () => {
       online = true;
-      void apply(base);
+      void apply();
     };
     const disconnect = () => {
       online = false;
@@ -734,12 +733,21 @@
       theme = scheme.matches ? 'dark' : 'light';
       paintTheme(created);
     };
+    const touched = (event: PointerEvent) => {
+      if (event.target instanceof Node && chip?.contains(event.target)) return;
+      foldCredits();
+    };
+    const creditsHold = setTimeout(foldCredits, CREDITS_HOLD_MS);
+    root?.addEventListener('pointerdown', touched);
     window.addEventListener('online', reconnect);
     window.addEventListener('offline', disconnect);
     scheme.addEventListener('change', rescheme);
     framePending = overview;
     ready = true;
+    void apply();
     return () => {
+      clearTimeout(creditsHold);
+      root?.removeEventListener('pointerdown', touched);
       startGeneration();
       refit.disconnect();
       window.removeEventListener('online', reconnect);
@@ -749,11 +757,6 @@
       created.remove();
       map = null;
     };
-  });
-
-  $effect(() => {
-    const wanted = base;
-    if (ready) untrack(() => void apply(wanted));
   });
 
   $effect(() => {
@@ -794,19 +797,6 @@
 
   $effect(() => followCover(statusCover, true));
 
-  const followAxis: Attachment<HTMLElement> = (choices) => {
-    const watch = new ResizeObserver(() => {
-      baseAxis =
-        getComputedStyle(choices).flexDirection === 'row'
-          ? 'horizontal'
-          : 'vertical';
-    });
-    watch.observe(choices);
-    return () => {
-      watch.disconnect();
-    };
-  };
-
   $effect(() => {
     const id = keepClear;
     if (!ready || !id) return;
@@ -833,18 +823,8 @@
   });
 </script>
 
-{#snippet baseChoice(choice: Base, text: string)}
-  <SegmentedControlItem
-    value={choice}
-    class="flex min-h-11 w-full cursor-pointer touch-manipulation items-center justify-center rounded-lg px-2.5 text-sm font-semibold text-muted-foreground {controls ||
-    locate
-      ? 'short-map:flex-1'
-      : ''} tiny-map:w-auto tiny-map:flex-none {FOCUS_INSET} {PRESS} active:bg-muted data-checked:bg-primary data-checked:text-primary-foreground data-checked:underline data-checked:decoration-2 data-checked:underline-offset-4 data-checked:focus-visible:outline-primary-foreground"
-    aria-label="{text} map">{text}</SegmentedControlItem
-  >
-{/snippet}
-
 <div
+  bind:this={root}
   class="chart-map relative isolate grid min-h-56 flex-1 grid-rows-[auto_1fr] overflow-hidden bg-map-sea [container:map/size] compact:min-h-40"
 >
   <div class="absolute inset-0">
@@ -992,7 +972,7 @@
           <Button
             class="-my-1.5 -mr-1.5 flex min-h-11 touch-manipulation items-center rounded-control px-2 text-sm font-semibold text-primary-ink underline underline-offset-4 {FOCUS_INSET} {PRESS} active:bg-muted"
             onclick={() => {
-              void apply(base);
+              void apply();
             }}>Retry map</Button
           >
         {/if}
@@ -1001,57 +981,31 @@
 
     <div
       bind:this={capsule}
-      class="z-10 col-start-1 row-start-1 m-3 mb-0 flex min-w-11 flex-col self-start justify-self-end rounded-xl border border-input bg-card text-foreground shadow-md {controls ||
-      locate
+      class="z-10 col-start-1 row-start-1 m-3 mb-0 flex min-w-11 flex-col self-start justify-self-end rounded-xl border border-input bg-card text-foreground shadow-md {controls
         ? 'short-map:flex-row'
         : ''} tiny-map:flex-col"
     >
-      <div class="flex min-w-11 flex-col tiny-map:flex-row">
-        <SegmentedControl
-          class="flex flex-col {controls || locate
-            ? 'short-map:flex-1'
-            : ''} tiny-map:flex-none tiny-map:flex-row"
-          aria-label="Base map"
-          orientation={baseAxis}
-          {@attach followAxis}
-          bind:value={
-            () => base,
-            (next) => {
-              if (next === 'chart' || next === 'street') base = next;
-            }
-          }
-        >
-          {@render baseChoice('chart', 'Chart')}
-          {@render baseChoice('street', 'Street')}
-        </SegmentedControl>
-        {#if controls}
-          <span
-            class="mx-2 h-px bg-border tiny-map:mx-0 tiny-map:my-2 tiny-map:h-auto tiny-map:w-px"
-            aria-hidden="true"
-          ></span>
-          <div class="relative flex flex-col tiny-map:flex-row">
-            {@render controls()}
-            <div
-              class="pointer-events-none absolute right-full bottom-0 mr-3 flex h-11 items-center tiny-map:top-full tiny-map:right-0 tiny-map:bottom-auto tiny-map:mt-14 tiny-map:mr-0"
+      {#if controls}
+        <div class="relative flex min-w-11 flex-col tiny-map:flex-row">
+          {@render controls()}
+          <div
+            class="pointer-events-none absolute right-full bottom-0 mr-3 flex h-11 items-center tiny-map:top-full tiny-map:right-0 tiny-map:bottom-auto tiny-map:mt-14 tiny-map:mr-0"
+          >
+            <p
+              bind:this={statusNote}
+              role="status"
+              class={status &&
+                'rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-sm'}
             >
-              <p
-                bind:this={statusNote}
-                role="status"
-                class={status &&
-                  'rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-sm'}
-              >
-                {status ?? ''}
-              </p>
-            </div>
+              {status ?? ''}
+            </p>
           </div>
-        {/if}
-      </div>
-      <span
-        class="mx-2 h-px bg-border {controls || locate
-          ? 'short-map:mx-0 short-map:my-2 short-map:h-auto short-map:w-px'
-          : ''} tiny-map:mx-2 tiny-map:my-0 tiny-map:h-px tiny-map:w-auto"
-        aria-hidden="true"
-      ></span>
+        </div>
+        <span
+          class="mx-2 h-px bg-border short-map:mx-0 short-map:my-2 short-map:h-auto short-map:w-px tiny-map:mx-2 tiny-map:my-0 tiny-map:h-px tiny-map:w-auto"
+          aria-hidden="true"
+        ></span>
+      {/if}
       <div
         class="flex min-w-11 flex-col tiny-map:flex-row tiny-map:justify-end"
       >
@@ -1110,14 +1064,25 @@
     <div
       class="relative z-10 col-start-1 row-span-2 row-start-1 m-3 max-w-[calc(100%-5.5rem)] self-end justify-self-start short-map:max-w-[calc(100%-8.5rem)]"
     >
-      <Popover>
+      <Popover onOpenChange={foldCredits}>
         <PopoverTrigger
           {@attach (node: HTMLButtonElement) => {
             chip = node;
           }}
-          class="min-h-11 min-w-11 touch-manipulation rounded-xl border border-input bg-card px-2.5 py-1 text-left text-sm leading-[1.3] font-medium tracking-tight text-muted-foreground shadow-sm {FOCUS_INSET} {PRESS} active:bg-muted"
-          >{credit}</PopoverTrigger
+          class="grid h-11 min-w-11 touch-manipulation place-items-center rounded-xl border border-input bg-card text-xs font-medium whitespace-nowrap text-muted-foreground shadow-sm {creditsFolded
+            ? 'w-11'
+            : 'px-3'} {FOCUS_INSET} {PRESS} active:bg-muted"
+          aria-label={creditsFolded ? 'Map credits' : undefined}
         >
+          {#if creditsFolded}
+            <Icon
+              name="info"
+              class="transition-opacity duration-120 ease-out motion-reduce:transition-none starting:opacity-0"
+            />
+          {:else}
+            © OpenMapTiles © OpenStreetMap
+          {/if}
+        </PopoverTrigger>
         <PopoverContent
           side="top"
           align="start"
@@ -1126,46 +1091,30 @@
         >
           <PopoverTitle class="sr-only">Map credits</PopoverTitle>
           <ul>
-            {#if (rendered ?? base) === 'chart'}
-              <li>
-                <a
-                  class={CREDIT_LINK}
-                  href="https://nauticalcharts.noaa.gov/"
-                  target="_blank"
-                  rel="noreferrer">NOAA chart</a
-                >
-              </li>
-              <li
-                class="flex min-h-11 items-center px-3 text-base text-muted-foreground"
+            <li>
+              <a
+                class={CREDIT_LINK}
+                href="https://openfreemap.org/"
+                target="_blank"
+                rel="noreferrer">OpenFreeMap</a
               >
-                Not for navigation
-              </li>
-            {:else}
-              <li>
-                <a
-                  class={CREDIT_LINK}
-                  href="https://openfreemap.org/"
-                  target="_blank"
-                  rel="noreferrer">OpenFreeMap</a
-                >
-              </li>
-              <li>
-                <a
-                  class={CREDIT_LINK}
-                  href="https://www.openmaptiles.org/"
-                  target="_blank"
-                  rel="noreferrer">© OpenMapTiles</a
-                >
-              </li>
-              <li>
-                <a
-                  class={CREDIT_LINK}
-                  href="https://www.openstreetmap.org/copyright"
-                  target="_blank"
-                  rel="noreferrer">© OpenStreetMap contributors</a
-                >
-              </li>
-            {/if}
+            </li>
+            <li>
+              <a
+                class={CREDIT_LINK}
+                href="https://www.openmaptiles.org/"
+                target="_blank"
+                rel="noreferrer">© OpenMapTiles</a
+              >
+            </li>
+            <li>
+              <a
+                class={CREDIT_LINK}
+                href="https://www.openstreetmap.org/copyright"
+                target="_blank"
+                rel="noreferrer">© OpenStreetMap contributors</a
+              >
+            </li>
           </ul>
         </PopoverContent>
       </Popover>

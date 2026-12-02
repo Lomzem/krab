@@ -16,7 +16,7 @@ Use accessible roles and names. Pair every action with its observable outcome an
 
 - [Placing a drop](placing-drop.md): fully driven from Map, including restoration, plus a drop with location denied and its Turn on location steps.
 - [Drop details](drop-details.md): draft discard through Unsaved changes, refused depth, Save and reload, kind switch, Delete drop and Undo driven by `drop-details.ts`; the kind-locked refusal, restore order and an already-gone delete stay with the e2e and trip tests.
-- [Finding gear](finding-gear.md): Map tab, gear sheets from the map, Show on map, Chart and Street and NOAA chart alignment driven by `finding-gear.ts`. The scrollable map credits Popover is proven by the credits tests in `e2e/chart-map.test.ts`.
+- [Finding gear](finding-gear.md): Map tab, gear sheets from the map, Show on map, the Street map and its credits driven by `finding-gear.ts`. The folding credits and the scrollable map credits Popover are proven by the credits tests in `e2e/chart-map.test.ts`.
 - [Days and the Map filter](days-and-map-filter.md): overnight grouping, day markers, the Map filter and Show on map restoring hidden gear, driven by `days-and-filter.ts`.
 - [Collecting](collecting.md): collect, catch, reload, drop again and undo collect fully driven by `collecting.ts`.
 - [Compass](compass.md): chip hidden without an iPhone compass, and with a denying stub its 44 px target, denied path and no re-ask, driven by `compass.ts`; working-compass checks are manual on an iPhone.

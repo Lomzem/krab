@@ -53,10 +53,10 @@ const EFFECT_ONLY = [
 ];
 
 const USE_FIXTURE_TEST =
-  "Import test from './fixtures', whose auto fixture answers NOAA and OpenFreeMap.";
+  "Import test from './fixtures', whose auto fixture answers OpenFreeMap.";
 
 const USE_RECIPE_TEST =
-  "Import test from './recipe', whose auto fixtures run doctor and answer NOAA and OpenFreeMap.";
+  "Import test from './recipe', whose auto fixtures run doctor and answer OpenFreeMap.";
 
 const PLAYWRIGHT_TEST = '@?playwright.test';
 

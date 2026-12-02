@@ -66,8 +66,6 @@ for (const [width, height] of [
     const fixed = [
       map.getByRole('region', { name: 'Map view' }),
       page.getByRole('button', { name: 'Drop pot' }),
-      map.getByRole('radio', { name: 'Chart map' }),
-      map.getByRole('radio', { name: 'Street map' }),
       map.getByRole('button', { name: /^Filter/ }),
       compass,
       map.getByRole('button', { name: 'Show all gear' }),

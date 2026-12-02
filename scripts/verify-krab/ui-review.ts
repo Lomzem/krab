@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Route } from '@playwright/test';
 import { expect, test } from './recipe';
 import AxeBuilder from '@axe-core/playwright';
 import { MADE_UP_SEA } from '../../playwright.config';
@@ -43,13 +43,15 @@ function measureCredits() {
       if (node.nodeType === 3) text += node.textContent ?? '';
     return text.trim();
   }
+  const label = (element: Element) =>
+    element.getAttribute('aria-label') ?? ownText(element);
   const strip = [...document.querySelectorAll('button')].find((button) =>
-    /not for navigation|OpenFreeMap/.test(button.textContent)
+    /^(© OpenMapTiles © OpenStreetMap|Map credits)$/.test(label(button))
   );
   const parts = [];
   if (strip) {
     for (const element of [strip, ...strip.querySelectorAll('*')]) {
-      const text = ownText(element);
+      const text = label(element);
       if (!text) continue;
       const style = getComputedStyle(element);
       const fg = luminance(channels(style.color));
@@ -71,6 +73,8 @@ function measureCredits() {
 }
 
 const creditsContrast = (page: Page) => page.evaluate(measureCredits);
+
+const CREDITS = /^(© OpenMapTiles © OpenStreetMap|Map credits)$/;
 
 function measureSheet(dialog: Element) {
   const paint = document.createElement('canvas').getContext('2d', {
@@ -282,9 +286,7 @@ test('supplemental UI review with live maps and accessibility observations', asy
     await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
     await expect(toastOf(page)).toContainText(`Pot ${String(number)} dropped`);
   }
-  const credits = page.getByRole('button', {
-    name: /not for navigation|OpenFreeMap/
-  });
+  const credits = page.getByRole('button', { name: CREDITS });
   const toastBox = await toastOf(page).boundingBox();
   const creditsBox = await credits.boundingBox();
   keep('toast-and-credits.json', {
@@ -312,7 +314,7 @@ test('supplemental UI review with live maps and accessibility observations', asy
   keep('overview-spots.json', { viewport: page.viewportSize(), overview });
   for (const spot of overview)
     expect(spot.uncovered, spot.name ?? '').toBe(true);
-  await capture('01-live-dense-chart');
+  await capture('01-live-dense-map');
   await expect(
     map.getByRole('button', { name: 'Compass', exact: true })
   ).toHaveCount(0);
@@ -320,10 +322,10 @@ test('supplemental UI review with live maps and accessibility observations', asy
   const axeMap = await new AxeBuilder({ page }).analyze();
   keep('axe-map.json', axeMap);
   expect(axeMap.violations).toEqual([]);
-  const chartCredits = await creditsContrast(page);
-  keep('credits-contrast-chart.json', chartCredits);
-  expect(chartCredits.parts.length).toBeGreaterThan(0);
-  for (const part of chartCredits.parts)
+  const mapCredits = await creditsContrast(page);
+  keep('credits-contrast.json', mapCredits);
+  expect(mapCredits.parts.length).toBeGreaterThan(0);
+  for (const part of mapCredits.parts)
     expect(part.ratio, part.text).toBeGreaterThanOrEqual(4.5);
   const zoomOut = map.getByRole('button', { name: 'Zoom out', exact: true });
   let outs = 0;
@@ -341,7 +343,7 @@ test('supplemental UI review with live maps and accessibility observations', asy
   expect(whole.gear.toSorted()).toEqual(eight);
   const group = markerAt(map, whole.place);
   await expect(group).toBeVisible();
-  await capture('03a-live-chart-group');
+  await capture('03a-live-map-group');
   const axeGroup = await new AxeBuilder({ page }).analyze();
   keep('axe-group.json', axeGroup);
   expect(axeGroup.violations).toEqual([]);
@@ -363,15 +365,11 @@ test('supplemental UI review with live maps and accessibility observations', asy
     `Zoom out ${String(outs)} times: the eight pots become one group of 8 named in order; its list opens Pot 5's own sheet and Escape returns focus to the group`
   );
   for (let step = outs; step < 9; step += 1) await zoomOut.click();
-  await capture('03-live-chart-wide');
-  await map.getByRole('radio', { name: 'Street map', exact: true }).click();
-  if (liveProviders) await expect(map).toContainText('OpenStreetMap');
-  await capture('04-live-street-wide');
-  const streetCredits = await creditsContrast(page);
-  keep('credits-contrast-street.json', streetCredits);
-  if (liveProviders) expect(streetCredits.parts.length).toBeGreaterThan(0);
-  for (const part of streetCredits.parts)
-    expect(part.ratio, part.text).toBeGreaterThanOrEqual(4.5);
+  await capture('03-live-map-wide');
+  if (liveProviders)
+    await expect(
+      map.getByRole('status').filter({ hasText: /^Map |Loading map/ })
+    ).toHaveCount(0);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   const row = page
     .getByRole('main')
@@ -464,10 +462,9 @@ test('supplemental UI review with live maps and accessibility observations', asy
   );
 });
 
-test('Street controls after switching from Chart, right away, settled and after a pan', async ({
+test('Street controls as the map opens, settled and after a pan', async ({
   page,
-  context,
-  liveProviders
+  context
 }, info) => {
   test.setTimeout(90000);
   const { capture, keep, log } = recorder(
@@ -512,13 +509,8 @@ test('Street controls after switching from Chart, right away, settled and after 
   for (const size of sizes) {
     await page.setViewportSize(size);
     const tag = `${String(size.width)}x${String(size.height)}`;
-    const street = map.getByRole('radio', { name: 'Street map', exact: true });
-    if (await street.isChecked()) {
-      await map.getByRole('radio', { name: 'Chart map', exact: true }).click();
-      await expect(street).not.toBeChecked();
-      if (liveProviders) await expect(map).not.toContainText('OpenStreetMap');
-    }
-    await street.click();
+    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await page.getByRole('tab', { name: 'Map', exact: true }).click();
     await capture(`street-${tag}-1-immediate`);
     await closeUps(`street-${tag}-1-immediate`);
     observations.push({
@@ -530,8 +522,9 @@ test('Street controls after switching from Chart, right away, settled and after 
       when: 'immediate',
       controls: await controlColours(page)
     });
-    if (liveProviders) await expect(map).toContainText('OpenStreetMap');
-    await expect(street).toBeChecked();
+    await expect(
+      map.getByRole('status').filter({ hasText: /^Map|Loading map/ })
+    ).toHaveCount(0, { timeout: 15000 });
     await capture(`street-${tag}-2-settled`);
     await closeUps(`street-${tag}-2-settled`);
     observations.push({
@@ -564,7 +557,7 @@ test('Street controls after switching from Chart, right away, settled and after 
     }
   }
   log(
-    `Chart then Street at ${sizes.map((size) => `${String(size.width)}x${String(size.height)}`).join(' and ')}: controls captured right away, after the street style settled and after a drag; each control also captured on its own at device pixels just after each full capture; computed colours kept in street-controls.json`
+    `Street opened at ${sizes.map((size) => `${String(size.width)}x${String(size.height)}`).join(' and ')}: controls captured right away, after the street style settled and after a drag; each control also captured on its own at device pixels just after each full capture; computed colours kept in street-controls.json`
   );
 });
 
@@ -643,6 +636,11 @@ test('the newest drop stays drawn and tappable during Undo while the Offline not
     ? { width: 320, height: 640 }
     : { width: 402, height: 681 };
   const map = page.getByRole('region', { name: 'Map', exact: true });
+  const streetStyle = 'https://tiles.openfreemap.org/styles/**';
+  const heldStyles: Route[] = [];
+  await context.route(streetStyle, (route) => {
+    heldStyles.push(route);
+  });
   await page.setViewportSize(size);
   await page.clock.install();
   await page.goto('/');
@@ -653,9 +651,12 @@ test('the newest drop stays drawn and tappable during Undo while the Offline not
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await expect(map.getByRole('region', { name: 'Map view' })).toBeVisible();
-  providers?.cutOff();
+  await expect.poll(() => heldStyles.length).toBeGreaterThan(0);
   await context.setOffline(true);
-  await map.getByRole('radio', { name: 'Street map', exact: true }).click();
+  providers?.cutOff();
+  for (const route of heldStyles.splice(0))
+    await route.abort('internetdisconnected').catch(() => undefined);
+  await context.unroute(streetStyle);
   const notice = map.getByRole('status').filter({ hasText: 'Map offline' });
   await expect(notice).toBeVisible({ timeout: 15000 });
   await deliverFix(page, {
@@ -674,9 +675,7 @@ test('the newest drop stays drawn and tappable during Undo while the Offline not
   const covers = {
     toast: await rectOf(toastOf(page)),
     notice: await rectOf(notice),
-    credits: await rectOf(
-      page.getByRole('button', { name: /not for navigation|OpenFreeMap/ })
-    )
+    credits: await rectOf(page.getByRole('button', { name: CREDITS }))
   };
   const view = await rectOf(map.getByRole('region', { name: 'Map view' }));
   await capture(`newest-${tag}-1-during-undo-and-notice`);
@@ -709,14 +708,13 @@ test('the newest drop stays drawn and tappable during Undo while the Offline not
   expect(expired.left).toBe(during.left);
   expect(expired.top).toBe(during.top);
   log(
-    `At ${tag}, offline Street shows the Offline notice; Pot 2, dropped south of Pot 1, is captured while its Undo toast shows, its whole marker and time label clear of toast, notice and credits, with the centre and four inset corners of its tap area all hitting it; after the toast expires and the position shows as Last position it has not moved. Kept in newest-during-undo.json`
+    `At ${tag}, going offline while the Street style loads shows the Offline notice; Pot 2, dropped south of Pot 1, is captured while its Undo toast shows, its whole marker and time label clear of toast, notice and credits, with the centre and four inset corners of its tap area all hitting it; after the toast expires and the position shows as Last position it has not moved. Kept in newest-during-undo.json`
   );
 });
 
-test('a single newest drop and its time label stay clear of Undo on a fresh Chart to Street switch', async ({
+test('a single newest drop and its time label stay clear of Undo as the map credits fold', async ({
   page,
-  context,
-  liveProviders
+  context
 }, info) => {
   test.setTimeout(90000);
   const { capture, keep, log } = recorder(
@@ -739,41 +737,29 @@ test('a single newest drop and its time label stay clear of Undo on a fresh Char
   await expect(page.getByText('Finding position')).toBeHidden();
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await page.mouse.move(0, 0);
   const pin = map.locator('[data-place]').getByRole('button');
   await expect(pin).toBeVisible();
-  const street = map.getByRole('radio', { name: 'Street map', exact: true });
   const measure = async () => ({
     pin: await pin.evaluate(footprintOf),
     label: await rectOf(pin.locator('xpath=..').getByText(/\bmin\b|\bh\b|now/)),
     toast: await rectOf(toastOf(page)),
-    credits: await rectOf(
-      page.getByRole('button', { name: /not for navigation|OpenFreeMap/ })
-    )
+    credits: await rectOf(page.getByRole('button', { name: CREDITS }))
   });
   await settledObservation(() => pin.evaluate(footprintOf));
-  const chart = await measure();
-  await capture(`single-${tag}-0-chart`);
-  await street.click();
-  const immediate = await measure();
-  await capture(`single-${tag}-1-immediate`);
-  if (liveProviders) await expect(map).toContainText('OpenStreetMap');
-  await settledObservation(() => pin.evaluate(footprintOf));
   const settled = await measure();
-  await capture(`single-${tag}-2-settled`);
+  await capture(`single-${tag}-1-settled`);
+  await page.clock.runFor(5000);
+  await expect(map.getByRole('button', { name: 'Map credits' })).toBeVisible();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
-  await page.mouse.move(0, 0);
+  const folded = await measure();
+  await capture(`single-${tag}-2-credits-folded`);
   await page.clock.fastForward(8000);
   await expect(toastOf(page)).toBeHidden();
   const expired = { pin: await pin.evaluate(footprintOf) };
   await capture(`single-${tag}-3-after-undo-expires`);
-  keep('single-newest-street.json', {
-    size,
-    chart,
-    immediate,
-    settled,
-    expired
-  });
-  for (const [when, seen] of Object.entries({ chart, immediate, settled })) {
+  keep('single-newest-street.json', { size, settled, folded, expired });
+  for (const [when, seen] of Object.entries({ settled, folded })) {
     expect(seen.label, `${when} time label`).not.toBeNull();
     for (const cover of ['toast', 'credits'] as const) {
       const box = seen[cover];
@@ -788,10 +774,12 @@ test('a single newest drop and its time label stay clear of Undo on a fresh Char
         `${when} ${String(probe.x)},${String(probe.y)} hits ${String(probe.hit)}`
       ).toBe(true);
   }
-  expect(expired.pin.left).toBe(settled.pin.left);
-  expect(expired.pin.top).toBe(settled.pin.top);
+  for (const seen of [folded.pin, expired.pin]) {
+    expect(seen.left).toBe(settled.pin.left);
+    expect(seen.top).toBe(settled.pin.top);
+  }
   log(
-    `At ${tag}, a fresh page drops Pot 1 on Chart and switches to Street while Undo shows; right away and once settled, Pot 1's whole marker and time label stay clear of the toast and credits and its tap area hits it; after Undo expires the marker has not moved. Kept in single-newest-street.json`
+    `At ${tag}, a fresh page drops Pot 1 on Street; while Undo shows, before and after the map credits fold to Map credits, Pot 1's whole marker and time label stay clear of the toast and credits and its tap area hits it; neither the fold nor Undo expiring moves the marker. Kept in single-newest-street.json`
   );
 });
 

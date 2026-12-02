@@ -6,7 +6,7 @@
   import Icon from '#lib/shared/Icon.svelte';
   import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import type { CompassState } from '#lib/features/compass/index.js';
-  import type { Base, Camera } from '#lib/features/map/index.js';
+  import type { Camera } from '#lib/features/map/index.js';
   import {
     compassPoint,
     pastGear,
@@ -37,7 +37,6 @@
     compass,
     compassShown,
     oncompass,
-    base = $bindable('chart'),
     camera = $bindable(null),
     filter = $bindable({ ...DEFAULT_MAP_FILTER }),
     show,
@@ -53,7 +52,6 @@
     compass: CompassState;
     compassShown: boolean;
     oncompass: () => void;
-    base?: Base;
     camera?: Camera | null;
     filter?: MapFilter;
     show: string | null;
@@ -274,7 +272,6 @@
   items={mapItems}
   {itemOf}
   {onopen}
-  bind:base
   bind:camera
   {me}
   headingDeg={fix ? headingDeg : null}

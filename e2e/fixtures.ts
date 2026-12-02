@@ -8,7 +8,6 @@ import {
 
 export { expect };
 
-const NOAA = 'https://gis.charttools.noaa.gov/**';
 const OPEN_FREE_MAP = 'https://tiles.openfreemap.org/**';
 
 const CLEAR_PNG = Buffer.from(
@@ -68,7 +67,6 @@ export const serveProviders = async (
       });
     else await route.abort('internetdisconnected');
   };
-  await context.route(NOAA, answer);
   await context.route(OPEN_FREE_MAP, answer);
   await use({
     serve: (streetStyle = STREET_STYLE) => {
@@ -80,6 +78,9 @@ export const serveProviders = async (
     },
     cutOff: () => {
       mode = 'cutOff';
+      for (const route of waiting.splice(0)) {
+        route.abort('internetdisconnected').catch(() => undefined);
+      }
     },
     refuseCors: () => {
       mode = 'refuseCors';
