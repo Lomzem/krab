@@ -12,8 +12,9 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
-  --color-primary: var(--action);
-  --color-primary-foreground: var(--action-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-ink: var(--primary-ink);
   --color-action: var(--action);
   --color-action-foreground: var(--action-foreground);
   --color-inverse: var(--inverse);
@@ -41,6 +42,15 @@
   --color-map-sea: var(--map-sea);
   --color-map-alert: var(--map-alert);
   --color-map-selected: var(--map-selected);
+  --color-map-gear: var(--map-gear);
+  --color-map-stone: var(--map-stone);
+  --color-map-evergreen: var(--map-evergreen);
+  --color-shell: var(--shell);
+  --color-shell-foreground: var(--shell-foreground);
+  --color-shell-muted: var(--shell-muted);
+  --color-shell-indicator: var(--shell-indicator);
+  --color-shell-press: var(--shell-press);
+  --color-seam: var(--seam);
   --radius-control: var(--radius);
 }
 
@@ -68,62 +78,87 @@
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   --radius: 0.5rem;
-  --background: #f3f5f4;
-  --foreground: #1a2e2b;
-  --card: #ffffff;
-  --action: #1d6457;
+  --background: #f5f3ee;
+  --foreground: #1f2e28;
+  --card: #fcfaf6;
+  --action: #bc421f;
   --action-foreground: #ffffff;
-  --inverse: #1a2e2b;
+  --primary: #1b4d3e;
+  --primary-foreground: #ffffff;
+  --primary-ink: #1b4d3e;
+  --inverse: #1b4d3e;
   --inverse-foreground: #ffffff;
-  --inverse-action: #9fe0cf;
-  --secondary: #e9eeec;
-  --secondary-foreground: #1a2e2b;
-  --muted: #e9eeec;
-  --muted-foreground: #55655f;
-  --accent: #e2eeeb;
-  --accent-foreground: #134a40;
-  --border: #dde4e1;
-  --input: #7d8c88;
+  --inverse-action: #ffb08f;
+  --secondary: #e6eae6;
+  --secondary-foreground: #1f2e28;
+  --muted: #e6eae6;
+  --muted-foreground: #4d6058;
+  --accent: #e3ede8;
+  --accent-foreground: #1b4d3e;
+  --border: #cfd7d2;
+  --input: #7e8f87;
   --ring: #1d4ed8;
   --destructive: #b3261e;
   --mark: #a3256f;
   --scrim: #000000;
-  --warning: #805300;
+  --warning: #945600;
   --position: #1d4ed8;
   --ring-map: #0b3a8f;
   --ring-map-separator: #ffffff;
-  --map-ink: #1a2e2b;
-  --map-muted: #55655f;
+  --map-ink: #1f2e28;
+  --map-muted: #5a6b63;
   --map-paper: #ffffff;
-  --map-sea: #d5e2e0;
+  --map-sea: #c7dee3;
   --map-alert: #b3261e;
   --map-selected: #a3256f;
+  --map-gear: #bc421f;
+  --map-stone: #f5f3ee;
+  --map-evergreen: #1b4d3e;
+  --shell: #1b4d3e;
+  --shell-foreground: #ffffff;
+  --shell-muted: #b8d2c8;
+  --shell-indicator: #f08a65;
+  --shell-press: #24604e;
+  --seam: #1b4d3e;
+  --selection: #f6c9b6;
+  --scrollbar: #a9b7b0;
   --motion-receipt-in: 180ms;
   --motion-press: 90ms;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #15211f;
-    --foreground: #e3ebe8;
-    --card: #1c2b29;
-    --action: #73c9b4;
-    --action-foreground: #0d2420;
-    --inverse: #2c403c;
-    --inverse-foreground: #e3ebe8;
-    --inverse-action: #9fe0cf;
-    --secondary: #22322f;
-    --secondary-foreground: #e3ebe8;
-    --muted: #22322f;
-    --muted-foreground: #9cada8;
-    --accent: #22403a;
-    --accent-foreground: #b8eadc;
-    --border: #2a3b38;
-    --input: #6e807b;
+    --background: #0f1915;
+    --foreground: #f0efea;
+    --card: #16241f;
+    --action: #eb744c;
+    --action-foreground: #140b08;
+    --primary: #2f6b57;
+    --primary-foreground: #f0efea;
+    --primary-ink: #b8d6c8;
+    --inverse: #24453a;
+    --inverse-foreground: #f0efea;
+    --inverse-action: #ffb08f;
+    --secondary: #1e302a;
+    --secondary-foreground: #f0efea;
+    --muted: #1e302a;
+    --muted-foreground: #9eb3a9;
+    --accent: #13342a;
+    --accent-foreground: #d4e7dd;
+    --border: #2d443b;
+    --input: #62786e;
     --ring: #7fb0ff;
     --destructive: #ff8f84;
     --mark: #f08ccb;
     --warning: #ffd166;
+    --map-sea: #162926;
+    --shell: #122b23;
+    --shell-foreground: #f0efea;
+    --shell-muted: #9eb3a9;
+    --shell-press: #1a3a30;
+    --seam: #2f6b57;
+    --selection: #5a3324;
+    --scrollbar: #3e584e;
   }
 }
 
@@ -144,6 +179,13 @@
 
 body {
   background: var(--background);
+  color: var(--foreground);
+  caret-color: var(--action);
+  scrollbar-color: var(--scrollbar) transparent;
+}
+
+::selection {
+  background: var(--selection);
   color: var(--foreground);
 }
 

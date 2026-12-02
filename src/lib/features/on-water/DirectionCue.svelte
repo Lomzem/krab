@@ -29,9 +29,9 @@
       <div class="text-right whitespace-nowrap" aria-hidden="true">
         <p class="text-title font-semibold tabular-nums">
           {direction.distance}
-        </p>
-        <p class="text-sm font-medium text-muted-foreground">
-          {direction.pointShort}
+          <span class="text-base font-medium text-muted-foreground"
+            >{direction.pointShort}</span
+          >
         </p>
       </div>
       <span class="sr-only">{direction.distanceSpoken} {direction.point}</span>

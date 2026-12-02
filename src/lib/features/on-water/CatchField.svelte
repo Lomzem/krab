@@ -95,7 +95,7 @@
       : `Whole number for ${name}`;
   });
 
-  const stepper = `flex size-12 shrink-0 touch-manipulation items-center select-none justify-center rounded-control border border-primary text-primary ${FOCUS} ${PRESS} active:bg-muted aria-disabled:border-border aria-disabled:text-muted-foreground`;
+  const stepper = `flex size-12 shrink-0 touch-manipulation items-center select-none justify-center rounded-control border border-primary-ink text-primary-ink ${FOCUS} ${PRESS} active:bg-muted aria-disabled:border-border aria-disabled:text-muted-foreground`;
 </script>
 
 <section class="grid gap-3" aria-labelledby="{idPrefix}-catch-title">
@@ -113,7 +113,7 @@
       class={[
         `flex min-h-11 touch-manipulation items-center gap-1 rounded-control border pr-2.5 pl-3 text-sm font-medium select-none ${FOCUS}`,
         nothing
-          ? 'border-primary bg-accent text-accent-foreground'
+          ? 'border-primary-ink bg-accent text-accent-foreground'
           : 'border-input'
       ]}
       onclick={() => {
@@ -192,7 +192,7 @@
       class={[
         'text-sm leading-5',
         refused
-          ? 'border-l-3 border-destructive pl-2 font-medium'
+          ? 'rounded-md bg-destructive/10 px-2 py-1 font-medium text-destructive'
           : 'text-muted-foreground'
       ]}
     >
@@ -202,7 +202,7 @@
     </p>
     {#if value}
       <Button
-        class="min-h-11 touch-manipulation rounded-control px-1 text-sm font-medium text-primary underline underline-offset-4 select-none {FOCUS}"
+        class="min-h-11 touch-manipulation rounded-control px-1 text-sm font-medium text-primary-ink underline underline-offset-4 select-none {FOCUS}"
         onclick={() => {
           left = [];
           onchange(null);

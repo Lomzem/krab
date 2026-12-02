@@ -24,7 +24,7 @@
   } from './bait-options';
   import { FOCUS } from '#lib/shared/control-states.js';
   import { elementRef } from '#lib/shared/element-ref.js';
-  import { QUIET_BUTTON } from './controls';
+  import { PROBLEM, QUIET_BUTTON } from './controls';
   import SelectedCheck from './SelectedCheck.svelte';
 
   const ADD = ' add';
@@ -118,7 +118,7 @@
       {#each chips as chip (chip.key)}
         <Radio
           value={chip.key}
-          class="flex min-h-12 max-w-full min-w-0 cursor-pointer touch-manipulation items-center gap-2 rounded-control border border-input bg-card py-2 pr-2 pl-3 text-left text-base font-medium break-words data-checked:border-primary data-checked:bg-accent data-checked:text-accent-foreground {FOCUS}"
+          class="flex min-h-12 max-w-full min-w-0 cursor-pointer touch-manipulation items-center gap-2 rounded-control border border-input bg-card py-2 pr-2 pl-3 text-left text-base font-medium break-words data-checked:border-primary-ink data-checked:bg-accent data-checked:text-accent-foreground {FOCUS}"
           onclick={() => {
             choose(chip.label);
           }}
@@ -230,12 +230,7 @@
             </CommandInput>
           </div>
           {#if problem}
-            <p
-              id={problemId}
-              class="border-l-3 border-destructive pl-3 text-base"
-            >
-              Choose or add bait
-            </p>
+            <p id={problemId} class={PROBLEM}>Choose or add bait</p>
           {/if}
         </Command>
       </div>

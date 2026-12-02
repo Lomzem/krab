@@ -153,7 +153,10 @@
   };
 </script>
 
-<div class="grid min-h-14 grid-cols-1 bg-card" bind:this={row}>
+<div
+  class="mx-auto grid min-h-14 w-full max-w-2xl grid-cols-1 bg-secondary"
+  bind:this={row}
+>
   <div
     class={[
       'col-start-1 row-start-1 flex min-w-0 items-center',

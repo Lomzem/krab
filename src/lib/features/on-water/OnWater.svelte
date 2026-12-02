@@ -19,7 +19,7 @@
     type Drop,
     type DropAttempt
   } from '#lib/features/trip/index.js';
-  import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
+  import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
   import DirectionCue from './DirectionCue.svelte';
   import DockRow from './DockRow.svelte';
   import DockStatus from './DockStatus.svelte';
@@ -341,7 +341,7 @@
   }}
 >
   <header
-    class="border-b border-border bg-card pt-[env(safe-area-inset-top,0px)]"
+    class="border-b border-seam bg-shell pt-[env(safe-area-inset-top,0px)]"
   >
     <TabsList class="grid grid-cols-3" aria-label="Screens">
       {#each TABS as item (item.tab)}
@@ -350,7 +350,7 @@
           {@attach (node: HTMLButtonElement) => {
             if (item.tab === 'map') mapTabButton = node;
           }}
-          class="relative flex min-h-12 w-full touch-manipulation items-center justify-center px-2 py-1 text-center text-control font-medium text-muted-foreground after:absolute after:inset-x-3 after:bottom-0 after:h-0.75 after:bg-foreground after:opacity-0 compact:min-h-11 {FOCUS_INSET} {PRESS} active:bg-muted aria-selected:font-semibold aria-selected:text-foreground aria-selected:after:opacity-100"
+          class="relative flex min-h-12 w-full touch-manipulation items-center justify-center px-2 py-1 text-center text-control font-medium text-shell-muted after:absolute after:inset-x-4 after:bottom-0 after:h-0.75 after:rounded-t-sm after:bg-shell-indicator after:opacity-0 compact:min-h-11 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100"
         >
           {item.name}
         </TabsTab>
@@ -403,8 +403,8 @@
     <TabsPanel value="gear" keepMounted class="flex min-h-0 flex-1 flex-col">
       {#if tab === 'gear'}
         {#if water.load === 'failed'}
-          <header class="px-4 pt-5">
-            <h1 class="text-display font-semibold">Gear</h1>
+          <header class="px-4 pt-4 pb-3">
+            <h1 class="text-title font-semibold">Gear</h1>
           </header>
           <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
         {:else if water.load === 'ready'}
@@ -424,8 +424,8 @@
             bind:heading={gearHeading}
           />
         {:else}
-          <header class="px-4 pt-3 pb-2">
-            <h1 class="text-display font-semibold">Gear</h1>
+          <header class="px-4 pt-4 pb-3">
+            <h1 class="text-title font-semibold">Gear</h1>
           </header>
           <p class="px-4 text-base text-muted-foreground">Loading trip</p>
         {/if}
@@ -495,14 +495,14 @@
 
   <footer
     class={[
-      'grid grid-cols-1 border-t border-border bg-card',
+      'grid grid-cols-1 border-t-2 border-seam bg-card',
       !dockShown && 'hidden',
       !panelShown && 'pb-[env(safe-area-inset-bottom,0px)]'
     ]}
   >
     {#if panelShown}
       <div
-        class="row-start-2 grid min-h-20 content-center px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] compact:min-h-18 compact:py-1 compact:pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]"
+        class="row-start-2 mx-auto grid min-h-20 w-full max-w-2xl content-center px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] compact:min-h-18 compact:py-1 compact:pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]"
       >
         {#if water.pending?.phase === 'acquiring'}
           {@const { attempt } = water.pending}
@@ -535,7 +535,7 @@
     {/if}
     <div
       class={[
-        'row-start-1',
+        'row-start-1 bg-secondary',
         panelShown && rowShown && 'border-b border-border',
         !rowShown && 'hidden'
       ]}

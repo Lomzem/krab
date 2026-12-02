@@ -2,6 +2,7 @@
   import { Input } from '@ui-sdk/svelte/input';
   import { Textarea } from '@ui-sdk/svelte/textarea';
   import BaitField from './BaitField.svelte';
+  import { PROBLEM } from './controls';
   import type { BaitChoice, BaitSearch } from './bait-options';
   import { FOCUS } from '#lib/shared/control-states.js';
   import {
@@ -30,7 +31,7 @@
     depthAccepted(draft.depth) ? null : DEPTH_PROBLEM
   );
 
-  const field = `min-h-12 w-full rounded-control border border-input bg-card px-3 text-base text-foreground ${FOCUS} aria-invalid:border-destructive aria-invalid:border-2`;
+  const field = `min-h-12 w-full rounded-control border border-input bg-card px-3 text-base text-foreground placeholder:text-muted-foreground ${FOCUS} aria-invalid:border-destructive aria-invalid:border-2`;
   const label = 'text-sm font-medium text-muted-foreground';
 </script>
 
@@ -53,10 +54,7 @@
       <span class="text-base text-muted-foreground" aria-hidden="true">ft</span>
     </div>
     {#if depthError}
-      <p
-        id="{idPrefix}-depth-error"
-        class="border-l-3 border-destructive pl-3 text-base"
-      >
+      <p id="{idPrefix}-depth-error" class={PROBLEM}>
         {depthError}
       </p>
     {/if}

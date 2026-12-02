@@ -32,10 +32,14 @@
     baseStyle,
     isOverlay,
     noBaseStyle,
+    SEA_LAYER,
+    seaColor,
+    streetPaint,
     tileOutage,
     type Accuracy,
     type Base,
-    type Outage
+    type Outage,
+    type Theme
   } from './base-style';
   import { chartTileUrl } from './chart-tiles';
   import { MAX_ZOOM, spotsAt, zoomToSeparate, type Spot } from './groups';
@@ -130,6 +134,17 @@
   const isSelected = (ids: string[]) =>
     selected !== null && ids.includes(selected);
   let latest: Accuracy = accuracyArea(null, 0, false);
+  let theme: Theme = 'light';
+  const paintTheme = (target: MapLibre | null) => {
+    if (!target) return;
+    if (target.getLayer(SEA_LAYER))
+      target.setPaintProperty(SEA_LAYER, 'background-color', seaColor(theme));
+    for (const { id, property, value } of streetPaint(
+      target.getStyle().layers,
+      theme
+    ))
+      target.setPaintProperty(id, property, value);
+  };
   const markers = new SvelteMap<string, Marker>();
   const triggers = new SvelteMap<string, HTMLButtonElement>();
 
@@ -535,7 +550,7 @@
     const loading = new AbortController();
     request = loading;
     loadingStyle = wanted === 'street';
-    const next = await baseStyle(wanted, latest, loading.signal);
+    const next = await baseStyle(wanted, latest, theme, loading.signal);
     if (!map || current !== generation) return;
     request = null;
     loadingStyle = false;
@@ -550,7 +565,7 @@
 
   const fallBack = () => {
     startGeneration();
-    map?.setStyle(noBaseStyle(latest), { diff: false });
+    map?.setStyle(noBaseStyle(latest, theme), { diff: false });
     rendered = null;
     availability = 'not-answering';
   };
@@ -628,13 +643,15 @@
     const host = container;
     if (!host) return;
     setWorkerUrl(workerUrl);
+    const scheme = matchMedia('(prefers-color-scheme: dark)');
+    theme = scheme.matches ? 'dark' : 'light';
     const created = Effect.runSync(
       Effect.orElseSucceed(
         Effect.try(
           () =>
             new MapLibre({
               container: host,
-              style: noBaseStyle(latest),
+              style: noBaseStyle(latest, theme),
               center: camera ? lngLat(camera.center) : [0, 0],
               zoom: camera?.zoom ?? 2,
               minZoom: MIN_ZOOM,
@@ -682,6 +699,7 @@
     });
     created.on('style.load', () => {
       awaitingStyle = false;
+      paintTheme(created);
       void created.getSource<GeoJSONSource>(ACCURACY_SOURCE)?.setData(latest);
     });
     created.on('movestart', (event) => {
@@ -712,8 +730,13 @@
     const disconnect = () => {
       online = false;
     };
+    const rescheme = () => {
+      theme = scheme.matches ? 'dark' : 'light';
+      paintTheme(created);
+    };
     window.addEventListener('online', reconnect);
     window.addEventListener('offline', disconnect);
+    scheme.addEventListener('change', rescheme);
     framePending = overview;
     ready = true;
     return () => {
@@ -721,6 +744,7 @@
       refit.disconnect();
       window.removeEventListener('online', reconnect);
       window.removeEventListener('offline', disconnect);
+      scheme.removeEventListener('change', rescheme);
       markers.clear();
       created.remove();
       map = null;
@@ -812,7 +836,10 @@
 {#snippet baseChoice(choice: Base, text: string)}
   <SegmentedControlItem
     value={choice}
-    class="flex min-h-11 w-full cursor-pointer touch-manipulation items-center justify-center px-2.5 text-sm font-medium text-muted-foreground tiny-map:w-auto {FOCUS_INSET} {PRESS} active:bg-muted data-checked:text-foreground data-checked:underline data-checked:decoration-2 data-checked:underline-offset-4"
+    class="flex min-h-11 w-full cursor-pointer touch-manipulation items-center justify-center rounded-lg px-2.5 text-sm font-semibold text-muted-foreground {controls ||
+    locate
+      ? 'short-map:flex-1'
+      : ''} tiny-map:w-auto tiny-map:flex-none {FOCUS_INSET} {PRESS} active:bg-muted data-checked:bg-primary data-checked:text-primary-foreground data-checked:underline data-checked:decoration-2 data-checked:underline-offset-4 data-checked:focus-visible:outline-primary-foreground"
     aria-label="{text} map">{text}</SegmentedControlItem
   >
 {/snippet}
@@ -958,12 +985,12 @@
       <div
         bind:this={notice}
         role="status"
-        class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground short-map:max-w-[calc(100%-8.5rem)]"
+        class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-xl border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-sm short-map:max-w-[calc(100%-8.5rem)]"
       >
         <p>{noticeText}</p>
         {#if canRetry}
           <Button
-            class="-my-1.5 -mr-1.5 flex min-h-11 touch-manipulation items-center rounded-control px-2 text-sm font-semibold text-action underline underline-offset-4 {FOCUS_INSET} {PRESS} active:bg-muted"
+            class="-my-1.5 -mr-1.5 flex min-h-11 touch-manipulation items-center rounded-control px-2 text-sm font-semibold text-primary-ink underline underline-offset-4 {FOCUS_INSET} {PRESS} active:bg-muted"
             onclick={() => {
               void apply(base);
             }}>Retry map</Button
@@ -974,11 +1001,16 @@
 
     <div
       bind:this={capsule}
-      class="z-10 col-start-1 row-start-1 m-3 mb-0 flex min-w-11 flex-col self-start justify-self-end rounded-xl border border-input bg-card text-foreground shadow-sm short-map:flex-row tiny-map:flex-col"
+      class="z-10 col-start-1 row-start-1 m-3 mb-0 flex min-w-11 flex-col self-start justify-self-end rounded-xl border border-input bg-card text-foreground shadow-md {controls ||
+      locate
+        ? 'short-map:flex-row'
+        : ''} tiny-map:flex-col"
     >
       <div class="flex min-w-11 flex-col tiny-map:flex-row">
         <SegmentedControl
-          class="flex flex-col tiny-map:flex-row"
+          class="flex flex-col {controls || locate
+            ? 'short-map:flex-1'
+            : ''} tiny-map:flex-none tiny-map:flex-row"
           aria-label="Base map"
           orientation={baseAxis}
           {@attach followAxis}
@@ -1015,7 +1047,9 @@
         {/if}
       </div>
       <span
-        class="mx-2 h-px bg-border short-map:mx-0 short-map:my-2 short-map:h-auto short-map:w-px tiny-map:mx-2 tiny-map:my-0 tiny-map:h-px tiny-map:w-auto"
+        class="mx-2 h-px bg-border {controls || locate
+          ? 'short-map:mx-0 short-map:my-2 short-map:h-auto short-map:w-px'
+          : ''} tiny-map:mx-2 tiny-map:my-0 tiny-map:h-px tiny-map:w-auto"
         aria-hidden="true"
       ></span>
       <div
@@ -1081,7 +1115,7 @@
           {@attach (node: HTMLButtonElement) => {
             chip = node;
           }}
-          class="min-h-11 min-w-11 touch-manipulation rounded-[6px] border border-input bg-card px-2 py-1 text-left text-sm leading-[1.3] font-medium text-muted-foreground {FOCUS_INSET} {PRESS} active:bg-muted"
+          class="min-h-11 min-w-11 touch-manipulation rounded-xl border border-input bg-card px-2.5 py-1 text-left text-sm leading-[1.3] font-medium tracking-tight text-muted-foreground shadow-sm {FOCUS_INSET} {PRESS} active:bg-muted"
           >{credit}</PopoverTrigger
         >
         <PopoverContent

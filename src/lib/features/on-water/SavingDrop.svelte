@@ -8,12 +8,12 @@
 </script>
 
 <section
-  class="flex min-h-16 items-center justify-center gap-2 rounded-control bg-muted compact:min-h-14"
+  class="flex min-h-16 items-center justify-center gap-2 rounded-xl bg-muted compact:min-h-14"
   aria-labelledby="saving-drop-title"
   aria-busy="true"
 >
   <span
-    class="size-4 shrink-0 animate-spin rounded-full border-2 border-primary border-t-transparent motion-reduce:animate-none"
+    class="size-4 shrink-0 animate-spin rounded-full border-2 border-primary-ink border-t-transparent motion-reduce:animate-none"
     aria-hidden="true"
   ></span>
   <h2

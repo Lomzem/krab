@@ -31,7 +31,7 @@
 >
   <div class="flex items-center gap-2 compact:flex-1">
     <span
-      class="size-4 shrink-0 animate-spin rounded-full border-2 border-primary border-t-transparent motion-reduce:animate-none"
+      class="size-4 shrink-0 animate-spin rounded-full border-2 border-primary-ink border-t-transparent motion-reduce:animate-none"
       aria-hidden="true"
     ></span>
     <div class="min-w-0">

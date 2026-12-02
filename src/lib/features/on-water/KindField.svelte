@@ -42,7 +42,7 @@
       <Radio
         value={option}
         disabled={locked && option !== stored}
-        class="flex min-h-12 cursor-pointer touch-manipulation items-center justify-center gap-2 rounded-control border border-input text-base font-medium data-checked:border-primary data-checked:bg-accent data-checked:text-accent-foreground {FOCUS} data-disabled:cursor-not-allowed data-disabled:border-border data-disabled:text-muted-foreground"
+        class="flex min-h-12 cursor-pointer touch-manipulation items-center justify-center gap-2 rounded-control border border-input text-base font-medium data-checked:border-primary-ink data-checked:bg-accent data-checked:text-accent-foreground {FOCUS} data-disabled:cursor-not-allowed data-disabled:border-border data-disabled:text-muted-foreground"
       >
         <GearIcon kind={option} />
         {KIND_NAMES[option]}

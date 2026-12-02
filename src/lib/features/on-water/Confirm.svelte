@@ -90,7 +90,7 @@
   <AlertDialogContent
     initialFocus={() => keepButton}
     {finalFocus}
-    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card p-4 text-foreground shadow-xl backdrop:bg-scrim/40"
+    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-2xl bg-card p-5 text-foreground shadow-xl backdrop:bg-scrim/40"
   >
     <AlertDialogTitle class="text-title font-semibold">{title}</AlertDialogTitle
     >

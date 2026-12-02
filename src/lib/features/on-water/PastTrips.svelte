@@ -164,13 +164,15 @@
     )
   );
 
-  const rowClass = `flex min-h-14 w-full touch-manipulation items-center gap-3 px-4 py-1.5 text-left ${FOCUS_INSET} ${PRESS} active:bg-muted`;
+  const rowClass = `flex min-h-16 w-full touch-manipulation items-center gap-3 px-3 py-2 text-left ${FOCUS_INSET} ${PRESS} active:bg-muted`;
+  const listClass =
+    'mx-4 overflow-hidden rounded-xl border border-border bg-card';
 </script>
 
 {#snippet dropRows(shown: PastDropRow[])}
-  <ul class="@container border-t border-border bg-card">
+  <ul class="@container {listClass}">
     {#each shown as row (row.drop.id)}
-      <li class="border-b border-border">
+      <li class="border-b border-border last:border-b-0">
         <Button
           class={[rowClass, !row.drop.position && '@max-[22rem]:flex-wrap']}
           data-drop={row.drop.id}
@@ -184,11 +186,18 @@
             );
           }}
         >
-          <GearIcon kind={row.gear.kind} size={24} />
+          <span
+            class={[
+              'grid size-10 flex-none place-items-center rounded-lg',
+              row.drop.collectedAt === null
+                ? 'bg-secondary text-foreground'
+                : 'bg-accent text-accent-foreground'
+            ]}><GearIcon kind={row.gear.kind} size={22} /></span
+          >
           <div
             class={[
               'min-w-0 flex-1',
-              !row.drop.position && '@max-[22rem]:basis-[calc(100%-2.5rem)]'
+              !row.drop.position && '@max-[22rem]:basis-[calc(100%-3.25rem)]'
             ]}
           >
             <p class="text-control leading-snug font-medium">{row.name}</p>
@@ -207,7 +216,7 @@
             </p>
           </div>
           {#if !row.drop.position}
-            <p class="text-sm text-muted-foreground @max-[22rem]:ml-10">
+            <p class="text-sm text-muted-foreground @max-[22rem]:ml-13">
               No position
             </p>
           {/if}
@@ -219,9 +228,9 @@
 
 {#if current}
   <section aria-labelledby={TRIP_TITLE_ID} class="pb-6">
-    <div class="px-4 pt-3">
+    <div class="px-4 pt-2">
       <Button
-        class="-ml-2 flex min-h-11 touch-manipulation items-center gap-1 rounded-control px-2 text-base font-medium text-primary {FOCUS}"
+        class="-ml-2 flex min-h-11 touch-manipulation items-center gap-1 rounded-control px-2 text-base font-medium text-primary-ink {FOCUS}"
         onclick={() => void backToList()}
       >
         <Icon name="back" size={20} />All past trips
@@ -229,18 +238,20 @@
       <h1
         id={TRIP_TITLE_ID}
         tabindex="-1"
-        class="mt-1 text-display font-semibold focus:outline-none"
+        class="mt-1 text-title font-semibold focus:outline-none"
       >
         <span aria-hidden="true">{tripTitle(current, true)}</span><span
           class="sr-only">{tripTitle(current, false)}</span
         >
       </h1>
-      <p class="pb-3 text-sm text-muted-foreground">
+      <p class="pb-3 text-sm text-muted-foreground tabular-nums">
         {current.counts}
       </p>
     </div>
 
-    <div class="flex h-[45dvh] flex-col">
+    <div
+      class="mx-4 flex h-[45dvh] flex-col overflow-hidden rounded-xl border border-border"
+    >
       <GearMap
         items={mapItems}
         locate={false}
@@ -275,7 +286,7 @@
       </div>
     {/if}
 
-    <h2 id="past-gear-title" class="px-4 pt-6 pb-2 text-control font-semibold">
+    <h2 id="past-gear-title" class="px-5 pt-6 pb-2 text-base font-semibold">
       Gear
     </h2>
     {#if byDay.length > 0}
@@ -285,7 +296,7 @@
         >
           <h3
             id="past-day-{group.day.number}-title"
-            class="px-4 pt-3 pb-1 text-base font-semibold"
+            class="px-5 pt-3 pb-2 text-sm font-semibold"
           >
             <DayMarker day={group.day} size={20} />
           </h3>
@@ -314,7 +325,7 @@
     <h1
       id={LIST_TITLE_ID}
       tabindex="-1"
-      class="px-4 pt-3 pb-2 text-display font-semibold focus:outline-none"
+      class="px-4 pt-4 pb-3 text-title font-semibold focus:outline-none"
     >
       Past trips
     </h1>
@@ -326,9 +337,9 @@
         <p class="px-4 text-base">No past trips</p>
       {/if}
     {:else}
-      <ul bind:this={list} class="border-t border-border bg-card">
+      <ul bind:this={list} class={listClass}>
         {#each summaries as item (item.trip.id)}
-          <li class="border-b border-border">
+          <li class="border-b border-border last:border-b-0">
             <Button
               class={rowClass}
               data-trip={item.trip.id}
@@ -342,7 +353,7 @@
                     class="sr-only">{tripTitle(item, false)}</span
                   >
                 </p>
-                <p class="text-sm text-muted-foreground">
+                <p class="text-sm text-muted-foreground tabular-nums">
                   {item.counts}
                 </p>
               </div>

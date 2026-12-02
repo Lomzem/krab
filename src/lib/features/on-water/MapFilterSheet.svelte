@@ -5,7 +5,7 @@
   import Icon from '#lib/shared/Icon.svelte';
   import type { DaySelection } from '#lib/features/trip/index.js';
   import { FOCUS } from '#lib/shared/control-states.js';
-  import { DAY_CHOICE, PRIMARY_BUTTON } from './controls';
+  import { DAY_CHOICE, SOLID_BUTTON } from './controls';
   import GearIcon from './GearIcon.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import { DEFAULT_MAP_FILTER, type MapFilter } from './map-filter';
@@ -36,15 +36,15 @@
   } = $props();
 
   const choiceClass =
-    'relative flex min-h-12 touch-manipulation items-center gap-3 rounded-control border border-input bg-card px-3 text-base font-medium has-data-checked:border-primary';
+    'relative flex min-h-14 touch-manipulation items-center gap-3 rounded-xl border border-border bg-card px-3 text-base font-medium has-data-checked:border-primary-ink has-data-checked:bg-accent';
   const overlayClass = `peer absolute inset-0 size-full cursor-pointer rounded-control ${FOCUS}`;
 </script>
 
 <Sheet {open} {onclose} {returnFocus}>
   {#snippet title()}Map filter{/snippet}
 
-  <fieldset class="mt-4">
-    <legend class="mb-2 text-control font-semibold">Also show</legend>
+  <fieldset>
+    <legend class="mb-3 text-base font-semibold">Also show</legend>
     <div class="grid gap-2">
       <div class={choiceClass}>
         <Checkbox
@@ -55,7 +55,7 @@
           aria-labelledby="{TITLE_ID}-collected"
         />
         <span
-          class="pointer-events-none inline-flex items-center gap-0.5 rounded-md border-2 border-dashed border-map-muted bg-map-paper py-0.5 pr-1 pl-0.5 text-sm leading-none font-semibold text-map-muted"
+          class="pointer-events-none inline-flex items-center gap-0.5 rounded-md border-2 border-dashed border-map-evergreen bg-map-stone py-0.5 pr-1 pl-0.5 text-sm leading-none font-semibold text-map-evergreen"
           aria-hidden="true"><GearIcon kind="pot" size={14} />1</span
         >
         <span id="{TITLE_ID}-collected" class="pointer-events-none flex-1"
@@ -73,7 +73,7 @@
             aria-labelledby="{TITLE_ID}-past"
           />
           <span
-            class="pointer-events-none inline-flex items-center rounded-md border-2 border-dotted border-map-muted bg-map-paper p-0.5 text-map-muted"
+            class="pointer-events-none inline-flex items-center rounded-md border-2 border-dotted border-map-muted bg-map-stone p-0.5 text-map-muted"
             aria-hidden="true"><GearIcon kind="pot" size={14} /></span
           >
           <span class="pointer-events-none flex-1"
@@ -95,7 +95,7 @@
           aria-labelledby="{TITLE_ID}-time"
         />
         <span
-          class="pointer-events-none rounded border border-border bg-map-paper px-1 text-xs leading-tight font-semibold text-map-ink tabular-nums"
+          class="pointer-events-none rounded bg-map-ink px-1 text-xs leading-tight font-semibold text-map-stone tabular-nums"
           aria-hidden="true">2 h 5 min</span
         >
         <span id="{TITLE_ID}-time" class="pointer-events-none flex-1"
@@ -108,7 +108,7 @@
 
   {#if multiDay}
     <div class="mt-6">
-      <p id="{TITLE_ID}-days" class="mb-2 text-control font-semibold">
+      <p id="{TITLE_ID}-days" class="mb-3 text-base font-semibold">
         Days on this trip
       </p>
       <RadioGroup
@@ -130,7 +130,7 @@
   {/if}
 
   {#snippet footer()}
-    <Button class="flex-1 {PRIMARY_BUTTON}" onclick={onclose}>Done</Button>
+    <Button class="flex-1 {SOLID_BUTTON}" onclick={onclose}>Done</Button>
   {/snippet}
 </Sheet>
 

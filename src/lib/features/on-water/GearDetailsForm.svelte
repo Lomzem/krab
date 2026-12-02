@@ -93,16 +93,22 @@
   };
 </script>
 
-<form id={formId} class="grid gap-5" onsubmit={submit} novalidate>
+<form id={formId} class="grid gap-4" onsubmit={submit} novalidate>
   {#if collectedAt === null && subject.trip.endedAt !== null}
     <p class="text-base font-medium">Uncollected</p>
   {:else if collectedAt === null}
     <div class="grid gap-3">
       <div
-        class="flex min-h-15 flex-wrap items-center justify-between gap-x-3 gap-y-2"
+        class="flex min-h-18 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-3"
       >
-        <p class="text-sm text-muted-foreground">
-          <span aria-hidden="true">{inWater.short} in the water</span>
+        <p>
+          <span aria-hidden="true"
+            ><span class="block text-title font-semibold tabular-nums"
+              >{inWater.short}</span
+            >
+            <span class="block text-sm text-muted-foreground">in the water</span
+            ></span
+          >
           <span class="sr-only">In the water for {inWater.spoken}</span>
         </p>
         {@render direction?.(drop)}
@@ -146,7 +152,7 @@
   {/if}
   {#if session.from === 'list' && drop.position}
     <Button
-      class="w-full {QUIET_BUTTON}"
+      class="-mt-1 w-full {QUIET_BUTTON}"
       aria-disabled={busy}
       onclick={() => {
         session.showOnMap();

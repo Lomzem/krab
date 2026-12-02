@@ -66,7 +66,7 @@
       Location is off
     </h2>
     <Button
-      class="min-h-11 flex-none touch-manipulation rounded-control px-3 text-base font-semibold text-action underline underline-offset-4 {FOCUS} {PRESS} active:bg-muted"
+      class="min-h-11 flex-none touch-manipulation rounded-control px-3 text-base font-semibold text-primary-ink underline underline-offset-4 {FOCUS} {PRESS} active:bg-border"
       aria-haspopup="dialog"
       onclick={(event) => {
         if (event.currentTarget instanceof HTMLElement)
@@ -101,7 +101,7 @@
   </p>
 {:else if nearest && direction}
   <Button
-    class="flex min-h-14 w-full touch-manipulation items-center gap-3 py-1 pr-3 pl-4 text-left {FOCUS_INSET} {PRESS} active:bg-muted"
+    class="@container flex min-h-14 w-full touch-manipulation items-center gap-3 py-1 pr-3 pl-3 text-left {FOCUS_INSET} {PRESS} active:bg-border"
     onpointerdown={() => {
       pressedDropId = nearest.drop.id;
     }}
@@ -116,8 +116,9 @@
         onopen(target, event.currentTarget);
     }}
   >
-    <span class="flex-none text-foreground"
-      ><GearIcon kind={nearest.gear.kind} size={24} /></span
+    <span
+      class="grid size-10 flex-none place-items-center rounded-lg bg-action text-action-foreground"
+      ><GearIcon kind={nearest.gear.kind} size={22} /></span
     >
     <span class="flex min-w-0 flex-1 flex-col">
       <span class={LINE_1}
@@ -126,7 +127,15 @@
       {#if rough}
         {@render roughLine()}
       {:else}
-        <span class={LINE_2} aria-hidden="true">Nearest</span>
+        <span class="{LINE_2} whitespace-nowrap">
+          <span class="@max-[22rem]:hidden" aria-hidden="true">Nearest ·</span>
+          <span class="font-semibold text-foreground tabular-nums"
+            ><span aria-hidden="true">{nearest.timeInWater.short}</span><span
+              class="sr-only"
+              >, in the water for {nearest.timeInWater.spoken}</span
+            ></span
+          >
+        </span>
       {/if}
     </span>
     {#if direction.atGear}
@@ -143,9 +152,7 @@
           ></span
         >
         <span class="size-6 flex-none text-foreground">
-          {#if compass.kind === 'usable'}
-            <BearingArrow degrees={arrowDeg(direction.bearingDeg, compass)} />
-          {/if}
+          <BearingArrow degrees={arrowDeg(direction.bearingDeg, compass)} />
         </span>
       </span>
     {/if}

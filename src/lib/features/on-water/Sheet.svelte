@@ -17,6 +17,7 @@
 
   let {
     open,
+    icon,
     title,
     subtitle,
     onclose,
@@ -28,6 +29,7 @@
     footer
   }: {
     open: boolean;
+    icon?: Snippet;
     title: Snippet;
     subtitle?: Snippet;
     onclose: () => void;
@@ -87,9 +89,14 @@
     onpointerdown={presses.note}
     onkeydown={presses.forget}
   >
+    <span
+      class="mx-auto mt-2 block h-1 w-10 flex-none rounded-full bg-input"
+      aria-hidden="true"
+    ></span>
     <header
-      class="flex items-center gap-3 border-b border-border py-2 pr-2 pl-4"
+      class="flex items-center gap-3 border-b border-border pt-1 pr-2 pb-2 pl-4"
     >
+      {@render icon?.()}
       <div class="min-w-0 flex-1">
         <DialogTitle class="flex items-center gap-2 text-title font-semibold"
           >{@render title()}</DialogTitle
@@ -104,7 +111,7 @@
       </DialogClose>
     </header>
     <div
-      class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 [&_:focus]:scroll-my-4"
+      class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-6 [&_:focus]:scroll-my-4"
     >
       {@render children()}
     </div>
@@ -116,7 +123,7 @@
     </p>
     {#if footer}
       <footer
-        class="flex flex-wrap gap-2 border-t border-border bg-card px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+        class="relative flex flex-wrap gap-2 bg-card px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-4px_12px_-8px_var(--color-scrim)]"
       >
         {@render footer()}
       </footer>

@@ -8,8 +8,9 @@
   import {
     ACTION_BUTTON,
     DESTRUCTIVE_TEXT_BUTTON,
-    PRIMARY_BUTTON,
-    QUIET_BUTTON
+    PROBLEM,
+    QUIET_BUTTON,
+    SOLID_BUTTON
   } from './controls';
   import type { GearSheetSession, Loss } from './gear-sheet.svelte';
   import Confirm from './Confirm.svelte';
@@ -150,11 +151,21 @@
   {returnFocus}
   {notice}
 >
-  {#snippet title()}
+  {#snippet icon()}
     {#if subject}
-      <GearIcon kind={subject.gear.kind} size={24} />
-      {subject.name}
+      <span
+        class={[
+          'grid size-9 flex-none place-items-center rounded-lg',
+          subject.drop.collectedAt === null && subject.trip.endedAt === null
+            ? 'bg-action text-action-foreground'
+            : 'bg-accent text-accent-foreground'
+        ]}><GearIcon kind={subject.gear.kind} size={20} /></span
+      >
     {/if}
+  {/snippet}
+
+  {#snippet title()}
+    {subject?.name ?? ''}
   {/snippet}
 
   {#snippet subtitle()}
@@ -199,10 +210,7 @@
 
   {#snippet footer()}
     {#if failure}
-      <p
-        role="alert"
-        class="mb-1 basis-full border-l-3 border-destructive pl-3 text-base"
-      >
+      <p role="alert" class="mb-1 basis-full {PROBLEM}">
         {failure}
       </p>
     {/if}
@@ -210,7 +218,7 @@
       type="submit"
       form={FORM_ID}
       aria-disabled={busy || session.saving}
-      class="flex-[1_1_7rem] {collectLeads ? PRIMARY_BUTTON : ACTION_BUTTON}"
+      class="flex-[1_1_7rem] {collectLeads ? SOLID_BUTTON : ACTION_BUTTON}"
       >Save</Button
     >
     {#if subject && canUndoCollect(subject.trip, subject.drop)}

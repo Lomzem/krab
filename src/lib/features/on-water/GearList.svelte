@@ -45,20 +45,23 @@
   const inWaterByDay = $derived(dayGroups(rows));
   const collectedByDay = $derived(dayGroups(collected));
 
-  const rowClass = `flex min-h-14 w-full touch-manipulation items-center gap-3 px-4 py-1.5 text-left ${FOCUS_INSET} ${PRESS} active:bg-muted`;
+  const rowClass = `flex min-h-16 w-full touch-manipulation items-center gap-3 px-3 py-2 text-left ${FOCUS_INSET} ${PRESS} active:bg-muted`;
+  const listClass =
+    'mx-4 overflow-hidden rounded-xl border border-border bg-card';
+  const badge = 'grid size-10 flex-none place-items-center rounded-lg';
 </script>
 
-<header class="flex items-start justify-between gap-3 px-4 pt-3 pb-2">
+<header class="flex items-center justify-between gap-3 px-4 pt-4 pb-3">
   <div class="min-w-0">
     <h1
       bind:this={heading}
       tabindex="-1"
-      class="rounded-control text-display font-semibold {FOCUS}"
+      class="rounded-control text-title font-semibold {FOCUS}"
     >
       Gear
     </h1>
     {#if counts}
-      <p class="text-sm text-muted-foreground">
+      <p class="text-sm text-muted-foreground tabular-nums">
         {counts.inWater}<span aria-hidden="true">&nbsp;·</span><span
           class="sr-only">,</span
         >
@@ -69,7 +72,7 @@
   {#if gear}
     <Button
       {@attach attachEndButton}
-      class="inline-flex min-h-11 flex-none touch-manipulation items-center justify-center rounded-control border border-input bg-card px-3 text-base font-semibold text-foreground transition-opacity duration-0 {FOCUS} {PRESS} active:bg-muted aria-disabled:opacity-60 aria-disabled:delay-500"
+      class="inline-flex min-h-11 flex-none touch-manipulation items-center justify-center rounded-control border border-input bg-card px-4 text-base font-semibold text-foreground transition-opacity duration-0 {FOCUS} {PRESS} active:bg-muted aria-disabled:opacity-60 aria-disabled:delay-500"
       aria-haspopup="dialog"
       aria-disabled={!canEnd}
       onclick={() => {
@@ -88,7 +91,7 @@
 {/snippet}
 
 {#snippet gearRows(shown: GearRow[])}
-  <ul class="@container border-t border-border bg-card">
+  <ul class="@container {listClass}">
     {#each shown as row (row.drop.id)}
       {@render gearRow(row)}
     {/each}
@@ -96,7 +99,7 @@
 {/snippet}
 
 {#snippet gearRow(row: GearRow)}
-  <li class="border-b border-border">
+  <li class="border-b border-border last:border-b-0">
     <Button
       class={[
         rowClass,
@@ -108,18 +111,20 @@
           onopen(row.drop.id, event.currentTarget);
       }}
     >
-      <GearIcon kind={row.gear.kind} size={24} />
+      <span class="{badge} bg-action text-action-foreground"
+        ><GearIcon kind={row.gear.kind} size={22} /></span
+      >
       <div
         class={[
           'min-w-0 flex-1',
           row.direction
-            ? '@max-2xs:basis-[calc(100%-2.5rem)]'
-            : '@max-[22rem]:basis-[calc(100%-2.5rem)]'
+            ? '@max-2xs:basis-[calc(100%-3.25rem)]'
+            : '@max-[22rem]:basis-[calc(100%-3.25rem)]'
         ]}
       >
         <p class="text-control leading-snug font-medium">{row.name}</p>
         {@render dropLabel(row.drop.label)}
-        <p class="text-sm text-muted-foreground">
+        <p class="text-sm text-muted-foreground tabular-nums">
           <span aria-hidden="true">{row.timeInWater.short} in the water</span>
           <span class="sr-only">In the water for {row.timeInWater.spoken}</span>
         </p>
@@ -136,11 +141,11 @@
       </div>
       {#if row.direction}
         {#if row.direction.atGear}
-          <p class="text-title font-semibold whitespace-nowrap @max-2xs:ml-10">
+          <p class="text-title font-semibold whitespace-nowrap @max-2xs:ml-13">
             At gear
           </p>
         {:else}
-          <div class="flex items-center gap-2 @max-2xs:ml-10">
+          <div class="flex items-center gap-2 @max-2xs:ml-13">
             <BearingArrow
               degrees={arrowDeg(row.direction.bearingDeg, compass)}
             />
@@ -160,7 +165,7 @@
           </div>
         {/if}
       {:else if !row.drop.position}
-        <p class="text-sm text-muted-foreground @max-[22rem]:ml-10">
+        <p class="text-sm text-muted-foreground @max-[22rem]:ml-13">
           No position
         </p>
       {/if}
@@ -168,9 +173,9 @@
   </li>{/snippet}
 
 {#snippet collectedRows(shown: CollectedRow[])}
-  <ul class="border-t border-border bg-card">
+  <ul class={listClass}>
     {#each shown as item (item.drop.id)}
-      <li class="border-b border-border">
+      <li class="border-b border-border last:border-b-0">
         <Button
           class={rowClass}
           data-drop={item.drop.id}
@@ -179,7 +184,9 @@
               onopen(item.drop.id, event.currentTarget);
           }}
         >
-          <GearIcon kind={item.gear.kind} size={24} />
+          <span class="{badge} bg-accent text-accent-foreground"
+            ><GearIcon kind={item.gear.kind} size={22} /></span
+          >
           <div class="min-w-0 flex-1">
             <p class="text-control leading-snug font-medium">{item.name}</p>
             {@render dropLabel(item.drop.label)}
@@ -192,15 +199,15 @@
 {/snippet}
 
 {#if gear}
-  <div class="pb-6">
+  <div class="pt-1 pb-6">
     {#if inWaterByDay.length > 0}
       {#each inWaterByDay as group (group.day.number)}
         <section aria-labelledby="day-{group.day.number}-title">
           <h2
             id="day-{group.day.number}-title"
-            class="px-4 pt-3 pb-1 text-control font-semibold"
+            class="px-5 pt-3 pb-2 text-base font-semibold"
           >
-            <DayMarker day={group.day} size={22} />
+            <DayMarker day={group.day} size={20} />
           </h2>
           {@render gearRows(group.rows)}
         </section>
@@ -210,10 +217,7 @@
     {/if}
     {#if collected.length > 0}
       <section aria-labelledby="collected-title">
-        <h2
-          id="collected-title"
-          class="px-4 pt-5 pb-1 text-control font-semibold"
-        >
+        <h2 id="collected-title" class="px-5 pt-6 pb-2 text-base font-semibold">
           Collected
         </h2>
         {#if collectedByDay.length > 0}
@@ -224,7 +228,7 @@
             >
               <h3
                 id="collected-day-{group.day.number}-title"
-                class="px-4 pt-2 pb-1 text-sm font-medium text-muted-foreground"
+                class="px-5 pt-2 pb-2 text-sm font-medium text-muted-foreground"
               >
                 <DayMarker day={group.day} size={20} />
               </h3>

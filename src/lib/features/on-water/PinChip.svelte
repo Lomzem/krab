@@ -25,10 +25,10 @@
 
   const LOOK: Record<Layer, string> = {
     'in-water':
-      'border-solid border-map-ink bg-map-ink text-sm text-map-paper shadow',
+      'border-solid border-map-paper bg-map-gear text-sm text-map-paper shadow-md',
     collected:
-      'border-dashed border-map-muted bg-map-paper/85 text-sm text-map-muted',
-    past: 'border-dotted border-map-muted bg-map-paper/85 text-sm text-map-muted'
+      'border-dashed border-map-evergreen bg-map-stone text-sm text-map-evergreen outline-2 outline-map-paper',
+    past: 'border-dotted border-map-muted bg-map-stone/85 text-sm text-map-muted'
   };
   const PAD: Record<Layer, string> = {
     'in-water': 'p-1',

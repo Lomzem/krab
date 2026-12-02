@@ -14,9 +14,11 @@
   } = $props();
 
   const SEGMENT: Record<Layer, string> = {
-    'in-water': 'border-solid border-map-ink bg-map-paper text-map-ink shadow',
-    collected: 'border-dashed border-map-muted bg-map-paper/85 text-map-muted',
-    past: 'border-dotted border-map-muted bg-map-paper/85 text-map-muted'
+    'in-water':
+      'border-solid border-map-paper bg-map-ink text-map-paper shadow-md',
+    collected:
+      'border-dashed border-map-evergreen bg-map-stone text-map-evergreen',
+    past: 'border-dotted border-map-muted bg-map-stone/85 text-map-muted'
   };
 </script>
 

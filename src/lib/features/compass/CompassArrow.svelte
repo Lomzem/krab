@@ -53,15 +53,16 @@
 
 <div
   class={beside
-    ? 'grid flex-none grid-cols-[auto_auto] items-center gap-x-2.5'
+    ? 'grid flex-none grid-cols-[auto_auto] items-center gap-x-3'
     : 'flex flex-none flex-col items-center'}
 >
   <Button
     class={[
       `grid size-11 touch-manipulation place-items-center rounded-full border ${FOCUS}`,
+      beside && 'row-span-2',
       compass.kind === 'usable'
-        ? 'border-primary bg-accent text-accent-foreground'
-        : 'border-input bg-card'
+        ? 'border-primary bg-primary text-primary-foreground'
+        : 'border-input bg-card text-foreground'
     ]}
     aria-label={label}
     onclick={ontoggle}
@@ -71,8 +72,10 @@
   {@render beside?.()}
   <span
     class={[
-      'text-center text-xs leading-tight font-medium text-muted-foreground',
-      beside ? 'col-span-2 max-w-36 justify-self-center' : 'max-w-24'
+      'text-xs leading-tight font-medium text-muted-foreground',
+      beside
+        ? 'col-start-2 max-w-32 justify-self-end text-right'
+        : 'max-w-24 text-center'
     ]}
     aria-hidden="true">{CAPTIONS[compass.kind]}</span
   >

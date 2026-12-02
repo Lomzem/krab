@@ -8,9 +8,10 @@
   import UncollectedMark from './UncollectedMark.svelte';
 
   const LOOK: Record<Layer, string> = {
-    'in-water': 'border-solid border-map-ink bg-map-ink text-map-paper',
-    collected: 'border-dashed border-map-muted bg-map-paper text-map-muted',
-    past: 'border-dotted border-map-muted bg-map-paper text-map-muted'
+    'in-water': 'border-solid border-map-gear bg-map-gear text-map-paper',
+    collected:
+      'border-dashed border-map-evergreen bg-map-stone text-map-evergreen',
+    past: 'border-dotted border-map-muted bg-map-stone text-map-muted'
   };
 
   let {
@@ -33,11 +34,11 @@
       ? 'in this area'
       : 'here'}{/snippet}
 
-  <ul class="-mx-4 -mt-4">
+  <ul class="overflow-hidden rounded-xl border border-border bg-card">
     {#each items as item (item.id)}
-      <li class="border-b border-border">
+      <li class="border-b border-border last:border-b-0">
         <Button
-          class="flex min-h-14 w-full touch-manipulation items-center gap-3 px-4 py-1.5 text-left {FOCUS_INSET} {PRESS} active:bg-muted"
+          class="flex min-h-16 w-full touch-manipulation items-center gap-3 px-3 py-2 text-left {FOCUS_INSET} {PRESS} active:bg-muted"
           aria-label={spokenItem(item)}
           onclick={() => {
             onpick(item.id);
