@@ -702,10 +702,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
     const sheet = page.getByRole('dialog', { name: /^Pot \d$/ });
     const collect = sheet.getByRole('button', { name: 'Collect', exact: true });
-    const collectHidden = async () => {
-      await animationsSettled(page);
-      return collect.evaluate((button) => {
-        const body = button.closest('[data-slot="dialog-content"] > div');
+    const collectHidden = () =>
+      collect.evaluate((button) => {
+        const body = button.closest('[data-slot="dialog-content"] > div > div');
         if (!body) return 'no body';
         const shown = body.getBoundingClientRect();
         const box = button.getBoundingClientRect();
@@ -713,13 +712,20 @@ for (const colorScheme of ['light', 'dark'] as const) {
           box.left + box.width / 2,
           box.top + box.height / 2
         );
-        return box.top >= shown.top &&
-          box.bottom <= shown.bottom &&
-          button.contains(centre)
+        const centreHit = button.contains(centre);
+        return box.top >= Math.max(0, shown.top) &&
+          box.bottom <= Math.min(innerHeight, shown.bottom) &&
+          box.left >= Math.max(0, shown.left) &&
+          box.right <= Math.min(innerWidth, shown.right) &&
+          centreHit
           ? null
-          : `Collect ${String(box.top)}..${String(box.bottom)} in body ${String(shown.top)}..${String(shown.bottom)}`;
+          : {
+              collect: [box.left, box.top, box.right, box.bottom],
+              body: [shown.left, shown.top, shown.right, shown.bottom],
+              viewport: [innerWidth, innerHeight],
+              centreHit
+            };
       });
-    };
 
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
@@ -743,7 +749,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(sheet).toBeHidden();
     await gearRow(page, 'Pot 1').click();
     await expect(sheet.getByRole('heading', { name: 'Pot 1' })).toBeVisible();
-    expect(await collectHidden()).toBeNull();
+    await expect.poll(collectHidden).toBeNull();
     expect(await focusIsInside(sheet)).toBe(true);
 
     await collect.click();
@@ -769,7 +775,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       .getByRole('button', { name: /^Pot 2/ })
       .click();
     await expect(sheet.getByRole('heading', { name: 'Pot 2' })).toBeVisible();
-    expect(await collectHidden()).toBeNull();
+    await expect.poll(collectHidden).toBeNull();
     await sheet.getByRole('button', { name: 'Add notes' }).click();
     await expect(sheet.getByLabel('Notes', { exact: true })).toHaveValue('');
   });
