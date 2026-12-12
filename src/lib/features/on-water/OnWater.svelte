@@ -97,7 +97,7 @@
   let endOpen = $state(false);
   let ending = $state(false);
   let endedTripId = $state<string | null>(null);
-  let accountOpen = $state(cloud.returningFromGoogle);
+  let accountOpen = $state(cloud.returningProvider !== null);
   let accountButton = $state<HTMLButtonElement>();
   let pastTripId = $state<string | null>(null);
   let pastTrips = $state<{ heading: () => HTMLElement | null }>();

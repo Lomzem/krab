@@ -7,7 +7,8 @@
   import type {
     AuthProblem,
     CloudStatus,
-    CloudSync
+    CloudSync,
+    Provider
   } from '#lib/features/cloud-sync/index.js';
   import { FOCUS } from '#lib/shared/control-states.js';
   import {
@@ -26,10 +27,16 @@
   const CODE_LENGTH = 6;
 
   type Step = 'email' | 'code';
-  type Busy = 'send' | 'verify' | 'google' | 'sign-out' | null;
+  type Busy = 'send' | 'verify' | Provider | 'sign-out' | null;
   type Problem = AuthProblem | 'no-email' | 'short-code' | 'send-failed';
 
+  const SIGN_IN: Record<Provider, string> = {
+    google: 'Continue with Google',
+    facebook: 'Continue with Facebook'
+  };
+
   const PROBLEMS: Record<Problem, string> = {
+    'email-required': 'Verify email to continue',
     'no-email': 'Enter an email address',
     'short-code': 'Enter the 6 digit code',
     'send-failed': "Couldn't send code",
@@ -89,22 +96,23 @@
     document.getElementById(id)?.focus();
   };
 
-  const google = async (returning: boolean) => {
+  const social = async (provider: Provider, returning = false) => {
     if (busy) return;
-    busy = 'google';
+    busy = provider;
     problem = null;
     if (returning) {
-      problem = await cloud.finishGoogle();
+      problem = await cloud.finishSocial();
       await goto(resolve('/'), { shallow: true, replace: true });
       if (!problem && open) await focus(SYNC_NOW_ID);
+      if (problem === 'email-required' && open) await focus(EMAIL_ID);
     } else {
-      problem = await cloud.startGoogle();
+      problem = await cloud.startSocial(provider);
     }
     busy = null;
   };
 
   onMount(() => {
-    if (cloud.returningFromGoogle) void google(true);
+    if (cloud.returningProvider) void social(cloud.returningProvider, true);
   });
 
   const send = async () => {
@@ -195,15 +203,15 @@
   {:else}
     <form id={FORM_ID} class="grid gap-2" onsubmit={submit} novalidate>
       {#if step === 'email'}
-        {#if cloud.googleEnabled}
+        {#each cloud.providers as provider (provider)}
           <Button
             type="button"
             class="mb-2 {PRIMARY_BUTTON}"
             aria-disabled={busy !== null}
-            onclick={() => void google(false)}
-            >{busy === 'google' ? 'Signing in' : 'Continue with Google'}</Button
+            onclick={() => void social(provider)}
+            >{busy === provider ? 'Signing in' : SIGN_IN[provider]}</Button
           >
-        {/if}
+        {/each}
         <label class={label} for={EMAIL_ID}>Email</label>
         <Input
           id={EMAIL_ID}

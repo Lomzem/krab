@@ -3,7 +3,8 @@ import type { TripSync } from '#lib/features/trip/index.js';
 import { readSetting, writeSetting } from '#lib/shared/local-setting.js';
 import {
   clerkAuth,
-  takeGoogleReturn,
+  takeSocialReturn,
+  type Provider,
   type AuthFailed,
   type AuthProblem,
   type CloudAuth,
@@ -60,8 +61,8 @@ const resultOf = <A, E>(effect: Effect.Effect<A, E>) =>
 
 export class CloudSync {
   status = $state.raw<CloudStatus>({ kind: 'unconfigured' });
-  readonly googleEnabled: boolean;
-  readonly returningFromGoogle: boolean;
+  readonly providers: readonly Provider[];
+  readonly returningProvider: Provider | null;
   readonly #parts: CloudParts | null;
   readonly #trips: TripSync;
   readonly #engine: SyncEngine | null;
@@ -72,9 +73,13 @@ export class CloudSync {
     this.#trips = trips;
     this.#parts = parts;
     this.#engine = parts && this.#engineFor(parts);
-    this.googleEnabled =
-      parts !== null && import.meta.env.PUBLIC_GOOGLE_SIGN_IN === 'true';
-    this.returningFromGoogle = this.googleEnabled && takeGoogleReturn();
+    const providers: Provider[] = [];
+    if (parts && import.meta.env.PUBLIC_GOOGLE_SIGN_IN === 'true')
+      providers.push('google');
+    if (parts && import.meta.env.PUBLIC_FACEBOOK_SIGN_IN === 'true')
+      providers.push('facebook');
+    this.providers = providers;
+    this.returningProvider = takeSocialReturn(providers);
     if (!parts) return;
     const email = parts.remembered();
     this.status = email
@@ -184,25 +189,25 @@ export class CloudSync {
     return Result.isFailure(sent) ? sent.failure.problem : null;
   }
 
-  async startGoogle(): Promise<AuthProblem | null> {
+  async startSocial(provider: Provider): Promise<AuthProblem | null> {
     if (
-      !this.googleEnabled ||
+      !this.providers.includes(provider) ||
       !this.#parts ||
       this.status.kind !== 'signed-out'
     )
       return 'failed';
-    const result = await resultOf(this.#parts.auth.startGoogle());
+    const result = await resultOf(this.#parts.auth.startSocial(provider));
     return Result.isFailure(result) ? result.failure.problem : null;
   }
 
-  async finishGoogle(): Promise<AuthProblem | null> {
+  async finishSocial(): Promise<AuthProblem | null> {
     if (
-      !this.returningFromGoogle ||
+      !this.returningProvider ||
       !this.#parts ||
       this.status.kind !== 'signed-out'
     )
       return 'failed';
-    return this.#signIn(this.#parts.auth.finishGoogle());
+    return this.#signIn(this.#parts.auth.finishSocial());
   }
 
   async verifyCode(code: string): Promise<AuthProblem | null> {

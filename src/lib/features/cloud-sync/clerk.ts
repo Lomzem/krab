@@ -3,6 +3,7 @@ import type { Clerk } from '@clerk/clerk-js';
 
 export type AuthProblem =
   | 'email'
+  | 'email-required'
   | 'code'
   | 'expired'
   | 'busy'
@@ -15,10 +16,12 @@ export class AuthFailed extends Data.TaggedError('AuthFailed')<{
 
 export type Identity = { userId: string; email: string };
 
+export type Provider = 'google' | 'facebook';
+
 export type CloudAuth = {
   restoreSession: () => Effect.Effect<Identity | null, AuthFailed>;
-  startGoogle: () => Effect.Effect<void, AuthFailed>;
-  finishGoogle: () => Effect.Effect<Identity, AuthFailed>;
+  startSocial: (provider: Provider) => Effect.Effect<void, AuthFailed>;
+  finishSocial: () => Effect.Effect<Identity, AuthFailed>;
   sendCode: (email: string) => Effect.Effect<void, AuthFailed>;
   verifyCode: (code: string) => Effect.Effect<Identity, AuthFailed>;
   signOut: () => Effect.Effect<void, AuthFailed>;
@@ -29,21 +32,21 @@ type Client = NonNullable<Clerk['client']>;
 type SignIn = Client['signIn'];
 type SignUp = Client['signUp'];
 
-const GOOGLE_ATTEMPT = 'krab-google-sign-in';
-const clearGoogleAttempt = () => {
-  sessionStorage.removeItem(GOOGLE_ATTEMPT);
+const SOCIAL_ATTEMPT = 'krab-social-sign-in';
+const clearAttempt = () => {
+  sessionStorage.removeItem(SOCIAL_ATTEMPT);
 };
 
-export const takeGoogleReturn = () => {
+export const takeSocialReturn = (providers: readonly Provider[]) => {
   const pending = Result.try(() => {
-    const started = sessionStorage.getItem(GOOGLE_ATTEMPT);
-    clearGoogleAttempt();
-    return (
-      started === 'pending' &&
-      new URLSearchParams(location.search).get('google') === 'callback'
+    const started = sessionStorage.getItem(SOCIAL_ATTEMPT);
+    clearAttempt();
+    const query = new URLSearchParams(location.search);
+    return providers.find(
+      (provider) => provider === started && query.get(provider) === 'callback'
     );
   });
-  return Result.isSuccess(pending) && pending.success;
+  return Result.isSuccess(pending) ? (pending.success ?? null) : null;
 };
 
 type Flow =
@@ -96,6 +99,7 @@ const identityOf = (clerk: Clerk): Identity | null => {
 export const clerkAuth = (publishableKey: string): CloudAuth => {
   let loading: Promise<Result.Result<Loaded, AuthFailed>> | null = null;
   let flow: Flow | null = null;
+  let missingEmail: SignUp | null = null;
 
   const fail = (code: string | null) =>
     new AuthFailed({ problem: problemOf(code) });
@@ -127,7 +131,11 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
 
   const startSignUp = (loaded: Loaded, email: string) =>
     Effect.flatMap(
-      call(loaded, () => loaded.client.signUp.create({ emailAddress: email })),
+      call(loaded, () =>
+        missingEmail
+          ? missingEmail.update({ emailAddress: email })
+          : loaded.client.signUp.create({ emailAddress: email })
+      ),
       (signUp) =>
         Effect.map(
           call(loaded, () =>
@@ -200,14 +208,15 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
 
   const forget = Effect.sync(() => {
     flow = null;
+    missingEmail = null;
   });
 
-  const startGoogle = (loaded: Loaded) =>
+  const startSocial = (loaded: Loaded, provider: Provider) =>
     call(loaded, async () => {
-      sessionStorage.setItem(GOOGLE_ATTEMPT, 'pending');
+      sessionStorage.setItem(SOCIAL_ATTEMPT, provider);
       await loaded.client.signIn.authenticateWithRedirect({
-        strategy: 'oauth_google',
-        redirectUrl: new URL('/?google=callback', location.origin).href,
+        strategy: `oauth_${provider}`,
+        redirectUrl: new URL(`/?${provider}=callback`, location.origin).href,
         redirectUrlComplete: new URL('/', location.origin).href
       });
     });
@@ -217,30 +226,44 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
       ? Effect.tap(activate(loaded, done.createdSessionId), forget)
       : Effect.fail(fail(null));
 
-  const finishGoogle = (loaded: Loaded) => {
+  const finishSocial = (loaded: Loaded) => {
     const { signIn, signUp } = loaded.client;
     if (signIn.firstFactorVerification.status !== 'transferable') {
       return complete(loaded, signIn);
     }
     return Effect.flatMap(
       call(loaded, () => signUp.create({ transfer: true })),
-      (created) => complete(loaded, created)
+      (created) => {
+        if (
+          created.status === 'missing_requirements' &&
+          (created.missingFields.includes('email_address') ||
+            created.unverifiedFields.includes('email_address'))
+        ) {
+          missingEmail = created;
+          return Effect.fail(new AuthFailed({ problem: 'email-required' }));
+        }
+        return complete(loaded, created);
+      }
     );
   };
 
   return {
     restoreSession: () =>
       Effect.map(load, (loaded) => identityOf(loaded.clerk)),
-    startGoogle: () =>
-      Effect.tapError(Effect.flatMap(load, startGoogle), () =>
-        Effect.ignore(Effect.try(clearGoogleAttempt))
+    startSocial: (provider) =>
+      Effect.tapError(
+        Effect.flatMap(load, (loaded) => startSocial(loaded, provider)),
+        () => Effect.ignore(Effect.try(clearAttempt))
       ),
-    finishGoogle: () => Effect.flatMap(load, finishGoogle),
+    finishSocial: () => Effect.flatMap(load, finishSocial),
     sendCode: (email) =>
       Effect.flatMap(load, (loaded) =>
-        Effect.map(startSignIn(loaded, email.trim()), (started) => {
-          flow = started;
-        })
+        Effect.map(
+          (missingEmail ? startSignUp : startSignIn)(loaded, email.trim()),
+          (started) => {
+            flow = started;
+          }
+        )
       ),
     verifyCode: (code) =>
       Effect.flatMap(load, (loaded) => {

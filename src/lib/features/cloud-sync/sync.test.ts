@@ -338,10 +338,11 @@ const storage = () => {
   };
 };
 
-const google = (verification: 'verified' | 'transferable' | 'failed') => {
+const social = (verification: 'verified' | 'transferable' | 'failed') => {
   vi.stubEnv('PUBLIC_CLERK_PUBLISHABLE_KEY', 'public');
   vi.stubEnv('PUBLIC_CONVEX_URL', URL);
   vi.stubEnv('PUBLIC_GOOGLE_SIGN_IN', 'true');
+  vi.stubEnv('PUBLIC_FACEBOOK_SIGN_IN', 'true');
   vi.stubGlobal('sessionStorage', storage());
   vi.stubGlobal('localStorage', storage());
   vi.stubGlobal('location', new globalThis.URL('https://krab.example/'));
@@ -383,24 +384,29 @@ const google = (verification: 'verified' | 'transferable' | 'failed') => {
   return { phone, launch, redirect, create, load };
 };
 
-it.each(['verified', 'transferable'] as const)(
-  'backs up a local trip after Google returns a %s sign-in',
-  async (verification) => {
-    const { phone, launch, redirect, create } = google(verification);
+it.each([
+  ['google', 'verified'],
+  ['google', 'transferable'],
+  ['facebook', 'verified'],
+  ['facebook', 'transferable']
+] as const)(
+  'backs up a local trip after %s returns a %s sign-in',
+  async (provider, verification) => {
+    const { phone, launch, redirect, create } = social(verification);
     const trip = await drop(phone, 'pot');
     const before = launch();
-    expect(before.googleEnabled).toBe(true);
-    expect(await before.startGoogle()).toBeNull();
+    expect(before.providers).toEqual(['google', 'facebook']);
+    expect(await before.startSocial(provider)).toBeNull();
     expect(redirect).toHaveBeenCalledWith({
-      strategy: 'oauth_google',
-      redirectUrl: 'https://krab.example/?google=callback',
+      strategy: `oauth_${provider}`,
+      redirectUrl: `https://krab.example/?${provider}=callback`,
       redirectUrlComplete: 'https://krab.example/'
     });
     expect(server.calls).toEqual([]);
-    location.search = '?google=callback';
+    location.search = `?${provider}=callback`;
     const after = launch();
-    expect(after.returningFromGoogle).toBe(true);
-    expect(await after.finishGoogle()).toBeNull();
+    expect(after.returningProvider).toBe(provider);
+    expect(await after.finishSocial()).toBeNull();
     if (verification === 'transferable')
       expect(create).toHaveBeenCalledWith({ transfer: true });
     else expect(create).not.toHaveBeenCalled();
@@ -414,38 +420,98 @@ it.each(['verified', 'transferable'] as const)(
   }
 );
 
-it('ignores a copied Google return link and leaves a cancelled attempt signed out', async () => {
-  const { launch, load } = google('failed');
+it.each(['google', 'facebook'] as const)(
+  'ignores a copied %s return link and leaves a cancelled attempt signed out',
+  async (provider) => {
+    const { launch, load } = social('failed');
+    location.search = `?${provider}=callback`;
+    const pasted = launch();
+    expect(pasted.returningProvider).toBeNull();
+    expect(await pasted.finishSocial()).toBe('failed');
+    expect(load).not.toHaveBeenCalled();
+    expect(await pasted.startSocial(provider)).toBeNull();
+    const cancelled = launch();
+    expect(cancelled.returningProvider).toBe(provider);
+    expect(await cancelled.finishSocial()).toBe('failed');
+    expect(launch().status).toEqual({ kind: 'signed-out' });
+    expect(launch().returningProvider).toBeNull();
+    expect(server.calls).toEqual([]);
+  }
+);
+
+it.each([
+  ['google', 'PUBLIC_GOOGLE_SIGN_IN', 'facebook'],
+  ['facebook', 'PUBLIC_FACEBOOK_SIGN_IN', 'google']
+] as const)(
+  'leaves %s unavailable without its build flag',
+  async (provider, flag, other) => {
+    const { launch, load } = social('verified');
+    vi.stubEnv(flag, '');
+    const cloud = launch();
+    expect(cloud.providers).toEqual([other]);
+    expect(await cloud.startSocial(provider)).toBe('failed');
+    expect(load).not.toHaveBeenCalled();
+    expect(await cloud.startSocial(other)).toBeNull();
+  }
+);
+
+it('rejects a Facebook return link after starting Google and consumes the attempt', async () => {
+  const { launch, load } = social('verified');
+  expect(await launch().startSocial('google')).toBeNull();
+  load.mockClear();
+  location.search = '?facebook=callback';
+  const mismatch = launch();
+  expect(mismatch.returningProvider).toBeNull();
+  expect(await mismatch.finishSocial()).toBe('failed');
   location.search = '?google=callback';
-  const pasted = launch();
-  expect(pasted.returningFromGoogle).toBe(false);
-  expect(await pasted.finishGoogle()).toBe('failed');
+  expect(launch().returningProvider).toBeNull();
   expect(load).not.toHaveBeenCalled();
-  expect(await pasted.startGoogle()).toBeNull();
-  const cancelled = launch();
-  expect(cancelled.returningFromGoogle).toBe(true);
-  expect(await cancelled.finishGoogle()).toBe('failed');
-  expect(launch().status).toEqual({ kind: 'signed-out' });
-  expect(launch().returningFromGoogle).toBe(false);
   expect(server.calls).toEqual([]);
 });
 
-it('leaves Google unavailable without the build flag', async () => {
-  const { launch, load } = google('verified');
-  vi.stubEnv('PUBLIC_GOOGLE_SIGN_IN', '');
-  const cloud = launch();
-  expect(cloud.googleEnabled).toBe(false);
-  expect(await cloud.startGoogle()).toBe('failed');
-  expect(load).not.toHaveBeenCalled();
-});
-
-it('clears a Google attempt when the redirect fails to start', async () => {
-  const { launch, redirect } = google('verified');
+it('clears an attempt when the redirect fails to start', async () => {
+  const { launch, redirect } = social('verified');
   redirect.mockRejectedValueOnce(new Error('offline'));
-  expect(await launch().startGoogle()).toBe('failed');
+  expect(await launch().startSocial('google')).toBe('failed');
   location.search = '?google=callback';
-  expect(launch().returningFromGoogle).toBe(false);
+  expect(launch().returningProvider).toBeNull();
   expect(server.calls).toEqual([]);
+});
+
+it('asks for an email code before syncing when Facebook supplies no email', async () => {
+  const { launch, create } = social('transferable');
+  const prepare = vi.fn().mockResolvedValue({
+    attemptEmailAddressVerification: vi.fn().mockResolvedValue({
+      status: 'complete',
+      createdSessionId: 'session'
+    })
+  });
+  const update = vi.fn().mockResolvedValue({
+    prepareEmailAddressVerification: prepare
+  });
+  create.mockResolvedValueOnce({
+    status: 'missing_requirements',
+    missingFields: ['email_address'],
+    unverifiedFields: [],
+    update
+  });
+  await launch().startSocial('facebook');
+  location.search = '?facebook=callback';
+  const cloud = launch();
+  expect(await cloud.finishSocial()).toBe('email-required');
+  expect(cloud.status).toEqual({ kind: 'signed-out' });
+  expect(await cloud.sendCode('ana@example.com')).toBeNull();
+  expect(update).toHaveBeenCalledWith({ emailAddress: 'ana@example.com' });
+  expect(prepare).toHaveBeenCalledWith({ strategy: 'email_code' });
+  expect(server.calls).toEqual([]);
+  expect(await cloud.verifyCode('123456')).toBeNull();
+  expect(cloud.status).toMatchObject({
+    kind: 'signed-in',
+    email: 'ana@example.com'
+  });
+  await vi.waitFor(() => {
+    expect(server.calls).toHaveLength(1);
+  });
 });
 
 it('makes no Clerk or Convex call while nobody has signed in, through drops, Trip End, reconnect and resume', async () => {
@@ -463,9 +529,9 @@ it('makes no Clerk or Convex call while nobody has signed in, through drops, Tri
         return Effect.succeed(null);
       },
       sendCode: note('sendCode'),
-      startGoogle: note('startGoogle'),
-      finishGoogle: () => {
-        touched.push('finishGoogle');
+      startSocial: note('startSocial'),
+      finishSocial: () => {
+        touched.push('finishSocial');
         return Effect.succeed({ userId: 'u', email: 'e' });
       },
       verifyCode: () => {
