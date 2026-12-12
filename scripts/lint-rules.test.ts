@@ -1,8 +1,8 @@
-import { RuleTester } from 'eslint';
+import { RuleTester } from 'oxlint/plugins-dev';
+import { lintSource } from './lint-source.ts';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import * as svelte from 'svelte-eslint-parser';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { chromeTokens } from './chrome-tokens.ts';
 import { featureBoundaries } from './feature-boundaries.ts';
@@ -11,11 +11,10 @@ import { uiSdkPriority } from './ui-sdk-priority.ts';
 
 RuleTester.describe = describe;
 RuleTester.it = it;
-
+const tester = new RuleTester({ cwd: process.cwd() });
 const at = (path: string) => `${process.cwd()}/${path}`;
-const tester = new RuleTester();
-
-tester.run('feature-boundaries', featureBoundaries, {
+type TestedRule = Parameters<RuleTester['run']>[1];
+tester.run('feature-boundaries', featureBoundaries as unknown as TestedRule, {
   valid: [
     {
       code: "export { b } from '#lib/features/b/index.js';\nexport const a = 1;\n",
@@ -24,14 +23,14 @@ tester.run('feature-boundaries', featureBoundaries, {
     },
     {
       code: 'export const config = [];\n',
-      filename: at('eslint.config.js'),
+      filename: at('scripts/feature-boundaries.ts'),
       options: [{ features: { a: ['b'], b: [] } }]
     }
   ],
   invalid: [
     {
       code: 'export const config = [];\n',
-      filename: at('eslint.config.js'),
+      filename: at('scripts/feature-boundaries.ts'),
       options: [{ features: { a: [], compass: ['map'], map: ['compass'] } }],
       errors: [
         {
@@ -48,7 +47,7 @@ const source = (code: string) => ({
   filename: at('src/lib/features/a/probe.ts')
 });
 
-tester.run('ui-sdk-priority', uiSdkPriority, {
+tester.run('ui-sdk-priority', uiSdkPriority as unknown as TestedRule, {
   valid: [
     source(
       "import path from 'node:path';\nconst catalog = new Map();\ncatalog.resolve('bits-ui');\npath.resolve('bits-ui');\n"
@@ -112,7 +111,6 @@ tester.run('ui-sdk-priority', uiSdkPriority, {
 const chrome = (code: string, file = 'probe.ts') => ({
   code,
   filename: at(`src/lib/features/on-water/${file}`),
-  languageOptions: file.endsWith('.svelte') ? { parser: svelte } : {},
   options: [{ stylesheet: 'src/app.css' }]
 });
 const markup = (code: string) =>
@@ -121,7 +119,7 @@ const markup = (code: string) =>
     'Probe.svelte'
   );
 
-tester.run('chrome-tokens', chromeTokens, {
+const chromeCases = {
   valid: [
     chrome(
       "export const id = 'text-depth';\nexport const when = new Date().toLocaleString('pt-BR');\nexport const marker = 'my-location';\nexport const cursor = 'px-move';\n"
@@ -223,6 +221,25 @@ tester.run('chrome-tokens', chromeTokens, {
       errors: [{ messageId: 'spacing' }]
     }
   ]
+};
+const isComponent = ({ filename }: { filename: string }) =>
+  filename.endsWith('.svelte');
+tester.run('chrome-tokens', chromeTokens as unknown as TestedRule, {
+  valid: chromeCases.valid.filter((row) => !isComponent(row)),
+  invalid: chromeCases.invalid.filter((row) => !isComponent(row))
+});
+it.each(
+  [
+    ...chromeCases.valid.map((row) => ({ ...row, errors: [] })),
+    ...chromeCases.invalid
+  ].filter(isComponent)
+)('Svelte chrome $code', ({ filename, code, options, errors }) => {
+  const found = lintSource(filename, code, [
+    { name: 'chrome-tokens', rule: chromeTokens, options }
+  ]);
+  expect(found.map((finding) => finding.messageId)).toEqual(
+    errors.map((error) => error.messageId)
+  );
 });
 
 it('a package import pattern with the longer suffix wins a prefix tie', () => {

@@ -69,6 +69,7 @@ test('collecting a pot records its catch, survives reload, and drops it again', 
     sheet.getByRole('button', { name, exact: true });
   await step('One more Dungeness kept').click();
   await step('One more Dungeness kept').click();
+  await step('Released').click();
   await step('One more Dungeness released').click();
   await step('One more Rock kept').click();
   expect(await latest()).toMatchObject({ catch: null });

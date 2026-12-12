@@ -1,24 +1,26 @@
 import { Effect, Result, Schema } from 'effect';
 import {
-  DropCancelled,
-  DropNotSaved,
   startDrop,
   type DropAttempt,
+  type DropNotSaved,
   type DropPhase,
   type PlacedDrop
 } from './drop';
 import {
-  AnotherTripActive,
-  CannotDropAgain,
+  type AnotherTripActive,
   DropNotFound,
-  DroppedAgain,
-  InvalidCatch,
-  InvalidDepth,
-  KindLocked,
-  NotCollected,
+  type DroppedAgain,
+  type InvalidCatch,
+  type InvalidDepth,
+  type KindLocked,
+  type MovedSince,
+  NoFreshFix,
+  type NotCollected,
+  type NotInWater,
   TripNotEnded,
   TripNotFound
 } from './failures';
+import { reassign, withoutDrop, type FoundDrop } from './gear';
 import {
   activeOf,
   collectDrop,
@@ -27,36 +29,40 @@ import {
   endTrip,
   gearName,
   findDrop,
+  moveDrop,
   restoreDrop,
   switchKind,
   tripsOf,
   uncollectDrop,
-  withoutDrop
+  unmoveDrop
 } from './rules';
+import { availability } from './availability';
 import {
-  StorageFailed,
+  type StorageFailed,
   tripStorage,
   type Change,
   type TripStorage
 } from './storage';
 import { tripSync, type TripSync } from './sync';
-import type { DropTarget, FoundDrop } from './rules';
+import type { DropTarget } from './rules';
 import {
   Trip as TripSchema,
+  type Clock,
   type Deletion,
   type DropEdit,
+  type Fix,
   type Kind,
+  type Move,
   type Trip,
   type TripDeps,
+  type TripOptions,
   type Trips
 } from './types';
 
 export type {
   Catch,
-  Clock,
   Fate,
   Species,
-  SpeciesCatch,
   Deletion,
   Drop,
   DropDetails,
@@ -64,39 +70,27 @@ export type {
   Fix,
   Gear,
   Kind,
+  Move,
+  Placement,
   PositionSource,
   Trip,
   Trips
 } from './types';
-export {
-  AnotherTripActive,
-  CannotDropAgain,
-  DropCancelled,
-  DropNotFound,
-  DropNotSaved,
-  DroppedAgain,
-  InvalidCatch,
-  InvalidDepth,
-  KindLocked,
-  NotCollected,
-  StorageFailed
-};
-export type { DropAttempt, DropPhase, PlacedDrop };
-export type {
-  MergeTrips,
-  OutboxEntry,
-  RemoteSync,
-  RemoteTrip,
-  SyncAck,
-  SyncSnapshot,
-  TripSync
-} from './sync';
+export type { StorageFailed };
+export type { DropAttempt, DropNotSaved, DropPhase, PlacedDrop };
+export type { OutboxEntry, RemoteTrip, SyncAck, TripSync } from './sync';
 
+export {
+  canDropAgain,
+  canUndoCollect,
+  firstPlacedAt,
+  gearCodeKey,
+  labelChoice,
+  reconcileGear
+} from './gear';
 export const decodeTrip = Schema.decodeUnknownResult(TripSchema);
 export {
   canChangeKind,
-  canDropAgain,
-  canUndoCollect,
   checkedDetails,
   findDrop,
   gearName,
@@ -104,6 +98,8 @@ export {
   KIND_NAMES,
   KINDS,
   NO_DETAILS,
+  placementOf,
+  validDepth,
   type CheckedDetails,
   type DropTarget
 } from './rules';
@@ -120,6 +116,7 @@ export {
   activeGear,
   dayGroups,
   dayOf,
+  inWaterCount,
   pastGear,
   pastTripSummaries,
   roughness,
@@ -145,6 +142,8 @@ type Collection = NamedTrip & { changed: boolean };
 type Uncollection = NamedTrip &
   ({ changed: false } | { changed: true; catchCleared: boolean });
 
+type Moved = NamedTrip & { move: Move };
+
 type DeletedDrop = {
   trip: Trip | null;
   name: string;
@@ -155,6 +154,11 @@ export type TripBook = {
   trips: () => Effect.Effect<Trips, StorageFailed>;
   sync: TripSync;
   placeDrop: (target: DropTarget) => DropAttempt;
+  reassign: (
+    dropId: string,
+    code: string,
+    swapId: string | null
+  ) => Effect.Effect<NamedTrip, DropNotFound | DroppedAgain | StorageFailed>;
   undoDrop: (dropId: string) => Effect.Effect<Trip | null, StorageFailed>;
   saveDrop: (
     dropId: string,
@@ -175,6 +179,15 @@ export type TripBook = {
   undoCollect: (
     dropId: string
   ) => Effect.Effect<Uncollection, DropNotFound | DroppedAgain | StorageFailed>;
+  moveDrop: (
+    dropId: string
+  ) => Effect.Effect<
+    Moved,
+    DropNotFound | NotInWater | NoFreshFix | StorageFailed
+  >;
+  undoMove: (
+    move: Move
+  ) => Effect.Effect<NamedTrip, DropNotFound | MovedSince | StorageFailed>;
   deleteDrop: (
     dropId: string
   ) => Effect.Effect<DeletedDrop, DropNotFound | StorageFailed>;
@@ -218,10 +231,37 @@ const collection = (
       };
 };
 
+const moving =
+  (dropId: string, at: number, { lat, lon, accuracyM }: Fix) =>
+  (
+    trips: readonly Trip[]
+  ): Result.Result<Change<Moved>, DropNotFound | NotInWater> => {
+    const found = activeDrop(trips, dropId);
+    if (!found) return Result.fail(new DropNotFound({ dropId }));
+    return Result.map(
+      moveDrop(found.trip, found.drop, at, { lat, lon, accuracyM }),
+      ({ trip, move }) => ({
+        put: [trip],
+        remove: [],
+        result: { trip, name: gearName(found.gear), move }
+      })
+    );
+  };
+
 const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
   trips: () => Effect.map(storage.readTrips(), tripsOf),
   sync: tripSync(storage),
   placeDrop: (target) => startDrop(deps, storage, target),
+  reassign: (dropId, code, swapId) =>
+    storage.readModifyWrite<NamedTrip, DropNotFound | DroppedAgain>((trips) => {
+      const found = activeDrop(trips, dropId);
+      if (!found) return Result.fail(new DropNotFound({ dropId }));
+      return Result.map(reassign(found, code, swapId), ({ trip, gear }) => ({
+        put: [trip],
+        remove: [],
+        result: { trip, name: gearName(gear) }
+      }));
+    }),
   undoDrop: (dropId) =>
     storage.readModifyWrite((trips) => {
       const active = activeOf(trips);
@@ -298,6 +338,27 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
         );
       }
     ),
+  moveDrop: (dropId) =>
+    Effect.suspend((): ReturnType<TripBook['moveDrop']> => {
+      const at = deps.clock.now();
+      const where = availability(
+        { denied: deps.positions.denied(), fix: deps.positions.latest() },
+        at
+      );
+      return where.kind === 'ready'
+        ? storage.readModifyWrite(moving(dropId, at, where.fix))
+        : Effect.fail(new NoFreshFix({ reason: where.kind }));
+    }),
+  undoMove: (move) =>
+    storage.readModifyWrite<NamedTrip, DropNotFound | MovedSince>((trips) => {
+      const found = activeDrop(trips, move.dropId);
+      if (!found) return Result.fail(new DropNotFound({ dropId: move.dropId }));
+      return Result.map(unmoveDrop(found.trip, found.drop, move), (trip) => ({
+        put: [trip],
+        remove: [],
+        result: { trip, name: gearName(found.gear) }
+      }));
+    }),
   deleteDrop: (dropId) =>
     storage.readModifyWrite<DeletedDrop, DropNotFound>((trips) => {
       const found = findDrop(trips, dropId);
@@ -348,13 +409,25 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
     })
 });
 
-export const tripBook = (deps: TripDeps): TripBook =>
+const browserClock: Clock = {
+  now: () => Date.now(),
+  sleepUntil: (at) =>
+    Effect.suspend(() => Effect.sleep(Math.max(0, at - Date.now())))
+};
+
+export const tripBook = ({
+  positions,
+  stored,
+  queued,
+  clock = browserClock,
+  idb = indexedDB
+}: TripOptions): TripBook =>
   bookFor(
-    deps,
-    tripStorage(deps.idb, {
+    { positions, clock },
+    tripStorage(idb, {
       stored: (trips) => {
-        deps.stored(tripsOf(trips));
+        stored(tripsOf(trips));
       },
-      queued: deps.queued
+      queued
     })
   );

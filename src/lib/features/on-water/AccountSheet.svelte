@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { Button } from '@ui-sdk/svelte/button';
-  import { Input } from '@ui-sdk/svelte/input';
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
@@ -10,13 +8,10 @@
     CloudSync,
     Provider
   } from '#lib/features/cloud-sync/index.js';
-  import { FOCUS } from '#lib/shared/control-states.js';
-  import {
-    ACTION_BUTTON,
-    PRIMARY_BUTTON,
-    PROBLEM,
-    QUIET_BUTTON
-  } from './controls';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
+  import UiInput from '#lib/shared/ui/UiInput.svelte';
+  import UiSeparator from '#lib/shared/ui/UiSeparator.svelte';
+  import { PROBLEM } from './controls';
   import Sheet from './Sheet.svelte';
 
   const FORM_ID = 'account-form';
@@ -175,7 +170,6 @@
     await focus(EMAIL_ID);
   };
 
-  const field = `min-h-12 w-full rounded-control border border-input bg-card px-3 text-base text-foreground placeholder:text-muted-foreground ${FOCUS} aria-invalid:border-2 aria-invalid:border-destructive`;
   const label = 'text-sm font-medium text-muted-foreground';
 </script>
 
@@ -201,49 +195,59 @@
       </div>
     </dl>
   {:else}
-    <form id={FORM_ID} class="grid gap-2" onsubmit={submit} novalidate>
+    <form id={FORM_ID} class="grid gap-3" onsubmit={submit} novalidate>
       {#if step === 'email'}
-        {#each cloud.providers as provider (provider)}
-          <Button
-            type="button"
-            class="mb-2 {PRIMARY_BUTTON}"
-            aria-disabled={busy !== null}
-            onclick={() => void social(provider)}
-            >{busy === provider ? 'Signing in' : SIGN_IN[provider]}</Button
-          >
-        {/each}
-        <label class={label} for={EMAIL_ID}>Email</label>
-        <Input
-          id={EMAIL_ID}
-          class={field}
-          type="email"
-          bind:value={email}
-          autocomplete="email"
-          autocapitalize="off"
-          spellcheck="false"
-          inputmode="email"
-          enterkeyhint="send"
-          aria-invalid={problem ? 'true' : undefined}
-          aria-describedby={problem ? PROBLEM_ID : undefined}
-        />
+        {#if cloud.providers.length > 0}
+          <div class="grid gap-2">
+            {#each cloud.providers as provider (provider)}
+              <UiButton
+                type="button"
+                variant="accent-outline"
+                aria-disabled={busy !== null}
+                onclick={() => void social(provider)}
+                >{busy === provider
+                  ? 'Signing in'
+                  : SIGN_IN[provider]}</UiButton
+              >
+            {/each}
+          </div>
+          <UiSeparator class="my-1" />
+        {/if}
+        <div class="grid gap-2">
+          <label class={label} for={EMAIL_ID}>Email</label>
+          <UiInput
+            id={EMAIL_ID}
+            type="email"
+            bind:value={email}
+            autocomplete="email"
+            autocapitalize="off"
+            spellcheck="false"
+            inputmode="email"
+            enterkeyhint="send"
+            aria-invalid={problem ? 'true' : undefined}
+            aria-describedby={problem ? PROBLEM_ID : undefined}
+          />
+        </div>
       {:else}
-        <p class="pb-2 text-base text-muted-foreground">
+        <p class="pb-1 text-base text-muted-foreground">
           Code sent to <span class="font-medium break-all text-foreground"
             >{email.trim()}</span
           >
         </p>
-        <label class={label} for={CODE_ID}>Code</label>
-        <Input
-          id={CODE_ID}
-          class="{field} max-w-40 tabular-nums"
-          bind:value={code}
-          autocomplete="one-time-code"
-          inputmode="numeric"
-          maxlength={CODE_LENGTH}
-          enterkeyhint="done"
-          aria-invalid={problem ? 'true' : undefined}
-          aria-describedby={problem ? PROBLEM_ID : undefined}
-        />
+        <div class="grid gap-2">
+          <label class={label} for={CODE_ID}>Code</label>
+          <UiInput
+            id={CODE_ID}
+            class="max-w-40 tabular-nums"
+            bind:value={code}
+            autocomplete="one-time-code"
+            inputmode="numeric"
+            maxlength={CODE_LENGTH}
+            enterkeyhint="done"
+            aria-invalid={problem ? 'true' : undefined}
+            aria-describedby={problem ? PROBLEM_ID : undefined}
+          />
+        </div>
       {/if}
       <div id="clerk-captcha"></div>
       {#if problem}
@@ -257,45 +261,51 @@
 
 {#snippet actions()}
   {#if status.kind === 'signed-in'}
-    <Button
+    <UiButton
       id={SYNC_NOW_ID}
-      class="flex-[1_1_7rem] {PRIMARY_BUTTON}"
+      variant="accent-outline"
+      class="flex-[1_1_7rem]"
       aria-disabled={status.phase === 'syncing'}
       onclick={() => {
         if (status.phase !== 'syncing') void cloud.syncNow();
-      }}>Sync now</Button
+      }}>Sync now</UiButton
     >
-    <Button
-      class="grow {QUIET_BUTTON}"
+    <UiButton
+      variant="outline"
+      class="grow"
       aria-disabled={busy !== null}
       onclick={() => void signOut()}
-      >{busy === 'sign-out' ? 'Signing out' : 'Sign out'}</Button
+      >{busy === 'sign-out' ? 'Signing out' : 'Sign out'}</UiButton
     >
   {:else if step === 'email'}
-    <Button
+    <UiButton
       type="submit"
       form={FORM_ID}
-      class="flex-[1_1_7rem] {ACTION_BUTTON}"
+      variant="action"
+      class="flex-[1_1_7rem]"
       aria-disabled={busy !== null}
-      >{busy === 'send' ? 'Sending' : 'Send code'}</Button
+      >{busy === 'send' ? 'Sending' : 'Send code'}</UiButton
     >
   {:else}
-    <Button
+    <UiButton
       type="submit"
       form={FORM_ID}
-      class="flex-[1_1_7rem] {ACTION_BUTTON}"
+      variant="action"
+      class="flex-[1_1_7rem]"
       aria-disabled={busy !== null || !codeReady}
-      >{busy === 'verify' ? 'Checking' : 'Verify'}</Button
+      >{busy === 'verify' ? 'Checking' : 'Verify'}</UiButton
     >
-    <Button
-      class="grow {QUIET_BUTTON}"
+    <UiButton
+      variant="outline"
+      class="grow"
       aria-disabled={busy !== null}
-      onclick={() => void send()}>Resend code</Button
+      onclick={() => void send()}>Resend code</UiButton
     >
-    <Button
-      class="grow {QUIET_BUTTON}"
+    <UiButton
+      variant="outline"
+      class="grow"
       aria-disabled={busy !== null}
-      onclick={() => void back()}>Back</Button
+      onclick={() => void back()}>Back</UiButton
     >
   {/if}
 {/snippet}

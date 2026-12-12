@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { Button } from '@ui-sdk/svelte/button';
+  import Icon from '#lib/shared/Icon.svelte';
   import {
     Collapsible,
     CollapsiblePanel,
@@ -22,9 +22,10 @@
     type BaitChoice,
     type BaitSearch
   } from './bait-options';
-  import { FOCUS } from '#lib/shared/control-states.js';
+  import { FOCUS, PRESS } from '#lib/shared/control-states.js';
   import { elementRef } from '#lib/shared/element-ref.js';
-  import { PROBLEM, QUIET_BUTTON } from './controls';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
+  import { PROBLEM } from './controls';
   import SelectedCheck from './SelectedCheck.svelte';
 
   const ADD = ' add';
@@ -96,41 +97,12 @@
   };
 </script>
 
-<fieldset class="grid gap-2">
+<fieldset class="grid min-w-0 gap-2">
   <legend id={legendId} class="mb-2 text-sm font-medium text-muted-foreground"
     >Bait</legend
   >
-  {#if chips.length > 0}
-    <RadioGroup
-      {@attach elementRef<HTMLElement>((element) => {
-        chipRow = element;
-      })}
-      class="flex flex-wrap gap-2"
-      aria-labelledby={legendId}
-      bind:value={
-        () => checked,
-        (next) => {
-          const chip = chips.find((each) => each.key === next);
-          if (chip) choose(chip.label);
-        }
-      }
-    >
-      {#each chips as chip (chip.key)}
-        <Radio
-          value={chip.key}
-          class="flex min-h-12 max-w-full min-w-0 cursor-pointer touch-manipulation items-center gap-2 rounded-control border border-input bg-card py-2 pr-2 pl-3 text-left text-base font-medium break-words data-checked:border-primary-ink data-checked:bg-accent data-checked:text-accent-foreground {FOCUS}"
-          onclick={() => {
-            choose(chip.label);
-          }}
-        >
-          <span class="min-w-0">{chip.label}</span>
-          <SelectedCheck shown={chip.key === own} />
-        </Radio>
-      {/each}
-    </RadioGroup>
-  {/if}
   <Collapsible
-    class="grid gap-2"
+    class={['grid gap-2', chips.length > 0 && 'grid-cols-2']}
     bind:open
     onOpenChange={(next, { event }) => {
       if (!next) forget();
@@ -138,10 +110,45 @@
         void tick().then(() => document.getElementById(searchId)?.focus());
     }}
   >
-    <CollapsibleTrigger class="justify-self-start {QUIET_BUTTON}"
-      >{chips.length > 0 ? 'Other bait' : 'Add bait'}</CollapsibleTrigger
+    {#if chips.length > 0}
+      <RadioGroup
+        {@attach elementRef<HTMLElement>((element) => {
+          chipRow = element;
+        })}
+        class="contents"
+        aria-labelledby={legendId}
+        bind:value={
+          () => checked,
+          (next) => {
+            const chip = chips.find((each) => each.key === next);
+            if (chip) choose(chip.label);
+          }
+        }
+      >
+        {#each chips as chip (chip.key)}
+          <Radio
+            value={chip.key}
+            class="flex min-h-12 min-w-0 cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-control border border-input bg-card py-2 pr-2 pl-3 text-left text-base font-medium [overflow-wrap:anywhere] data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground {FOCUS}"
+            onclick={() => {
+              choose(chip.label);
+            }}
+          >
+            <span class="min-w-0">{chip.label}</span>
+            <SelectedCheck shown={chip.key === own} />
+          </Radio>
+        {/each}
+      </RadioGroup>
+    {/if}
+    <CollapsibleTrigger
+      class={[
+        `inline-flex min-h-12 touch-manipulation items-center justify-center gap-2 rounded-control border border-input px-2 text-base font-semibold text-primary-ink ${FOCUS} ${PRESS} active:bg-muted`,
+        chips.length % 2 === 0 && 'col-span-full'
+      ]}
+      ><Icon name={open ? 'minus' : 'plus'} size={20} />{chips.length > 0
+        ? 'Other bait'
+        : 'Add bait'}</CollapsibleTrigger
     >
-    <CollapsiblePanel>
+    <CollapsiblePanel class="col-span-full min-w-0">
       <div
         onkeydowncapture={(event) => {
           if (event.key === 'Escape' && search.query !== '') {
@@ -208,8 +215,8 @@
             {/each}
           </CommandList>
           {#if typed === '' && own !== ''}
-            <Button class="self-start {QUIET_BUTTON}" onclick={clear}
-              >Clear bait</Button
+            <UiButton variant="outline" class="self-start" onclick={clear}
+              >Clear bait</UiButton
             >
           {/if}
           <div class="grid gap-2">

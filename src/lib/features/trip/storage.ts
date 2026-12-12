@@ -309,6 +309,7 @@ const isClosed = (failure: unknown) =>
   failure.cause.name === 'InvalidStateError';
 
 export type TripStorage = {
+  requestPersistence: Effect.Effect<void>;
   readModifyWrite: <A, E = never>(
     plan: Plan<A, E>
   ) => Effect.Effect<A, E | StorageFailed>;
@@ -332,12 +333,23 @@ export type StorageObservers = {
   queued?: (pending: number) => void;
 };
 
+const askToPersist = async () => {
+  if (!('storage' in navigator)) return;
+  if (!(await navigator.storage.persisted())) await navigator.storage.persist();
+};
+
 export const tripStorage = (
   idb: IDBFactory,
   observers: StorageObservers
 ): TripStorage => {
   const tell = isolated(observers.stored);
   const queued = isolated(observers.queued ?? (() => undefined));
+  let asked = false;
+  const requestPersistence = Effect.sync(() => {
+    if (asked) return;
+    asked = true;
+    void askToPersist().catch(() => false);
+  });
   let created = 0;
   let shown = 0;
   const committed: Committed = (order, written) => {
@@ -388,6 +400,7 @@ export const tripStorage = (
       Result.succeed({ put: [], remove: [], result: view(trips, sync) })
     );
   return {
+    requestPersistence,
     readModifyWrite: (plan) => transact('readwrite', plan),
     read,
     readTrips: () => read((trips) => trips)

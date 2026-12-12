@@ -1,0 +1,131 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript"],
+  "categories": {
+    "correctness": "error"
+  },
+  "env": {
+    "browser": true,
+    "node": true
+  },
+  "ignorePatterns": [
+    "node_modules/**",
+    ".svelte-kit/**",
+    "build/**",
+    ".scratch/**",
+    ".tools/**",
+    "convex/_generated/**"
+  ],
+  "rules": {
+    "no-case-declarations": "error",
+    "no-empty": "error",
+    "no-fallthrough": "error",
+    "no-prototype-builtins": "error",
+    "no-regex-spaces": "error",
+    "no-useless-assignment": "error",
+    "preserve-caught-error": "error",
+    "max-depth": ["error", 3],
+    "max-nested-callbacks": ["error", 2],
+    "no-nested-ternary": "error",
+    "no-var": "error",
+    "prefer-const": "error",
+    "prefer-rest-params": "error",
+    "prefer-spread": "error",
+    "typescript/ban-ts-comment": [
+      "error",
+      {
+        "minimumDescriptionLength": 10
+      }
+    ],
+    "no-array-constructor": "error",
+    "typescript/no-dynamic-delete": "error",
+    "typescript/no-empty-object-type": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-extraneous-class": "error",
+    "typescript/no-invalid-void-type": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-non-null-asserted-nullish-coalescing": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "no-unused-expressions": [
+      "error",
+      {
+        "allowShortCircuit": false,
+        "allowTaggedTemplates": false,
+        "allowTernary": false
+      }
+    ],
+    "no-useless-constructor": "error",
+    "typescript/prefer-literal-enum-member": "error",
+    "typescript/unified-signatures": "error"
+  },
+  "extends": ["./scripts/oxlint-typed.json"],
+  "overrides": [
+    {
+      "files": ["**/*.{js,cjs,mjs}"],
+      "rules": {
+        "no-undef": "error",
+        "typescript/no-require-imports": "off"
+      }
+    },
+    {
+      "files": ["**/*.{ts,mts,cts,js,cjs,mjs}"],
+      "rules": {
+        "krab/source": "error",
+        "krab/ui-sdk-priority": "error",
+        "krab/feature-boundaries": "error"
+      }
+    },
+    {
+      "files": ["src/lib/**/*.ts"],
+      "excludeFiles": ["**/*.test.ts", "**/*.d.ts"],
+      "rules": {
+        "krab/ui-copy": "error"
+      }
+    },
+    {
+      "files": [
+        "src/lib/features/{on-water,compass,map}/**/*.ts",
+        "src/lib/shared/**/*.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.d.ts",
+        "src/lib/features/map/base-style.ts"
+      ],
+      "rules": {
+        "krab/chrome-tokens": [
+          "error",
+          {
+            "stylesheet": "src/app.css"
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.d.ts",
+        "src/lib/features/map/base-style.ts"
+      ],
+      "rules": {
+        "shadcn/no-raw-colors": [
+          "error",
+          {
+            "componentImports": ["^@ui-sdk/svelte(?:/|$)"]
+          }
+        ]
+      }
+    }
+  ],
+  "jsPlugins": [
+    "./scripts/oxlint-plugin.ts",
+    {
+      "name": "shadcn",
+      "specifier": "@shadcn/lint"
+    }
+  ]
+}

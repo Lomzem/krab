@@ -15,7 +15,7 @@
 
   const SEGMENT: Record<Layer, string> = {
     'in-water':
-      'border-solid border-map-paper bg-map-ink text-map-paper shadow-md',
+      'border-solid border-map-paper bg-map-ink text-map-stone shadow-md',
     collected:
       'border-dashed border-map-evergreen bg-map-stone text-map-evergreen',
     past: 'border-dotted border-map-muted bg-map-stone/85 text-map-muted'

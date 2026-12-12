@@ -5,6 +5,7 @@ import { pull, pushBatch } from '../../../../convex/trips';
 import {
   tripBook,
   type Catch,
+  type Placement,
   type Trip,
   type TripBook,
   type Trips
@@ -937,4 +938,245 @@ it('merges two copies of a trip the same way in either order', () => {
     ],
     next: { pot: 4, net: 1 }
   });
+});
+
+const at = (lat: number, placedAt: number, lon = -123) => ({
+  placedAt,
+  position: { lat, lon, accuracyM: 5 },
+  noPosition: null
+});
+
+const FIRST_FIX = at(0, T0, -140);
+
+const otherPhone = (trip: Trip, expectedRevision: number | null) =>
+  run(
+    convexTransport(URL).push('ana', {
+      batchId: `other-${String(expectedRevision)}`,
+      items: [{ tripId: trip.id, expectedRevision, trip }]
+    })
+  );
+
+const stored = (userId: string) => server.rows(userId)[0]?.payload as Trip;
+
+it('keeps a newer move and gear code from another phone, with every earlier soak, through an unsynced label edit here', async () => {
+  const ben = device(timers, 'ana');
+  await ben.engine.start('ana');
+  const placed = await drop(ben, 'pot');
+  await ben.engine.syncNow();
+  const relocated = (moves: Placement[], current: Placement): Trip => ({
+    ...stored('ana'),
+    drops: [{ ...stored('ana').drops[0], ...current, moves }]
+  });
+  await otherPhone(relocated([FIRST_FIX], at(48.1, T0 + 60_000)), 1);
+  await ben.engine.syncNow();
+  const moved = relocated(
+    [FIRST_FIX, at(48.1, T0 + 60_000)],
+    at(48.2, T0 + 120_000)
+  );
+  await otherPhone({ ...moved, gear: [{ ...moved.gear[0], code: 'R7' }] }, 2);
+
+  await run(
+    ben.book.saveDrop(
+      placed.drop.id,
+      {
+        details: { label: 'red float', bait: '', depthFt: null, notes: '' },
+        catch: null
+      },
+      null
+    )
+  );
+  await ben.engine.syncNow();
+
+  const active = (await ben.trips()).active;
+  const [merged] = active?.drops ?? [];
+  expect(active?.gear).toMatchObject([{ code: 'R7' }]);
+  expect(merged).toMatchObject({
+    label: 'red float',
+    ...at(48.2, T0 + 120_000),
+    moves: [FIRST_FIX, at(48.1, T0 + 60_000)]
+  });
+  expect(stored('ana').drops).toEqual([merged]);
+  expect(await pending(ben)).toBe(0);
+});
+
+it.each([
+  ['one gear ID', 'd1'],
+  ['two gear IDs', 'd2']
+])(
+  'keeps earlier soaks and both offline drops when a label has %s',
+  async (_, source) => {
+    const gear = (id: string, number: number, code: string) => ({
+      id,
+      kind: 'pot' as const,
+      number,
+      code
+    });
+    const collected = (id: string, gearId: string, placedAt: number) => ({
+      id,
+      gearId,
+      ...at(48, placedAt),
+      label: '',
+      bait: '',
+      depthFt: null,
+      notes: '',
+      collectedAt: placedAt + 1,
+      catch: null
+    });
+    await otherPhone(
+      {
+        id: 'trip',
+        startedAt: T0,
+        endedAt: null,
+        gear: [gear('g1', 1, 'Johnny'), gear('g2', 2, 'johnny')],
+        drops: [collected('d1', 'g1', T0), collected('d2', 'g2', T0 + 10)],
+        next: { pot: 3, net: 1 }
+      },
+      null
+    );
+    const ana = device(timers, 'ana');
+    const ben = device(timers, 'ana');
+    await ana.engine.start('ana');
+    await ben.engine.start('ana');
+
+    timers.advance(60_000);
+    const named = { kind: 'pot', code: 'Johnny' } as const;
+    const earlier = await run(ana.book.placeDrop(named).result);
+    timers.advance(1000);
+    const later = await run(
+      ben.book.placeDrop(source === 'd1' ? named : { again: source }).result
+    );
+    expect([earlier.drop.gearId, later.drop.gearId]).toEqual([
+      'g1',
+      source === 'd1' ? 'g1' : 'g2'
+    ]);
+    await ana.engine.syncNow();
+    await ben.engine.syncNow();
+    await ana.engine.syncNow();
+
+    const trip = stored('ana');
+    expect((await ana.trips()).active).toEqual(trip);
+    expect((await ben.trips()).active).toEqual(trip);
+    expect(trip.gear.map((item) => item.code)).toEqual([
+      'Johnny',
+      'johnny',
+      undefined
+    ]);
+    expect(trip.drops).toEqual([
+      ...earlier.trip.drops.slice(0, 2),
+      { ...earlier.drop, gearId: trip.gear[2].id, label: 'Johnny' },
+      later.drop
+    ]);
+    expect(mergeTrips(trip, earlier.trip)).toEqual(trip);
+    const duplicate = ana.book.placeDrop({ kind: 'pot', code: ' JOHNNY ' });
+    expect((await run(Effect.flip(duplicate.result)))._tag).toBe(
+      'CannotDropAgain'
+    );
+    const again = ana.book.placeDrop({ again: source === 'd2' ? 'd1' : 'd2' });
+    expect((await run(Effect.flip(again.result)))._tag).toBe('CannotDropAgain');
+  }
+);
+
+it('keeps the personal label and number of a simultaneous drop that lost its gear code', () => {
+  const placed = (id: string, code: string, label: string): Trip => ({
+    id: 'trip',
+    startedAt: T0,
+    endedAt: null,
+    gear: [{ id, kind: 'pot', code, number: 1 }],
+    drops: [
+      {
+        id: `drop-${id}`,
+        gearId: id,
+        ...FIRST_FIX,
+        label,
+        bait: '',
+        depthFt: null,
+        notes: '',
+        collectedAt: null,
+        catch: null
+      }
+    ],
+    next: { pot: 2, net: 1 }
+  });
+  const a = placed('a', 'Johnny', 'red float');
+  const b = placed('b', 'JOHNNY', '');
+  const merged = mergeTrips(a, b);
+  expect(mergeTrips(b, a)).toEqual(merged);
+  expect(merged.drops).toEqual([...a.drops, ...b.drops]);
+  expect(merged.gear).toEqual([
+    { id: 'a', kind: 'pot', number: 1 },
+    { id: 'b', kind: 'pot', number: 2, code: 'JOHNNY' }
+  ]);
+  expect(mergeTrips(merged, a)).toEqual(merged);
+});
+
+it('keeps gear codes and moves that an old client cannot see when it rewrites the whole trip', async () => {
+  const phone = device(timers, 'ana');
+  await phone.engine.start('ana');
+  await drop(phone, 'pot');
+  await phone.engine.syncNow();
+  const base = stored('ana');
+  await otherPhone(
+    {
+      ...base,
+      gear: [{ ...base.gear[0], code: 'R7' }],
+      drops: [
+        { ...base.drops[0], ...at(48.1, T0 + 60_000), moves: [FIRST_FIX] }
+      ]
+    },
+    1
+  );
+  const { ConvexHttpClient } = await import('convex/browser');
+  const { makeFunctionReference } = await import('convex/server');
+  const old = new ConvexHttpClient(URL, { logger: false });
+  old.setAuth('ana');
+
+  await old.mutation(makeFunctionReference<'mutation'>('trips:pushBatch'), {
+    batchId: 'old-client',
+    items: [
+      {
+        tripId: base.id,
+        expectedRevision: 2,
+        deleted: false,
+        payload: { ...base, drops: [{ ...base.drops[0], label: 'old edit' }] }
+      }
+    ]
+  });
+
+  expect(stored('ana')).toMatchObject({
+    gear: [{ code: 'R7' }],
+    drops: [{ label: 'old edit', ...at(48.1, T0 + 60_000), moves: [FIRST_FIX] }]
+  });
+  await otherPhone({ ...stored('ana'), gear: base.gear }, 3);
+  expect(stored('ana').gear).toEqual(base.gear);
+});
+
+it('keeps both moves that two phones made concurrently, in either merge order', () => {
+  const start: Trip['drops'][number] = {
+    id: 'd1',
+    gearId: 'g1',
+    ...at(48, T0),
+    label: '',
+    bait: '',
+    depthFt: null,
+    notes: '',
+    collectedAt: null,
+    catch: null
+  };
+  const trip = (current: Placement): Trip => ({
+    id: 'trip',
+    startedAt: T0,
+    endedAt: null,
+    gear: [{ id: 'g1', kind: 'pot', number: 1 }],
+    drops: [{ ...start, ...current, moves: [at(48, T0)] }],
+    next: { pot: 2, net: 1 }
+  });
+  const earlier = { ...at(48.1, T0 + 1), bait: 'herring', depthFt: 35 };
+  const later = { ...at(48.2, T0 + 2), bait: 'squid', depthFt: 40 };
+  const left = trip(earlier);
+  const right = trip(later);
+
+  expect(mergeTrips(left, right)).toEqual(mergeTrips(right, left));
+  expect(mergeTrips(left, right).drops).toEqual([
+    { ...start, ...later, moves: [at(48, T0), earlier] }
+  ]);
 });

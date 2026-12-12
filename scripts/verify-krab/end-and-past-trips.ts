@@ -67,6 +67,7 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
     'made-up mid-ocean fix at a fixed June morning; drop Pot 1 and Net 1; collect Pot 1 with 2 Dungeness kept and Save'
   );
 
+  await tab(page, 'Map').click();
   await tab(page, 'Gear').click();
   await expect(page.getByRole('main')).toContainText('1 in the water');
   await endButton.scrollIntoViewIfNeeded();
@@ -79,8 +80,27 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   await endButton.click();
   const ask = page.getByRole('alertdialog');
   await expect(ask.getByRole('heading', { name: 'End trip?' })).toBeVisible();
-  await expect(ask).toContainText(STILL_IN);
+  await expect(ask).toHaveAccessibleDescription(
+    '1 still in the water Kept in Past trips'
+  );
+  await expect(
+    ask.getByRole('button', { name: 'Keep trip going' })
+  ).toBeFocused();
+  await expect(
+    ask.getByRole('button', { name: /^(Keep trip going|End trip)$/ })
+  ).toHaveText(['Keep trip going', 'End trip']);
   await capture('02-confirm');
+  await page.mouse.click(8, 8);
+  await expect(ask).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(ask).toBeHidden();
+  await expect(endButton).toBeFocused();
+  expect(await readTrips(page)).toStrictEqual(running);
+  log(
+    'Keep trip going takes focus first, an outside tap does nothing and Escape returns to End trip without changing the trip'
+  );
+
+  await endButton.click();
   await ask.getByRole('button', { name: 'Keep trip going' }).click();
   await expect(ask).toBeHidden();
   await expect(endButton).toBeFocused();
@@ -90,6 +110,7 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   );
 
   await endButton.click();
+  await expect(ask).toContainText(STILL_IN);
   await confirmEnd(page);
   await expect(
     page.getByRole('heading', { name: 'Gear', level: 1 })
@@ -139,7 +160,17 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   await showPastLayer(false);
   await showPastLayer(true);
   await expect(pastGroup).toBeVisible();
+  await expect(pastGroup.getByText('+1', { exact: true })).toHaveCSS(
+    'border-top-style',
+    'dotted'
+  );
   await pastGroup.click();
+  await expect(
+    sheet.getByRole('heading', { name: '2 gear here' })
+  ).toBeVisible();
+  await expect(
+    sheet.getByRole('button', { name: /^(Pot|Net) 1, / })
+  ).toHaveText([/Net 1 past trip/, /Pot 1 past trip/]);
   for (const name of [
     `Net 1, past trip, ${TRIP_DATE}, Uncollected`,
     `Pot 1, past trip, ${TRIP_DATE}, 2 Dungeness kept`

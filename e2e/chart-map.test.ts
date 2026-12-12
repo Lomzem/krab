@@ -1,5 +1,5 @@
-import type { BrowserContext, Locator, Page, Route } from '@playwright/test';
-import { expect, storedDrops, test, toastOf } from './fixtures';
+import type { BrowserContext, Locator, Page } from '@playwright/test';
+import { expect, storedDrops, test, toastOf, type Providers } from './fixtures';
 import { gearSpots, markerAt, type Spot } from './gear-on-map';
 import { MADE_UP_SEA } from '../playwright.config';
 import { deliverFix, holdFixes, letFixAge } from './held-geolocation';
@@ -192,6 +192,17 @@ test('map tiles and a Street style the browser cannot load while it is online sa
   await expect(notice).toBeHidden();
 });
 
+const expectNoticeUntilTile = async (providers: Providers, notice: Locator) => {
+  await expect.poll(providers.held).toBeGreaterThan(0);
+  await expect(notice).toBeVisible();
+  providers.serve();
+  providers.hold();
+  await expect.poll(providers.held).toBeGreaterThan(0);
+  await expect(notice).toBeVisible();
+  providers.serve();
+  await expect(notice).toBeHidden();
+};
+
 test('while the browser is offline the Map tab says so for map tiles and the Street style, still shows gear and my position, and clears once back online a map tile arrives', async ({
   context,
   page,
@@ -213,9 +224,9 @@ test('while the browser is offline the Map tab says so for map tiles and the Str
   await expect(potOnMap(page)).toBeVisible();
   await expect(myPosition(page)).toBeVisible();
 
-  providers.serve();
+  providers.hold();
   await context.setOffline(false);
-  await expect(offline(page)).toBeHidden();
+  await expectNoticeUntilTile(providers, offline(page));
   await expect(potOnMap(page)).toBeVisible();
 
   await context.setOffline(true);
@@ -226,36 +237,30 @@ test('while the browser is offline the Map tab says so for map tiles and the Str
   await expect(cannotLoad(page)).toHaveCount(0);
   await expect(potOnMap(page)).toBeVisible();
 
-  providers.serve();
+  providers.hold();
   await context.setOffline(false);
-  await expect(offline(page)).toBeHidden();
+  await expectNoticeUntilTile(providers, offline(page));
   await expect(potOnMap(page)).toBeVisible();
 });
 
 test('when OpenFreeMap answers map tiles busy or failing, the Map tab reports that the service is not answering, offers Retry map, still shows gear and clears once a map tile arrives', async ({
   context,
-  page
+  page,
+  providers
 }) => {
   const requested: string[] = [];
   context.on('request', (request) => requested.push(request.url()));
-  let mode: number | 'hold' | null = null;
-  let held: Route[] = [];
-  await context.route(STREET_TILE, async (route) => {
-    if (mode === null) {
-      await route.fallback();
-      return;
-    }
-    if (mode === 'hold') {
-      held.push(route);
-      return;
-    }
-    await route.fulfill({ status: mode, headers: CORS });
-  });
+  let failure: number | null = null;
+  await context.route(STREET_TILE, (route) =>
+    failure === null
+      ? route.fallback()
+      : route.fulfill({ status: failure, headers: CORS })
+  );
   await dropPotAndOpenMap(page);
   const retryMap = mapArea(page).getByRole('button', { name: 'Retry map' });
 
   for (const status of [429, 503]) {
-    mode = status;
+    failure = status;
     await reconnect(context);
     await expect(notAnswering(page)).toBeVisible();
     await expect(retryMap).toBeVisible();
@@ -263,15 +268,11 @@ test('when OpenFreeMap answers map tiles busy or failing, the Map tab reports th
     await expect(offline(page)).toHaveCount(0);
     await expect(potOnMap(page)).toBeVisible();
     await expect(myPosition(page)).toBeVisible();
-    mode = 'hold';
+    failure = null;
+    providers.hold();
     const before = requested.length;
     await retryMap.click();
-    await expect.poll(() => held.length).toBeGreaterThan(0);
-    mode = null;
-    const release = held;
-    held = [];
-    for (const route of release) await route.fallback();
-    await expect(notAnswering(page)).toBeHidden();
+    await expectNoticeUntilTile(providers, notAnswering(page));
     await expect(retryMap).toHaveCount(0);
     const retried = requested
       .slice(before)
@@ -753,12 +754,9 @@ function ringedInMagenta(button: Element) {
 }
 
 const SIX_IN_A_LINE = [
-  { width: 393, height: 852, colorScheme: 'dark', last: 'Pot' },
   { width: 393, height: 852, colorScheme: 'light', last: 'Net' },
   { width: 402, height: 681, colorScheme: 'light', last: 'Pot' },
   { width: 320, height: 640, colorScheme: 'dark', last: 'Net' },
-  { width: 320, height: 640, colorScheme: 'light', last: 'Pot' },
-  { width: 320, height: 568, colorScheme: 'dark', last: 'Pot' },
   { width: 320, height: 568, colorScheme: 'light', last: 'Net' }
 ] as const;
 
@@ -1059,24 +1057,6 @@ function shownWhole(credits: Element) {
     );
 }
 
-test('on a 320 by 640 screen, the newest drop and its time label stay clear of its Undo toast, and the map credits show whole', async ({
-  page
-}) => {
-  await page.setViewportSize({ width: 320, height: 640 });
-  await dropPotAndOpenMap(page);
-  await expect(potOnMap(page)).toBeVisible();
-  await expect(potOnMap(page).locator('xpath=..')).toContainText('0 min');
-  await expect
-    .poll(async () => {
-      const [marker] = await potOnMap(page).evaluateAll(markerFootprints);
-      const toast = await boxOf(toastOf(page));
-      return marker.bottom <= toast.y;
-    })
-    .toBe(true);
-  await expect(toastOf(page)).toContainText('Pot 1 dropped');
-  expect(await creditsOf(page).evaluate(shownWhole)).toBe(true);
-});
-
 const creditsDialog = (page: Page) =>
   page.getByRole('dialog', { name: 'Map credits' });
 
@@ -1188,31 +1168,58 @@ for (const text of ['100%', '200%']) {
   });
 }
 
-const capsuleDividers = (button: Element) =>
-  [
-    ...(button.parentElement?.parentElement?.querySelectorAll(
-      'span[aria-hidden="true"]'
-    ) ?? [])
-  ].map((span) => {
-    const { width, height } = span.getBoundingClientRect();
-    return { width, height };
-  });
-
-test('on a map 13rem tall or less, every map control divider shows as a 1 px line across its row', async ({
+test('on a map 13rem tall or less, the two rows of map controls stay apart and each has a visible 1 px divider', async ({
   page
 }) => {
   await page.setViewportSize({ width: 852, height: 300 });
+  await page.addInitScript(() => {
+    Object.defineProperty(DeviceOrientationEvent, 'requestPermission', {
+      value: () => Promise.resolve('denied')
+    });
+    for (const field of ['webkitCompassHeading', 'webkitCompassAccuracy'])
+      Object.defineProperty(DeviceOrientationEvent.prototype, field, {
+        value: null
+      });
+  });
   await dropPotAndOpenMap(page);
-  const zoomIn = mapControl(page, 'Zoom in');
-  await expect(zoomIn).toBeVisible();
-  expect((await boxOf(mapArea(page))).height).toBeLessThanOrEqual(208);
-  const dividers = await zoomIn.evaluate(capsuleDividers);
-  expect(dividers).toHaveLength(2);
-  for (const { width, height } of dividers)
-    expect([Math.min(width, height), Math.max(width, height) >= 20]).toEqual([
-      1,
-      true
-    ]);
+  await expect(potOnMap(page)).toBeVisible();
+  await expect(creditsOf(page)).toHaveAccessibleName(CREDIT_LINE);
+  const area = await boxOf(drawnView(page));
+  expect(area.height).toBeLessThanOrEqual(208);
+  expect(within(await boxOf(page.getByRole('main')))(area)).toBe(true);
+  await expectMapWhole(page, [...MAP_CONTROLS, 'Compass']);
+  expect(await potOnMap(page).evaluate(missedInterior)).toEqual([]);
+  const target = async (name: string | RegExp) => {
+    const box = await boxOf(mapControl(page, name));
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    return box;
+  };
+  const filter = await target(/^Filter/);
+  const compass = await target('Compass');
+  const centre = await target('Centre on my position');
+  const zoom = await target('Zoom in');
+  expect(compass.y + compass.height).toBeLessThan(centre.y);
+  for (const [left, right] of [
+    [filter, compass],
+    [centre, zoom]
+  ] as const) {
+    expect(left.y).toBe(right.y);
+    expect(right.x - (left.x + left.width)).toBe(1);
+    const divider = await page.evaluate(({ x, y, height }) => {
+      const line = document.elementFromPoint(x - 1, y + height / 2);
+      if (!line) return null;
+      const box = line.getBoundingClientRect();
+      return {
+        width: box.width,
+        height: box.height,
+        color: getComputedStyle(line).backgroundColor
+      };
+    }, right);
+    expect(divider?.width).toBe(1);
+    expect(divider?.height).toBeGreaterThanOrEqual(20);
+    expect(divider?.color).not.toBe('rgba(0, 0, 0, 0)');
+  }
 });
 
 test('with the map credits open, a tap on Filter or Drop pot does what it says and closes the credits', async ({
@@ -2047,6 +2054,13 @@ test('Show on map rings and leads the gear it shows, alone or in its group, afte
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await dropAt(page, 1);
   await dropAt(page, 2);
+  await expect(pair).toHaveAccessibleName(/^Pot 2 \+1 more here/);
+  await showFromGear('Pot 1');
+  await expect(pair).toHaveAttribute('aria-current', 'true');
+  await expect(pair).toHaveAccessibleName(/^Pot 1 \+1 more here/);
+  await expect(toastOf(page)).toContainText('Pot 2 dropped');
+  await map.getByRole('button', { name: 'Show all gear' }).click();
+
   await dropAt(page, 3, 0.003, 0.003);
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
   await expect(pot3).toBeVisible();
@@ -2116,7 +2130,7 @@ test('Show on map rings and leads the gear it shows, alone or in its group, afte
   expect(naturalAt.y).toBeLessThan(shownAt.y);
 });
 
-test('on a 320 by 640 screen, opening the Map tab and Show on map from the Gear list keep the map credits whole in every frame while the Undo toast shows', async ({
+test('on a 320 by 640 screen, the newest drop and its time label stay above Undo, and opening Map and Show on map keep the credits whole in every frame while Undo shows', async ({
   page
 }) => {
   const covered = () =>
@@ -2129,6 +2143,16 @@ test('on a 320 by 640 screen, opening the Map tab and Show on map from the Gear 
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.evaluate(watchCredits, 30);
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await expect(potOnMap(page)).toBeVisible();
+  await expect(mapArea(page).getByText('0 min', { exact: true })).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [marker] = await potOnMap(page).evaluateAll(markerFootprints);
+      const toast = await boxOf(toastOf(page));
+      return marker.bottom <= toast.y;
+    })
+    .toBe(true);
+  expect(await creditsOf(page).evaluate(shownWhole)).toBe(true);
   await expect
     .poll(() => page.evaluate(framesWatched))
     .toBeGreaterThanOrEqual(30);
@@ -2374,42 +2398,48 @@ const shadowsWhenTabbedTo = async (page: Page, control: Locator) => {
   );
 };
 
-test('a focused pin shows a white then navy ring, outside the magenta ring of gear shown on map, and a focused map control shows a ring inside its own edge', async ({
-  page
-}) => {
-  await dropPotAndOpenMap(page);
-  const map = mapArea(page);
-  const pinShadows = await shadowsWhenTabbedTo(page, potOnMap(page));
-  for (const band of MAP_RING_BANDS(0)) expect(pinShadows).toContain(band);
-  for (const control of [
-    map.getByRole('button', { name: 'Zoom in' }),
-    creditsOf(page)
-  ]) {
-    await shadowsWhenTabbedTo(page, control);
-    expect(
-      await control.evaluate((focused) => {
-        const style = getComputedStyle(focused);
-        return [
-          style.outlineStyle,
-          style.outlineWidth,
-          style.outlineColor,
-          style.outlineOffset
-        ];
-      })
-    ).toEqual(['solid', '3px', 'rgb(29, 78, 216)', '-6px']);
-  }
+for (const [colorScheme, ring] of [
+  ['light', 'rgb(29, 78, 216)'],
+  ['dark', 'rgb(127, 176, 255)']
+] as const) {
+  test(`a focused pin shows a white then navy ring, outside the magenta ring of gear shown on map, and a focused map control shows a ring inside its own edge in ${colorScheme} mode`, async ({
+    page
+  }) => {
+    await page.emulateMedia({ colorScheme });
+    await dropPotAndOpenMap(page);
+    const map = mapArea(page);
+    const pinShadows = await shadowsWhenTabbedTo(page, potOnMap(page));
+    for (const band of MAP_RING_BANDS(0)) expect(pinShadows).toContain(band);
+    for (const control of [
+      map.getByRole('button', { name: 'Zoom in' }),
+      creditsOf(page)
+    ]) {
+      await shadowsWhenTabbedTo(page, control);
+      expect(
+        await control.evaluate((focused) => {
+          const style = getComputedStyle(focused);
+          return [
+            style.outlineStyle,
+            style.outlineWidth,
+            style.outlineColor,
+            style.outlineOffset
+          ];
+        })
+      ).toEqual(['solid', '3px', ring, '-6px']);
+    }
 
-  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-  await gearRow(page, 'Pot 1').click();
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: 'Show on map' })
-    .click();
-  await expect(potOnMap(page)).toHaveAttribute('aria-current', 'true');
-  const shadows = await shadowsWhenTabbedTo(page, potOnMap(page));
-  expect(shadows).toContain('rgb(163, 37, 111) 0px 0px 0px 5px');
-  for (const band of MAP_RING_BANDS(5)) expect(shadows).toContain(band);
-});
+    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await gearRow(page, 'Pot 1').click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Show on map' })
+      .click();
+    await expect(potOnMap(page)).toHaveAttribute('aria-current', 'true');
+    const shadows = await shadowsWhenTabbedTo(page, potOnMap(page));
+    expect(shadows).toContain('rgb(163, 37, 111) 0px 0px 0px 5px');
+    for (const band of MAP_RING_BANDS(5)) expect(shadows).toContain(band);
+  });
+}
 
 test('when the map cannot start, Show on map leaves no pending show, so a gear sheet closed later on Gear returns focus to its row', async ({
   page

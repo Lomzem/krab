@@ -1,7 +1,5 @@
-import { Effect } from 'effect';
-import { IDBFactory } from 'fake-indexeddb';
 import { assert, expect, it } from 'vitest';
-import { tripBook, type DropEdit } from '#lib/features/trip/index.js';
+import type { Drop, DropEdit } from '#lib/features/trip/index.js';
 import {
   catchDraftOf,
   checkDraft,
@@ -11,8 +9,6 @@ import {
   type CatchDraft,
   type GearDraft
 } from './details-draft';
-
-const T0 = Date.UTC(2026, 5, 1, 13, 0, 0);
 
 const counts = (
   dungenessKept: string,
@@ -40,39 +36,15 @@ const editOf = (draft: GearDraft): DropEdit => {
   return checked.edit;
 };
 
-const placedBook = async () => {
-  const book = tripBook({
-    clock: { now: () => T0, sleepUntil: () => Effect.succeed(undefined) },
-    positions: {
-      latest: () => null,
-      denied: () => true,
-      subscribe: () => () => undefined
-    },
-    idb: new IDBFactory(),
-    stored: () => undefined
-  });
-  const placed = await Effect.runPromise(
-    book.placeDrop({ kind: 'pot' }).result
-  );
-  return { book, dropId: placed.drop.id };
-};
-
-const saved = async (draft: GearDraft, collected = false) => {
-  const { book, dropId } = await placedBook();
-  if (collected) await Effect.runPromise(book.collect(dropId));
-  await Effect.runPromise(book.saveDrop(dropId, editOf(draft), null));
-  return (await Effect.runPromise(book.trips())).active?.drops[0];
-};
-
 it.each([
   ['', null],
   ['   ', null],
   ['12,5', 12.5],
   [' 30.25 ', 30.25],
   ['0', 0]
-])('a depth typed as %j is saved as %j', async (depth, depthFt) => {
+])('a depth typed as %j converts to %j', (depth, depthFt) => {
   const draft = typed({ details: { ...emptyDraft(), depth } });
-  expect((await saved(draft))?.depthFt).toBe(depthFt);
+  expect(editOf(draft).details.depthFt).toBe(depthFt);
   expect(depthAccepted(depth)).toBe(true);
 });
 
@@ -100,13 +72,11 @@ it.each([
     counts('0', '0', '1400', '0'),
     { dungeness: { kept: 0, released: 0 }, rock: { kept: 1400, released: 0 } }
   ]
-])('a catch typed as %j is saved as %j', async (recorded, expected) => {
-  expect((await saved(typed({ catch: recorded }), true))?.catch).toEqual(
-    expected
-  );
+])('a catch typed as %j converts to %j', (recorded, expected) => {
+  expect(editOf(typed({ catch: recorded })).catch).toEqual(expected);
 });
 
-it('keeps earlier counts with no species when saving details or adding a known catch', async () => {
+it('keeps earlier counts with no species when editing details or adding a known catch', () => {
   const recorded = {
     dungeness: { kept: 0, released: 0 },
     rock: { kept: 0, released: 0 },
@@ -115,11 +85,9 @@ it('keeps earlier counts with no species when saving details or adding a known c
   const draft = catchDraftOf(recorded);
   assert(draft);
   const details = { ...emptyDraft(), label: 'red' };
-  expect((await saved(typed({ details, catch: draft }), true))?.catch).toEqual(
-    recorded
-  );
+  expect(editOf(typed({ details, catch: draft })).catch).toEqual(recorded);
   const changed = { ...draft, 'rock-kept': '1' };
-  expect((await saved(typed({ catch: changed }), true))?.catch).toEqual({
+  expect(editOf(typed({ catch: changed })).catch).toEqual({
     ...recorded,
     rock: { kept: 1, released: 0 }
   });
@@ -171,33 +139,41 @@ it('sends a kind only when it differs from the stored kind', () => {
   });
 });
 
-it('counts kind, bait search text, details and catch as unsaved changes', async () => {
-  const { book, dropId } = await placedBook();
-  await Effect.runPromise(book.collect(dropId));
-  const drop = (await Effect.runPromise(book.trips())).active?.drops[0];
-  assert(drop);
-  expect(draftChanged(drop, 'pot', typed())).toBe(false);
-  expect(draftChanged(drop, 'pot', typed({ kind: 'net' }))).toBe(true);
-  expect(draftChanged(drop, 'pot', typed({ baitQuery: 'squid' }))).toBe(true);
-  expect(
-    draftChanged(
-      drop,
-      'pot',
-      typed({ details: { ...emptyDraft(), notes: 'tangled' } })
-    )
-  ).toBe(true);
-  expect(draftChanged(drop, 'pot', typed({ catch: counts('0', '0') }))).toBe(
-    true
-  );
-});
+it('detects unsaved changes to the gear, details, bait search and catch', () => {
+  const drop: Drop = {
+    id: 'drop',
+    gearId: 'gear',
+    placedAt: 1,
+    collectedAt: 2,
+    position: null,
+    noPosition: 'denied',
+    label: '',
+    bait: '',
+    depthFt: null,
+    notes: '',
+    catch: null
+  };
+  const recorded = {
+    dungeness: { kept: 2, released: 1 },
+    rock: { kept: 0, released: 3 }
+  };
 
-it('counts a changed Rock count against a saved catch as an unsaved change', async () => {
-  const recorded = counts('2', '1', '0', '3');
-  const drop = await saved(typed({ catch: recorded }), true);
-  assert(drop);
-  expect(draftChanged(drop, 'pot', typed({ catch: recorded }))).toBe(false);
+  expect(draftChanged(drop, 'pot', typed())).toBe(false);
+  for (const change of [
+    { kind: 'net' },
+    { baitQuery: 'squid' },
+    { details: { ...emptyDraft(), notes: 'tangled' } },
+    { catch: counts('0', '0') }
+  ] as const) {
+    expect(draftChanged(drop, 'pot', typed(change))).toBe(true);
+  }
+
+  const caught = { ...drop, catch: recorded };
   expect(
-    draftChanged(drop, 'pot', typed({ catch: counts('2', '1', '1', '3') }))
+    draftChanged(caught, 'pot', typed({ catch: counts('2', '1', '0', '3') }))
+  ).toBe(false);
+  expect(
+    draftChanged(caught, 'pot', typed({ catch: counts('2', '1', '1', '3') }))
   ).toBe(true);
-  expect(draftChanged(drop, 'pot', typed())).toBe(true);
+  expect(draftChanged(caught, 'pot', typed())).toBe(true);
 });

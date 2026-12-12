@@ -60,6 +60,7 @@ const decodePush = Schema.decodeUnknownResult(WirePush);
 
 type WirePushArgs = {
   batchId: string;
+  protocol: 2;
   items: {
     tripId: string;
     expectedRevision: number | null;
@@ -180,6 +181,7 @@ const unauthenticated = (raw: unknown) =>
 
 const argsOf = (batch: PushBatch): WirePushArgs => ({
   batchId: batch.batchId,
+  protocol: 2,
   items: batch.items.map((item) => ({
     tripId: item.tripId,
     expectedRevision: item.expectedRevision,

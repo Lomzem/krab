@@ -68,20 +68,69 @@ it('keeps a saved next drop trimmed across a reload, and refuses a bad depth or 
   const kept = phoneStorage();
   const next = new NextDrop();
 
-  const saved = next.save({ ...PREPARED, label: '  red float ' });
-  const refused = next.save({ ...PREPARED, depthFt: -1 });
-  const reloaded = new NextDrop();
-  phoneStorage({ [KEY]: JSON.stringify({ ...PREPARED, depthFt: -3 }) });
-  const negative = new NextDrop();
-  phoneStorage({ [KEY]: '{"label":' });
-  const broken = new NextDrop();
-
-  expect([saved, refused]).toEqual([true, false]);
+  expect(next.save({ ...PREPARED, label: '  red float ' })).toBe(true);
+  expect(next.save({ ...PREPARED, depthFt: -1 })).toBe(false);
   expect(JSON.parse(kept.get(KEY) ?? 'null')).toEqual(PREPARED);
+  const reloaded = new NextDrop();
   expect(reloaded.details).toEqual(PREPARED);
   expect(reloaded.ready).toBe(true);
-  expect([negative.details, broken.details]).toEqual([NOTHING, NOTHING]);
-  expect([negative.ready, broken.ready]).toEqual([false, false]);
+
+  for (const damaged of [
+    JSON.stringify({ ...PREPARED, depthFt: -3 }),
+    '{"label":'
+  ]) {
+    phoneStorage({ [KEY]: damaged });
+    const empty = new NextDrop();
+    expect(empty.details).toEqual(NOTHING);
+    expect(empty.ready).toBe(false);
+  }
+});
+
+it.each(['constructor', '__proto__'])(
+  'treats %s as a gear label and keeps a blank preparation separate from the generic draft',
+  (code) => {
+    const kept = phoneStorage();
+    const next = new NextDrop();
+    expect(next.isReadyFor(code)).toBe(false);
+    expect(next.detailsFor(code)).toEqual(NOTHING);
+    next.save(PREPARED);
+    next.saveFor(code, NOTHING);
+    expect(JSON.parse(kept.get('krab.next-drop-gear') ?? 'null')).toEqual({
+      [code]: NOTHING
+    });
+    next.save(NOTHING);
+
+    const restored = new NextDrop();
+    expect(restored.ready).toBe(false);
+    expect(restored.isReadyFor(code)).toBe(true);
+    expect(restored.detailsFor(code)).toEqual(NOTHING);
+    restored.placed(restored.detailsFor(code), 'first', code);
+    expect(restored.isReadyFor(code)).toBe(false);
+    restored.clearFor(code);
+    restored.undone('first');
+    expect(new NextDrop().isReadyFor(code)).toBe(false);
+  }
+);
+
+it('keeps a new preparation for the same gear through a delayed save and Undo', () => {
+  phoneStorage();
+  const next = new NextDrop();
+  next.saveFor('Red', PREPARED);
+  const original = next.detailsFor('Red');
+  next.saveFor('Red', PREPARED);
+  next.placed(original, 'late', 'Red');
+  expect(next.isReadyFor('Red')).toBe(true);
+
+  next.save(PREPARED);
+  next.placed(next.details, 'generic');
+  next.placed(next.detailsFor('Red'), 'current', 'Red');
+  expect(next.isReadyFor('Red')).toBe(false);
+  next.saveFor('Red', NOTHING);
+  next.undone('current');
+  expect(next.detailsFor('Red')).toEqual(NOTHING);
+  expect(next.isReadyFor('Red')).toBe(true);
+  next.undone('generic');
+  expect(next.details).toEqual(PREPARED);
 });
 
 it('drops with the prepared details, clears them once the drop is saved, and brings them back when that drop is undone', async () => {
@@ -90,14 +139,11 @@ it('drops with the prepared details, clears them once the drop is saved, and bri
   water.next.save(PREPARED);
 
   await water.drop('pot');
-  const dropped = water.trip?.drops.at(0);
-  const clearedAfterDrop = water.next.ready;
-  const storedAfterDrop = JSON.parse(kept.get(KEY) ?? 'null') as unknown;
-  await water.undo(undoOffer(water));
+  expect(water.trip?.drops).toMatchObject([PREPARED]);
+  expect(water.next.ready).toBe(false);
+  expect(JSON.parse(kept.get(KEY) ?? 'null')).toEqual(NOTHING);
 
-  expect(dropped).toMatchObject(PREPARED);
-  expect(clearedAfterDrop).toBe(false);
-  expect(storedAfterDrop).toEqual(NOTHING);
+  await water.undo(undoOffer(water));
   expect(water.trip).toBeNull();
   expect(water.next.details).toEqual(PREPARED);
   expect(new NextDrop().details).toEqual(PREPARED);
@@ -112,13 +158,63 @@ it('keeps a newer next drop when the drop that used the older one is undone, and
 
   water.next.save({ ...NOTHING, bait: 'chicken' });
   await water.undo(first);
-  const afterUndo = water.next.details;
+  expect(water.next.details).toEqual({ ...NOTHING, bait: 'chicken' });
+
   water.next.clear();
   await water.drop('net');
-
-  expect(afterUndo).toEqual({ ...NOTHING, bait: 'chicken' });
   expect(water.trip?.drops).toMatchObject([NOTHING]);
   expect(water.next.ready).toBe(false);
+});
+
+it('refuses Drop again for removed gear and leaves a replacement net’s preparation intact', async () => {
+  phoneStorage();
+  const water = await onWater();
+  water.roster.add('Red', 'pot');
+  await water.drop('pot', 'Red');
+  const pot = water.trip?.drops[0];
+  assert(pot);
+  await water.collect(pot.id);
+  const collected = water.trip;
+  water.roster.remove('Red');
+  expect(await water.dropAgain(pot.id)).toBe(false);
+  water.roster.add('Red', 'net');
+  water.next.saveFor('Red', PREPARED);
+  expect(await water.dropAgain(pot.id)).toBe(false);
+  expect(water.trip).toEqual(collected);
+  expect(new NextDrop().detailsFor('Red')).toEqual({ ...PREPARED, label: '' });
+});
+
+it('uses the named preparation on Drop again and consumes it only on commit', async () => {
+  phoneStorage();
+  const water = await onWater();
+  water.roster.add('red', 'pot');
+  water.next.saveFor('Red', { ...NOTHING, depthFt: 70 });
+  await water.drop('pot', 'Red');
+  const first = water.trip?.drops[0];
+  assert(first);
+  await water.collect(first.id);
+
+  const next = { ...NOTHING, depthFt: 140, bait: 'herring', notes: 'west' };
+  water.next.saveFor('Red', next);
+  abortNextTransaction();
+  await water.dropAgain(first.id);
+  const failed = water.notice;
+  assert(failed?.offer.action === 'retry');
+  expect(new NextDrop().detailsFor('Red')).toEqual(next);
+  await water.retry(failed.key);
+  expect(water.trip.drops).toMatchObject([
+    { depthFt: 70 },
+    { ...next, gearId: first.gearId }
+  ]);
+  expect(new NextDrop().isReadyFor('Red')).toBe(false);
+  await water.undo(undoOffer(water));
+  expect(new NextDrop().detailsFor('Red')).toEqual(next);
+
+  await water.dropAgain(first.id);
+  expect(water.trip.drops.at(-1)).toMatchObject(next);
+  water.next.saveFor('Red', { ...NOTHING, depthFt: 90 });
+  await water.undo(undoOffer(water));
+  expect(new NextDrop().detailsFor('Red').depthFt).toBe(90);
 });
 
 it('saves a failed drop on Retry with the details from its tap, and keeps a next drop prepared while it was unsaved', async () => {
@@ -129,12 +225,11 @@ it('saves a failed drop on Retry with the details from its tap, and keeps a next
 
   await water.drop('pot');
   const unsaved = water.notice;
-  const keptWhileUnsaved = water.next.details;
+  expect(water.next.details).toEqual(PREPARED);
   water.next.save({ ...NOTHING, label: 'next one' });
   assert(unsaved?.offer.action === 'retry');
   await water.retry(unsaved.key);
 
   expect(water.trip?.drops).toMatchObject([PREPARED]);
-  expect(keptWhileUnsaved).toEqual(PREPARED);
   expect(water.next.details).toEqual({ ...NOTHING, label: 'next one' });
 });

@@ -17,11 +17,13 @@
   import GearMap from './GearMap.svelte';
   import type { MapItem } from './gear-here';
   import { FOCUS, FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
-  import { DAY_CHOICE, DESTRUCTIVE_BUTTON } from './controls';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
+  import { DAY_CHOICE } from './controls';
   import GearIcon from './GearIcon.svelte';
   import LoadFailed from './LoadFailed.svelte';
   import SelectedCheck from './SelectedCheck.svelte';
   import Confirm from './Confirm.svelte';
+  import { tripsCsv } from './trip-csv';
   import type { Notice } from './on-water.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
 
@@ -35,6 +37,7 @@
   ];
 
   let {
+    active,
     past,
     failed,
     selected = $bindable(null),
@@ -45,6 +48,7 @@
     onretry,
     notice
   }: {
+    active: Trip | null;
     past: readonly Trip[];
     failed: boolean;
     selected?: string | null;
@@ -61,6 +65,8 @@
   } = $props();
 
   let selection = $state<PastDaySelection>('all');
+  let exportOpen = $state(false);
+  let exportButton = $state<HTMLButtonElement>();
   let deleteOpen = $state(false);
   let deleting = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
@@ -122,6 +128,19 @@
     if (!deleting) deleteOpen = false;
   };
 
+  const download = () => {
+    const csv = tripsCsv(active ? [active, ...past] : past);
+    const file = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(file);
+    link.download = 'krab-trips.csv';
+    link.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(link.href);
+    }, 60_000);
+    exportOpen = false;
+  };
+
   const confirmDelete = async () => {
     if (deleting || !trip) return;
     deleting = true;
@@ -149,7 +168,7 @@
               id: row.drop.id,
               kind: row.gear.kind,
               layer: 'past',
-              number: row.gear.number,
+              mark: row.gear.code ?? row.gear.number,
               day: row.day,
               uncollected: row.drop.collectedAt === null,
               name: row.name,
@@ -164,9 +183,9 @@
     )
   );
 
-  const rowClass = `flex min-h-16 w-full touch-manipulation items-center gap-3 px-3 py-2 text-left ${FOCUS_INSET} ${PRESS} active:bg-muted`;
+  const rowClass = `flex min-h-16 w-full touch-manipulation items-center gap-3 px-3 py-2.5 text-left ${FOCUS_INSET} ${PRESS} active:bg-muted`;
   const listClass =
-    'mx-4 overflow-hidden rounded-xl border border-border bg-card';
+    'mx-3 overflow-hidden rounded-xl border border-border bg-card';
 </script>
 
 {#snippet dropRows(shown: PastDropRow[])}
@@ -188,11 +207,11 @@
         >
           <span
             class={[
-              'grid size-10 flex-none place-items-center rounded-lg',
+              'grid size-10 flex-none place-items-center rounded-control',
               row.drop.collectedAt === null
-                ? 'bg-secondary text-foreground'
+                ? 'border border-border bg-card text-foreground'
                 : 'bg-accent text-accent-foreground'
-            ]}><GearIcon kind={row.gear.kind} size={22} /></span
+            ]}><GearIcon kind={row.gear.kind} size={20} /></span
           >
           <div
             class={[
@@ -200,10 +219,10 @@
               !row.drop.position && '@max-[22rem]:basis-[calc(100%-3.25rem)]'
             ]}
           >
-            <p class="text-control leading-snug font-medium">{row.name}</p>
+            <p class="text-control leading-snug font-semibold">{row.name}</p>
             {#if row.drop.label}
               <p
-                class="line-clamp-2 text-base leading-snug [overflow-wrap:anywhere]"
+                class="line-clamp-2 text-sm leading-snug [overflow-wrap:anywhere] text-foreground"
               >
                 {row.drop.label}
               </p>
@@ -220,6 +239,7 @@
               No position
             </p>
           {/if}
+          <Icon name="forward" size={16} class="text-muted-foreground" />
         </Button>
       </li>
     {/each}
@@ -253,7 +273,7 @@
     </div>
 
     <div
-      class="mx-4 flex h-[45dvh] flex-col overflow-hidden rounded-xl border border-border"
+      class="mx-3 flex h-[45dvh] flex-col overflow-hidden rounded-xl border border-border"
     >
       <GearMap
         items={mapItems}
@@ -289,7 +309,10 @@
       </div>
     {/if}
 
-    <h2 id="past-gear-title" class="px-5 pt-6 pb-2 text-base font-semibold">
+    <h2
+      id="past-gear-title"
+      class="px-4 pt-5 pb-2 text-sm font-semibold text-muted-foreground"
+    >
       Gear
     </h2>
     {#if byDay.length > 0}
@@ -299,9 +322,9 @@
         >
           <h3
             id="past-day-{group.day.number}-title"
-            class="px-5 pt-3 pb-2 text-sm font-semibold"
+            class="px-4 pt-3 pb-2 text-sm font-semibold text-muted-foreground"
           >
-            <DayMarker day={group.day} size={20} />
+            <DayMarker day={group.day} size={18} />
           </h3>
           {@render dropRows(group.rows)}
         </section>
@@ -310,28 +333,45 @@
       {@render dropRows(rows)}
     {/if}
 
-    <div class="px-4 pt-8">
-      <Button
-        {@attach elementRef<HTMLButtonElement>((element) => {
+    <div class="px-3 pt-8">
+      <UiButton
+        attach={elementRef<HTMLButtonElement>((element) => {
           deleteButton = element;
         })}
-        class="w-full {DESTRUCTIVE_BUTTON}"
+        variant="destructive"
+        class="w-full"
         aria-haspopup="dialog"
         onclick={() => {
           deleteOpen = true;
-        }}>Delete trip</Button
+        }}>Delete trip</UiButton
       >
     </div>
   </section>
 {:else}
   <section aria-labelledby={LIST_TITLE_ID} class="pb-6">
-    <h1
-      id={LIST_TITLE_ID}
-      tabindex="-1"
-      class="px-4 pt-4 pb-3 text-title font-semibold focus:outline-none"
+    <div
+      class="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 pb-3"
     >
-      Past trips
-    </h1>
+      <h1
+        id={LIST_TITLE_ID}
+        tabindex="-1"
+        class="text-title font-semibold focus:outline-none"
+      >
+        Past trips
+      </h1>
+      {#if !failed && (active || past.length > 0)}
+        <UiButton
+          attach={elementRef<HTMLButtonElement>((element) => {
+            exportButton = element;
+          })}
+          size="compact"
+          aria-haspopup="dialog"
+          onclick={() => {
+            exportOpen = true;
+          }}>Export CSV</UiButton
+        >
+      {/if}
+    </div>
     {#if failed}
       <LoadFailed text="Couldn't load past trips" {onretry} />
     {/if}
@@ -351,7 +391,7 @@
               }}
             >
               <div class="min-w-0 flex-1">
-                <p class="text-control leading-snug font-medium">
+                <p class="text-control leading-snug font-semibold">
                   <span aria-hidden="true">{tripTitle(item, true)}</span><span
                     class="sr-only">{tripTitle(item, false)}</span
                   >
@@ -365,7 +405,7 @@
                   </p>
                 {/if}
               </div>
-              <Icon name="forward" size={20} class="text-muted-foreground" />
+              <Icon name="forward" size={16} class="text-muted-foreground" />
             </Button>
           </li>
         {/each}
@@ -373,6 +413,20 @@
     {/if}
   </section>
 {/if}
+
+<Confirm
+  open={exportOpen}
+  title="Download all trips"
+  keep="Cancel"
+  go="Download CSV"
+  onkeep={() => {
+    exportOpen = false;
+  }}
+  ongo={download}
+  returnFocus={() => exportButton}
+>
+  <p>Includes saved drop locations</p>
+</Confirm>
 
 <Confirm
   open={deleteOpen && trip !== null}

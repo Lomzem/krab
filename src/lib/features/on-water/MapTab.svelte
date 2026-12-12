@@ -60,7 +60,7 @@
     newest: string | null;
   } = $props();
 
-  const CAPSULE_BUTTON = `flex h-11 w-full touch-manipulation tiny-map:w-11 items-center justify-center ${FOCUS_INSET} ${PRESS} active:bg-muted`;
+  const CAPSULE_BUTTON = `flex h-11 w-full touch-manipulation landscape-map:w-11 items-center justify-center ${FOCUS_INSET} ${PRESS} active:bg-muted`;
   const COMPASS_STATES: Record<
     Exclude<CompassState['kind'], 'unavailable'>,
     string
@@ -196,7 +196,7 @@
           id,
           kind: row.gear.kind,
           layer: 'in-water',
-          number: row.gear.number,
+          mark: row.gear.code ?? row.gear.number,
           day: row.day,
           uncollected: false,
           name: row.name,
@@ -213,7 +213,7 @@
           id,
           kind: done.gear.kind,
           layer: 'collected',
-          number: done.gear.number,
+          mark: done.gear.code ?? done.gear.number,
           day: done.day,
           uncollected: false,
           name: done.name,
@@ -230,7 +230,7 @@
           id,
           kind: ended.gear.kind,
           layer: 'past',
-          number: null,
+          mark: ended.gear.code ?? null,
           day: null,
           uncollected: ended.drop.collectedAt === null,
           name: ended.name,
@@ -265,7 +265,56 @@
       mapItemOf(drop.id, drop.position, inDays.has(drop.id))
     )
   ]);
+  const hasFilter = $derived(gear !== null || past.length > 0);
+  const hasControls = $derived(hasFilter || compassShown);
 </script>
+
+{#snippet mapControls()}
+  {#if hasFilter}
+    <Button
+      {@attach elementRef<HTMLButtonElement>((element) => {
+        filterButton = element;
+      })}
+      class="relative {CAPSULE_BUTTON} data-active:bg-accent data-active:text-accent-foreground"
+      data-active={hides || undefined}
+      aria-haspopup="dialog"
+      aria-label="Filter, showing {filterSummary}"
+      onclick={() => {
+        filterOpen = true;
+      }}
+    >
+      <Icon name="filter" />
+      {#if hides}
+        <span
+          class="absolute top-2 right-2 size-2 rounded-full bg-action"
+          aria-hidden="true"
+        ></span>
+      {/if}
+    </Button>
+  {/if}
+  {#if hasFilter && compassShown}
+    <span
+      class="mx-2 h-px bg-border landscape-map:mx-0 landscape-map:my-2 landscape-map:h-auto landscape-map:w-px"
+      aria-hidden="true"
+    ></span>
+  {/if}
+  {#if compassShown}
+    <Toggle
+      class="{CAPSULE_BUTTON} aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+      aria-label="Compass"
+      aria-describedby="compass-state"
+      bind:pressed={
+        () => compassOn,
+        () => {
+          oncompass();
+        }
+      }
+    >
+      <Icon name={compass.kind === 'unavailable' ? 'compass-off' : 'compass'} />
+    </Toggle>
+    <span id="compass-state" class="sr-only">{compassState}</span>
+  {/if}
+{/snippet}
 
 <GearMap
   status={motionDenied ? 'Motion access off' : null}
@@ -279,49 +328,8 @@
   {onshown}
   keepClear={newest}
   fitLabel={hides ? 'Fit shown gear' : 'Show all gear'}
+  controls={hasControls ? mapControls : undefined}
 >
-  {#snippet controls()}
-    {#if gear || past.length > 0}
-      <Button
-        {@attach elementRef<HTMLButtonElement>((element) => {
-          filterButton = element;
-        })}
-        class="relative {CAPSULE_BUTTON} data-active:bg-accent data-active:text-accent-foreground"
-        data-active={hides || undefined}
-        aria-haspopup="dialog"
-        aria-label="Filter, showing {filterSummary}"
-        onclick={() => {
-          filterOpen = true;
-        }}
-      >
-        <Icon name="filter" />
-        {#if hides}
-          <span
-            class="absolute top-2 right-2 size-2 rounded-full bg-action"
-            aria-hidden="true"
-          ></span>
-        {/if}
-      </Button>
-    {/if}
-    {#if compassShown}
-      <Toggle
-        class="{CAPSULE_BUTTON} aria-pressed:bg-accent aria-pressed:text-accent-foreground"
-        aria-label="Compass"
-        aria-describedby="compass-state"
-        bind:pressed={
-          () => compassOn,
-          () => {
-            oncompass();
-          }
-        }
-      >
-        <Icon
-          name={compass.kind === 'unavailable' ? 'compass-off' : 'compass'}
-        />
-      </Toggle>
-      <span id="compass-state" class="sr-only">{compassState}</span>
-    {/if}
-  {/snippet}
   {#snippet frame(map: Snippet)}
     <section class="flex flex-1 flex-col" aria-labelledby="map-title">
       <h1 id="map-title" class="sr-only">Map</h1>

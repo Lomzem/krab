@@ -5,7 +5,10 @@ const unregister = () => self.registration.unregister();
 
 const recover = () => {
   const cleared = deleteCaches(() => false);
-  return cleared.then(unregister, () => unregister().finally(() => cleared));
+  return cleared.then(unregister, async () => {
+    await unregister().catch(() => undefined);
+    return cleared;
+  });
 };
 
 self.addEventListener('install', (event) => {

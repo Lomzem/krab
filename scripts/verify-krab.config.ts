@@ -11,6 +11,7 @@ export default defineConfig({
     'finding-gear.ts',
     'collecting.ts',
     'drop-details.ts',
+    'named-gear.ts',
     'compass.ts',
     'days-and-filter.ts',
     'end-and-past-trips.ts'

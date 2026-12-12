@@ -110,7 +110,7 @@ const isRequire = (node: ESTree.Node, scopeOf: ScopeOf) => {
   return (
     variableOf(node.name, scopeOf(node))?.defs.some(
       (definition) =>
-        definition.node.type === 'VariableDeclarator' &&
+        definition.type === 'Variable' &&
         isCreateRequire(definition.node.init, scopeOf)
     ) ?? false
   );

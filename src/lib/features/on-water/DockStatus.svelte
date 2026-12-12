@@ -117,8 +117,8 @@
     }}
   >
     <span
-      class="grid size-10 flex-none place-items-center rounded-lg bg-action text-action-foreground"
-      ><GearIcon kind={nearest.gear.kind} size={22} /></span
+      class="grid size-9 flex-none place-items-center rounded-control border border-border bg-card text-action"
+      ><GearIcon kind={nearest.gear.kind} size={20} /></span
     >
     <span class="flex min-w-0 flex-1 flex-col">
       <span class={LINE_1}
@@ -129,7 +129,7 @@
       {:else}
         <span class="{LINE_2} whitespace-nowrap">
           <span class="@max-[22rem]:hidden" aria-hidden="true">Nearest ·</span>
-          <span class="font-semibold text-foreground tabular-nums"
+          <span class="font-medium text-muted-foreground tabular-nums"
             ><span aria-hidden="true">{nearest.timeInWater.short}</span><span
               class="sr-only"
               >, in the water for {nearest.timeInWater.spoken}</span

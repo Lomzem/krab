@@ -5,6 +5,7 @@ import type { AST } from 'svelte-eslint-parser';
 const SLOT = '\uE000';
 const SHORTEN = 'Shorten the text or delete it.';
 const MESSAGES = {
+  explanation: 'Remove explanatory instructions. Keep the action or status.',
   words: `UI copy has {{count}} words; the limit is 5. ${SHORTEN}`,
   punctuation: `UI copy uses sentence punctuation: no period or ! between phrases or at the end, and ? only at the end. ${SHORTEN}`,
   secondPerson: `UI copy addresses the reader as you or your. ${SHORTEN}`,
@@ -118,6 +119,33 @@ const dash: Check<null> = {
   start: null,
   step: (state, character) => [state, /[\u2013\u2014]/.test(character) ? 1 : 0]
 };
+const gestures = ['tap', 'click', 'press'];
+const actions = [...gestures, 'swipe', 'select', 'choose', 'use'];
+const instructions = [
+  ...gestures.map((verb) => `${verb} here`),
+  ...['lets', 'will', 'allows', 'means', 'shows'].map((verb) => `this ${verb}`),
+  ...actions.map((verb) => `${verb} to`),
+  '… to'
+];
+const explanation: Check<string | null> = {
+  start: '',
+  step: (prefix, character) => {
+    if (prefix === null) return [null, 0];
+    const boundary = /\s/.test(character);
+    if (boundary && (!prefix || prefix.endsWith(' '))) return [prefix, 0];
+    if (!/\w/.test(character) && instructions.includes(prefix))
+      return [null, 1];
+    const next = prefix + (boundary ? ' ' : character.toLowerCase());
+    if (instructions.some((phrase) => phrase.startsWith(next)))
+      return [next, 0];
+    if (
+      prefix.startsWith('…') ||
+      actions.some((verb) => prefix.startsWith(`${verb} `))
+    )
+      return [boundary ? '… ' : '…', 0];
+    return [null, 0];
+  }
+};
 
 const read = <S>(check: Check<S>, from: S, option: string) => {
   let state = from;
@@ -146,6 +174,8 @@ const most = <S>(choices: Choices, check: Check<S>) => {
 
 export const copyProblems = (choices: Choices): Problem[] => {
   const problems: Problem[] = [];
+  if (most(choices, explanation) > 0)
+    problems.push({ messageId: 'explanation' });
   const count = most(choices, wordCount);
   if (count > 5) problems.push({ messageId: 'words', count });
   if (most(choices, punctuation) > 0)

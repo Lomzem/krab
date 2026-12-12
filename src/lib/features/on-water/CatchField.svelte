@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { Button } from '@ui-sdk/svelte/button';
   import { Input } from '@ui-sdk/svelte/input';
   import Icon from '#lib/shared/Icon.svelte';
@@ -19,10 +20,6 @@
   } from './details-draft';
   import SelectedCheck from './SelectedCheck.svelte';
 
-  const FATE_NAMES: Record<Fate, string> = {
-    kept: 'Kept',
-    released: 'Released'
-  };
   const COUNTS = CATCH_COUNTS.map((count) => ({
     ...count,
     name: `${SPECIES_NAMES[count.species]} ${count.fate}`
@@ -87,6 +84,14 @@
     return text.trim() === '' ? 'empty' : 'not a whole number';
   };
 
+  const releaseRequired = $derived(
+    value !== null &&
+      (value.unspecified !== undefined ||
+        SPECIES.some((species) => countOf(value[`${species}-released`]) !== 0))
+  );
+  let expanded = $state(untrack(() => releaseRequired));
+  const showReleased = $derived(expanded || releaseRequired);
+
   const noteId = $derived(`${idPrefix}-catch-note`);
   const nothing = $derived(
     value !== null &&
@@ -115,16 +120,21 @@
       : `Whole number for ${name}`;
   });
 
-  const stepper = `flex size-12 shrink-0 touch-manipulation items-center select-none justify-center rounded-control border border-primary-ink text-primary-ink ${FOCUS} ${PRESS} active:bg-muted aria-disabled:border-border aria-disabled:text-muted-foreground`;
+  const stepper = `flex size-11 shrink-0 touch-manipulation items-center select-none justify-center rounded-control border border-input bg-card text-foreground ${FOCUS} ${PRESS} active:bg-muted aria-disabled:border-border aria-disabled:text-muted-foreground`;
 </script>
 
-<section class="grid gap-3" aria-labelledby="{idPrefix}-catch-title">
-  <div class="flex items-center justify-between gap-3">
+<section
+  class="overflow-hidden rounded-xl border border-border bg-background"
+  aria-labelledby="{idPrefix}-catch-title"
+>
+  <div
+    class="flex items-center justify-between gap-3 border-b border-border bg-secondary px-4 py-2.5"
+  >
     <h3
       id="{idPrefix}-catch-title"
       bind:this={heading}
       tabindex="-1"
-      class="text-control font-semibold {FOCUS}"
+      class="rounded-control text-control font-semibold {FOCUS}"
     >
       Catch
     </h3>
@@ -134,7 +144,7 @@
         `flex min-h-11 touch-manipulation items-center gap-1 rounded-control border pr-2.5 pl-3 text-sm font-medium select-none ${FOCUS}`,
         nothing
           ? 'border-primary-ink bg-accent text-accent-foreground'
-          : 'border-input'
+          : 'border-input bg-card text-foreground active:bg-muted'
       ]}
       onclick={() => {
         left = [];
@@ -143,114 +153,123 @@
     >
   </div>
   {#if value?.unspecified}
-    <p class="text-sm text-muted-foreground">
+    <p class="border-b border-border px-4 py-2.5 text-sm text-muted-foreground">
       {catchText({ ...NOTHING_CAUGHT, unspecified: value.unspecified })}
     </p>
   {/if}
-  {#each SPECIES as species (species)}
+  <div class="grid gap-2 px-2.5 py-2.5">
+    <h4 class="text-sm font-semibold text-muted-foreground">Kept</h4>
+    {@render counts('kept')}
     <div
-      role="group"
-      aria-labelledby="{idPrefix}-{species}"
-      class="grid gap-2 border-t border-border pt-3"
+      class="flex min-h-11 items-center justify-between gap-2 border-t border-border"
     >
-      <h4
-        id="{idPrefix}-{species}"
-        class="text-sm font-semibold text-muted-foreground"
-      >
-        {SPECIES_NAMES[species]}
-      </h4>
-      {#each COUNTS.filter((count) => count.species === species) as { key, fate, name } (key)}
-        {@const text = value?.[key]}
-        {@const count = countOf(text ?? '')}
-        <div
-          role="group"
-          aria-labelledby="{idPrefix}-{key}"
-          class="grid touch-manipulation grid-cols-[minmax(0,1fr)_auto_4.5rem_auto] items-center gap-2"
+      {#if releaseRequired}
+        <h4 class="text-sm font-semibold text-muted-foreground">Released</h4>
+      {:else}
+        <Button
+          class="flex min-h-11 touch-manipulation items-center gap-1.5 rounded-control text-base font-medium text-primary-ink {FOCUS} {PRESS}"
+          aria-expanded={showReleased}
+          onclick={() => {
+            expanded = !expanded;
+          }}
+          ><Icon
+            name="forward"
+            class={showReleased ? 'rotate-90' : ''}
+            size={18}
+          />Released</Button
         >
-          <label
-            id="{idPrefix}-{key}"
-            for="{idPrefix}-{key}-count"
-            class="text-control font-medium select-none"
-            ><span class="sr-only">{SPECIES_NAMES[species]}</span>
-            {FATE_NAMES[fate]}</label
-          >
-          <Button
-            class={stepper}
-            aria-label="One fewer {name}"
-            aria-disabled={count === 0 || (text ?? '').trim() === ''
-              ? 'true'
-              : undefined}
-            onclick={() => {
-              step(key, -1);
-            }}
-          >
-            <Icon name="minus" />
-          </Button>
-          <Input
-            id="{idPrefix}-{key}-count"
-            type="text"
-            inputmode="numeric"
-            autocomplete="off"
-            value={text ?? ''}
-            aria-invalid={wrong.some((each) => each.key === key)
-              ? 'true'
-              : undefined}
-            aria-describedby={noteId}
-            class="h-12 w-full min-w-0 rounded-control border border-input bg-card px-1 text-center {countSize(
-              text ?? ''
-            )} font-semibold text-foreground tabular-nums {FOCUS} aria-invalid:border-2 aria-invalid:border-destructive"
-            onValueChange={(next) => {
-              set(key, next);
-            }}
-            onkeydown={(event) => {
-              const by = ARROW_STEPS[event.key];
-              if (by === undefined || modified(event)) return;
-              event.preventDefault();
-              step(key, by);
-            }}
-            onblur={() => {
-              leave(key);
-            }}
-          />
-          <Button
-            class={stepper}
-            aria-label="One more {name}"
-            aria-disabled={count === Number.MAX_SAFE_INTEGER
-              ? 'true'
-              : undefined}
-            onclick={() => {
-              step(key, 1);
-            }}
-          >
-            <Icon name="plus" />
-          </Button>
-          <output class="sr-only">{name}: {spoken(text)}</output>
-        </div>
-      {/each}
+      {/if}
+      {#if value}
+        <Button
+          class="min-h-11 touch-manipulation rounded-control px-1 text-sm font-medium text-primary-ink underline underline-offset-4 select-none {FOCUS}"
+          onclick={() => {
+            left = [];
+            onchange(null);
+          }}>Clear catch</Button
+        >
+      {/if}
     </div>
-  {/each}
-  <div class="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+    {#if showReleased}
+      {@render counts('released')}
+    {/if}
     <p
       id={noteId}
       class={[
         'text-sm leading-5',
-        refused
-          ? 'rounded-md bg-destructive/10 px-2 py-1 font-medium text-destructive'
-          : 'text-muted-foreground'
+        showReleased && 'min-h-7',
+        refused &&
+          'rounded-md bg-destructive/10 px-2 py-1 font-medium text-destructive'
       ]}
     >
-      {#if refused}
-        {guidance}
-      {/if}
+      {guidance}
     </p>
-    {#if value}
-      <Button
-        class="min-h-11 touch-manipulation rounded-control px-1 text-sm font-medium text-primary-ink underline underline-offset-4 select-none {FOCUS}"
-        onclick={() => {
-          left = [];
-          onchange(null);
-        }}>Clear catch</Button
-      >
-    {/if}
   </div>
 </section>
+
+{#snippet counts(fate: Fate)}
+  {#each COUNTS.filter((count) => count.fate === fate) as { key, species, name } (key)}
+    {@const text = value?.[key]}
+    {@const count = countOf(text ?? '')}
+    <div
+      role="group"
+      aria-labelledby="{idPrefix}-{key}"
+      class="grid touch-manipulation grid-cols-[minmax(0,1fr)_auto_4.25rem_auto] items-center gap-2"
+    >
+      <label
+        id="{idPrefix}-{key}"
+        for="{idPrefix}-{key}-count"
+        class="text-base font-medium select-none"
+        >{SPECIES_NAMES[species]}<span class="sr-only"> {fate}</span></label
+      >
+      <Button
+        class={stepper}
+        aria-label="One fewer {name}"
+        aria-disabled={count === 0 || (text ?? '').trim() === ''
+          ? 'true'
+          : undefined}
+        onclick={() => {
+          step(key, -1);
+        }}
+      >
+        <Icon name="minus" size={20} />
+      </Button>
+      <Input
+        id="{idPrefix}-{key}-count"
+        type="text"
+        inputmode="numeric"
+        autocomplete="off"
+        value={text ?? ''}
+        aria-invalid={wrong.some((each) => each.key === key)
+          ? 'true'
+          : undefined}
+        aria-describedby={noteId}
+        class="h-11 w-full min-w-0 rounded-control border border-input bg-card px-1 text-center {countSize(
+          text ?? ''
+        )} font-semibold text-foreground tabular-nums {FOCUS} aria-invalid:border-2 aria-invalid:border-destructive"
+        onValueChange={(next) => {
+          set(key, next);
+        }}
+        onkeydown={(event) => {
+          const by = ARROW_STEPS[event.key];
+          if (by === undefined || modified(event)) return;
+          event.preventDefault();
+          step(key, by);
+        }}
+        onblur={() => {
+          leave(key);
+        }}
+      />
+      <Button
+        class={stepper}
+        aria-label="One more {name}"
+        aria-disabled={count === Number.MAX_SAFE_INTEGER ? 'true' : undefined}
+        onclick={() => {
+          step(key, 1);
+        }}
+      >
+        <Icon name="plus" size={20} />
+      </Button>
+      <output class="sr-only">{name}: {spoken(text)}</output>
+    </div>
+  {/each}
+{/snippet}

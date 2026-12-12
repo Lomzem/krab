@@ -9,17 +9,27 @@ const position = v.object({
   accuracyM: v.number()
 });
 
+const noPosition = v.union(
+  v.literal('denied'),
+  v.literal('no-fix'),
+  v.literal('skipped'),
+  v.null()
+);
+
+const placement = v.object({
+  placedAt: v.number(),
+  position: v.union(position, v.null()),
+  noPosition,
+  bait: v.optional(v.string()),
+  depthFt: v.optional(v.union(v.number(), v.null()))
+});
+
 const drop = v.object({
   id: v.string(),
   gearId: v.string(),
   placedAt: v.number(),
   position: v.union(position, v.null()),
-  noPosition: v.union(
-    v.literal('denied'),
-    v.literal('no-fix'),
-    v.literal('skipped'),
-    v.null()
-  ),
+  noPosition,
   label: v.string(),
   bait: v.string(),
   depthFt: v.union(v.number(), v.null()),
@@ -32,11 +42,13 @@ const drop = v.object({
       unspecified: v.optional(speciesCatch)
     }),
     v.null()
-  )
+  ),
+  moves: v.optional(v.array(placement))
 });
 
 const gear = v.object({
   id: v.string(),
+  code: v.optional(v.string()),
   kind: v.union(v.literal('pot'), v.literal('net')),
   number: v.number()
 });

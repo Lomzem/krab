@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Trip } from '#lib/features/trip/index.js';
+  import { inWaterCount, type Trip } from '#lib/features/trip/index.js';
   import Confirm from './Confirm.svelte';
   import type { Notice } from './on-water.svelte';
 
@@ -21,9 +21,7 @@
     notice: Notice | null;
   } = $props();
 
-  const uncollected = $derived(
-    trip ? trip.drops.filter((drop) => drop.collectedAt === null).length : 0
-  );
+  const uncollected = $derived(trip ? inWaterCount(trip) : 0);
 </script>
 
 <Confirm

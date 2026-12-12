@@ -1,6 +1,10 @@
 #!/usr/bin/env bun
 import type { Page } from '@playwright/test';
 import { expect, test } from './recipe';
+import {
+  expectAccessibleInBothThemes,
+  expectFocusTrapped
+} from '../../e2e/accessibility';
 import { toastOf } from '../../e2e/fixtures';
 import { readTrips, recorder } from './evidence';
 import { MADE_UP_SEA } from '../../playwright.config';
@@ -57,17 +61,18 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
   await expect(depth).toHaveAttribute('inputmode', 'decimal');
   log('open Pot 1 from Gear; focus inside the dialog; Depth is decimal');
   await capture('01-open');
+  await expectAccessibleInBothThemes(page);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expectFocusTrapped(page, sheet);
 
   await label.fill('red float');
   await page.keyboard.press('Escape');
+  const unsaved = page.getByRole('alertdialog', { name: 'Unsaved changes' });
   await expect(
-    page.getByRole('alertdialog').getByRole('button', { name: 'Keep editing' })
+    unsaved.getByRole('button', { name: 'Keep editing' })
   ).toBeFocused();
   await capture('02a-unsaved-changes');
-  await page
-    .getByRole('alertdialog')
-    .getByRole('button', { name: 'Discard changes' })
-    .click();
+  await unsaved.getByRole('button', { name: 'Discard changes' }).click();
   await expect(sheet).toBeHidden();
   await expect(pot1).toBeFocused();
   expect(await readTrips(page)).toEqual(opened);
@@ -77,7 +82,14 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
   await capture('02-draft-discarded');
 
   await pot1.click();
+  await expect(label).toHaveValue('');
+
+  await label.fill('red float');
   await depth.fill('-3');
+  await expect(depth).toHaveAttribute('aria-invalid', 'true');
+  await expect(depth).toHaveAccessibleDescription('Enter 0 or more feet');
+  await depth.press('Tab');
+  await expect(depth).toHaveAttribute('aria-invalid', 'true');
   await save.click();
   await expect(sheet).toBeVisible();
   await expect(depth).toBeFocused();
@@ -89,7 +101,14 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
   );
   await capture('03-depth-refused');
 
-  await label.fill('red float');
+  await depth.fill('4');
+  await expect(depth).not.toHaveAttribute('aria-invalid');
+  await expect(depth).toHaveAccessibleDescription('');
+  await depth.fill('4 ft');
+  await expect(depth).toHaveAttribute('aria-invalid', 'true');
+  await depth.fill('');
+  await expect(depth).not.toHaveAttribute('aria-invalid');
+  await expect(depth).toHaveAccessibleDescription('');
   await depth.fill('12.5');
   await sheet.getByRole('button', { name: 'Add bait' }).click();
   await sheet.getByLabel('Find or add bait').fill('Chicken');
@@ -157,4 +176,8 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
     'Undo; toast Pot 1 restored; IndexedDB equals the snapshot before delete'
   );
   await capture('08-restored');
+  await pot1.click();
+  await expect(label).toHaveValue('red float');
+  await expect(depth).toHaveValue('12.5');
+  log('reopen the restored Pot 1 with its saved label and depth');
 });

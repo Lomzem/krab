@@ -86,6 +86,7 @@ const store = (
       }))
     )
     .pipe(
+      Effect.tap(() => storage.requestPersistence),
       Effect.catchTag('StorageFailed', (cause) =>
         Effect.fail(
           new DropNotSaved({

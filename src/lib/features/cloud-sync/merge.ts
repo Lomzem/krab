@@ -1,17 +1,62 @@
-import type { Drop, Gear, Kind, Trip } from '#lib/features/trip/index.js';
+import {
+  firstPlacedAt,
+  placementOf,
+  reconcileGear,
+  type Drop,
+  type Gear,
+  type Kind,
+  type Placement,
+  type Trip
+} from '#lib/features/trip/index.js';
+
+const placementsOf = (drop: Drop): readonly Placement[] => [
+  ...(drop.moves ?? []),
+  placementOf(drop)
+];
+
+const placementKey = ({ placedAt, position, noPosition }: Placement) =>
+  [
+    placedAt,
+    position?.lat,
+    position?.lon,
+    position?.accuracyM,
+    noPosition
+  ].join('|');
+
+const byPlacement = (a: Placement, b: Placement) =>
+  a.placedAt - b.placedAt || placementKey(a).localeCompare(placementKey(b));
+
+const withPlacements = (drop: Drop, local: Drop, remote: Drop): Drop => {
+  const own = placementsOf(local);
+  const all = new Map(
+    [...own, ...placementsOf(remote)].map((item) => [placementKey(item), item])
+  );
+  if (all.size === own.length) return drop;
+  const ordered = [...all.values()].sort(byPlacement);
+  const current = ordered.at(-1) ?? placementOf(drop);
+  return { ...drop, ...current, moves: ordered.slice(0, -1) };
+};
 
 const collectedFrom = (drop: Drop, from: Drop): Drop =>
   from.collectedAt === null
     ? { ...drop, collectedAt: null, catch: null }
     : { ...drop, collectedAt: from.collectedAt, catch: from.catch };
 
-const mergeDrop = (local: Drop, remote: Drop): Drop => {
+const mergeCollection = (local: Drop, remote: Drop): Drop => {
   if (local.collectedAt === null) return collectedFrom(local, remote);
   if (local.catch === null && remote.catch !== null) {
     return collectedFrom(local, remote);
   }
   return local;
 };
+
+const mergeDrop = (local: Drop, remote: Drop): Drop =>
+  withPlacements(mergeCollection(local, remote), local, remote);
+
+const mergeGear = (local: Gear, remote: Gear): Gear =>
+  local.code === undefined && remote.code !== undefined
+    ? { ...local, code: remote.code }
+    : local;
 
 const insertBefore = <T>(
   items: readonly T[],
@@ -39,7 +84,11 @@ const unionById = <T extends { id: string }>(
   for (const item of local) {
     if (known.has(item.id)) continue;
     const at = time(item);
-    merged = insertBefore(merged, item, (other) => time(other) > at);
+    merged = insertBefore(
+      merged,
+      item,
+      (other) => time(other) > at || (time(other) === at && other.id > item.id)
+    );
   }
   return merged;
 };
@@ -47,7 +96,7 @@ const unionById = <T extends { id: string }>(
 const firstDrops = (drops: readonly Drop[]) => {
   const first = new Map<string, number>();
   for (const drop of drops) {
-    if (!first.has(drop.gearId)) first.set(drop.gearId, drop.placedAt);
+    if (!first.has(drop.gearId)) first.set(drop.gearId, firstPlacedAt(drop));
   }
   return first;
 };
@@ -85,29 +134,23 @@ const endedAt = (local: Trip, remote: Trip) => {
 };
 
 export const mergeTrips = (local: Trip, remote: Trip): Trip => {
-  const drops = unionById(
-    local.drops,
-    remote.drops,
-    mergeDrop,
-    (drop) => drop.placedAt
-  );
+  const drops = unionById(local.drops, remote.drops, mergeDrop, firstPlacedAt);
   const first = firstDrops(drops);
   const gear = unionById(
     local.gear,
     remote.gear,
-    (mine) => mine,
+    mergeGear,
     (item) => first.get(item.id) ?? Number.MAX_SAFE_INTEGER
   );
   const numbered = renumbered(gear, {
     pot: Math.max(local.next.pot, remote.next.pot),
     net: Math.max(local.next.net, remote.next.net)
   });
-  return {
+  return reconcileGear({
     id: local.id,
     startedAt: Math.min(local.startedAt, remote.startedAt),
     endedAt: endedAt(local, remote),
-    gear: numbered.gear,
-    drops,
-    next: numbered.next
-  };
+    ...numbered,
+    drops
+  });
 };

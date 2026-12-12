@@ -19,8 +19,7 @@
   import {
     activeGear,
     type Drop,
-    type DropAttempt,
-    type DropDetails
+    type DropAttempt
   } from '#lib/features/trip/index.js';
   import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
@@ -55,6 +54,8 @@
     saveKind,
     savedKind
   } from './preferences';
+  import RosterSheet from './RosterSheet.svelte';
+  import type { RosterGear } from './roster.svelte';
   import { TABS, tabOf, type Tab } from './tabs';
 
   const TICK_MS = 15_000;
@@ -63,6 +64,7 @@
 
   const watch = new PositionWatch();
   const water = new OnWater(watch);
+  const roster = water.roster;
   const cloud = CloudSync.fromEnv(water.sync);
   water.observeQueued((pending) => {
     cloud.wrote(pending);
@@ -84,6 +86,11 @@
   let dropButton = $state<HTMLButtonElement>();
   let prepareButton = $state<HTMLButtonElement>();
   let nextOpen = $state(false);
+  let nextTarget = $state.raw<RosterGear | null>(null);
+  let nextOpener: HTMLElement | null = null;
+  let rosterOpen = $state(false);
+  let rosterButton = $state<HTMLButtonElement>();
+  let rosterOpener: HTMLElement | null = null;
   let camera = $state.raw<Camera | null>(null);
   let main = $state<HTMLElement>();
   const scrolls: Record<Tab, number> = { map: 0, gear: 0, trips: 0 };
@@ -105,6 +112,7 @@
   let droppingAgain = $state(false);
   let slowAttempt = $state.raw<DropAttempt | null>(null);
   let dropReplaced = false;
+  const busy = $derived(water.pending !== null);
   const savingAttempt = $derived(water.pending?.attempt ?? null);
   const savingShown = $derived(
     water.pending !== null &&
@@ -114,7 +122,13 @@
   const gearSheet = new GearSheetSession({
     trips: () => (water.trip ? [water.trip, ...water.past] : water.past),
     save: (dropId, edit, nextKind) => water.save(dropId, edit, nextKind),
+    reassign: (dropId, code, swapId) => water.reassign(dropId, code, swapId),
     collect: (dropId) => water.collect(dropId),
+    move: async (dropId) => {
+      const moved = await water.move(dropId);
+      now = Date.now();
+      return moved;
+    },
     remove: (dropId) => water.remove(dropId),
     undoCollect: (dropId, name) => water.undoCollect(dropId, name),
     saving: (dropId) => water.saving(dropId),
@@ -122,7 +136,7 @@
       water.observeStored(observer);
     },
     dropAgain: (dropId) => {
-      if (water.pending) return;
+      if (busy) return;
       now = Date.now();
       droppingAgain = true;
       void water.dropAgain(dropId).then((saved) => {
@@ -148,6 +162,7 @@
       ? activeGear(water.trip, readiness.fix, now, mapFilter.days)
       : null
   );
+  const board = $derived(roster.board(gear));
   const nearest = $derived(gear?.nearest ?? null);
   const panelShown = $derived(
     tab === 'map' ||
@@ -264,8 +279,12 @@
   };
 
   const drop = () => {
+    if (busy || board.allInWater) return;
+    const { selected } = board;
     now = Date.now();
-    void water.drop(kind).then(focusDropAfterSave);
+    void water
+      .drop(selected?.kind ?? kind, selected?.code)
+      .then(focusDropAfterSave);
   };
 
   const restingFocus = () => {
@@ -283,6 +302,7 @@
   const undo = (target: Undo) =>
     water.undo(target).then(async (undone) => {
       if (!undone) return;
+      if (target.action === 'undo-drop') roster.select(target.name);
       await tick();
       restingFocus()?.focus();
     });
@@ -351,8 +371,36 @@
     )
   );
 
-  const nextReturnFocus = () =>
-    prepareButton?.isConnected ? prepareButton : restingFocus();
+  const openPrepare = (
+    target: RosterGear | null,
+    opener: HTMLElement | null
+  ) => {
+    nextTarget = target;
+    nextOpener = opener;
+    nextOpen = true;
+  };
+
+  const openRoster = (opener: HTMLElement) => {
+    rosterOpener = opener;
+    rosterOpen = true;
+  };
+
+  const nextReturnFocus = () => {
+    if (nextOpener?.isConnected) return nextOpener;
+    if (nextTarget) {
+      const row = document.querySelector<HTMLElement>(
+        `[data-roster-code="${CSS.escape(nextTarget.code)}"]`
+      );
+      if (row) return row;
+    }
+    return prepareButton?.isConnected ? prepareButton : restingFocus();
+  };
+
+  const rosterReturnFocus = () => {
+    if (rosterOpener?.isConnected) return rosterOpener;
+    if (rosterButton?.isConnected) return rosterButton;
+    return restingFocus();
+  };
 
   const endReturnFocus = () =>
     endButton?.isConnected ? endButton : restingFocus();
@@ -365,16 +413,16 @@
     if (status.phase === 'error') {
       return {
         label: 'Account, sync failed',
-        dot: 'bg-destructive ring-2 ring-shell-foreground'
+        dot: 'bg-destructive ring-2 ring-shell'
       };
     }
     if (status.phase === 'offline') {
-      return { label: 'Account, offline', dot: 'bg-shell-indicator' };
+      return { label: 'Account, offline', dot: 'bg-warning' };
     }
     if (status.phase === 'syncing' || status.pending > 0) {
-      return { label: 'Account, pending changes', dot: 'bg-shell-indicator' };
+      return { label: 'Account, pending changes', dot: 'bg-action' };
     }
-    return { label: 'Account, synced', dot: 'bg-shell-muted' };
+    return { label: 'Account, synced', dot: 'bg-primary-ink' };
   });
 </script>
 
@@ -398,7 +446,7 @@
             {@attach (node: HTMLButtonElement) => {
               if (item.tab === 'map') mapTabButton = node;
             }}
-            class="relative flex min-h-12 w-full touch-manipulation items-center justify-center px-2 py-1 text-center text-control font-medium text-shell-muted after:absolute after:inset-x-4 after:bottom-0 after:h-0.75 after:rounded-t-sm after:bg-shell-indicator after:opacity-0 compact:min-h-11 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100"
+            class="relative flex min-h-12 w-full touch-manipulation items-center justify-center px-1 py-1 text-center text-control font-medium text-shell-muted after:absolute after:inset-x-4 after:bottom-0 after:h-0.75 after:rounded-t-sm after:bg-shell-indicator after:opacity-0 compact:min-h-11 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100"
           >
             {item.name}
           </TabsTab>
@@ -408,7 +456,7 @@
         {@attach (node: HTMLButtonElement) => {
           accountButton = node;
         }}
-        class="relative flex w-12 flex-none touch-manipulation items-center justify-center text-shell-muted {FOCUS_SHELL} {PRESS} active:bg-shell-press"
+        class="relative flex w-12 flex-none touch-manipulation items-center justify-center border-l border-border text-shell-muted {FOCUS_SHELL} {PRESS} active:bg-shell-press"
         aria-label={account.label}
         onclick={() => {
           accountOpen = true;
@@ -476,9 +524,12 @@
         {:else if water.load === 'ready'}
           <GearList
             {gear}
+            {board}
             compass={$compass}
             onopen={opensFrom('list')}
-            canEnd={water.pending === null}
+            onprepare={openPrepare}
+            onmanage={openRoster}
+            canEnd={!busy}
             onend={() => {
               endOpen = true;
             }}
@@ -486,6 +537,9 @@
             onviewended={() => void viewEndedTrip()}
             attachEndButton={elementRef<HTMLButtonElement>((element) => {
               endButton = element;
+            })}
+            attachRosterButton={elementRef<HTMLButtonElement>((element) => {
+              rosterButton = element;
             })}
             bind:heading={gearHeading}
           />
@@ -501,6 +555,7 @@
       {#if tab === 'trips' && water.load !== 'opening'}
         <PastTrips
           bind:this={pastTrips}
+          active={water.trip}
           past={water.past}
           failed={water.load === 'failed'}
           bind:selected={pastTripId}
@@ -526,6 +581,7 @@
   <GearSheet
     session={gearSheet}
     {now}
+    {roster}
     denied={readiness.status.kind === 'denied'}
     returnFocus={sheetReturnFocus}
     notice={water.notice}
@@ -549,18 +605,25 @@
 
   <NextDropSheet
     open={nextOpen}
+    target={nextTarget}
     bind:kind
-    details={water.next.details}
-    prepared={water.next.ready}
+    {...roster.prepare(nextTarget)}
     baits={nextBaits}
-    onsave={(details: DropDetails) => water.next.save(details)}
-    onclear={() => {
-      water.next.clear();
-    }}
     onclose={() => {
       nextOpen = false;
     }}
     returnFocus={nextReturnFocus}
+    notice={water.notice}
+  />
+
+  <RosterSheet
+    open={rosterOpen}
+    {roster}
+    slots={board.slots}
+    onclose={() => {
+      rosterOpen = false;
+    }}
+    returnFocus={rosterReturnFocus}
     notice={water.notice}
   />
 
@@ -578,7 +641,7 @@
 
   <footer
     class={[
-      'grid grid-cols-1 border-t-2 border-seam bg-card',
+      'grid grid-cols-1 border-t border-border bg-card',
       !dockShown && 'hidden',
       !panelShown && 'pb-[env(safe-area-inset-bottom,0px)]'
     ]}
@@ -601,20 +664,26 @@
           <section aria-label="Drop gear">
             <DropControl
               bind:kind
+              {board}
               attachButton={elementRef<HTMLButtonElement>((element) => {
                 dropButton = element;
               })}
               denied={readiness.status.kind === 'denied'}
               finding={water.notice !== null &&
                 readiness.status.kind === 'finding'}
-              busy={water.pending !== null}
-              prepared={water.next.ready}
+              {busy}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
                 prepareButton = element;
               })}
               ondrop={drop}
               onprepare={() => {
-                nextOpen = true;
+                openPrepare(board.selected, prepareButton ?? null);
+              }}
+              onselect={(code: string) => {
+                roster.select(code);
+              }}
+              onopengear={() => {
+                void switchTo('gear');
               }}
             />
           </section>

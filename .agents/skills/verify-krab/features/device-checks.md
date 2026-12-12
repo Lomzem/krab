@@ -1,21 +1,26 @@
 # Physical iPhone checks
 
-Run these checks on the intended iPhone and iOS version, including the Home Screen app. Record device/OS, build identity, steps, observed outcome and remaining gaps. Linux WebKit emulation does not establish these behaviors.
+Use Safari and the Home Screen app on the target iPhone. Record device, OS, build, steps, results and gaps. Keep real positions and trips out of shared evidence.
 
-- **Home Screen install:** add Krab to the Home Screen and launch it. Check the installed presentation, safe areas and that it opens on Map.
-- **Storage retention and eviction:** save fictional gear, close and reopen Krab, then relaunch offline and after a day unused. Check that the stored trip remains. Record any eviction; storage eviction remains an operating-system limitation that emulation cannot show.
-- **Location:** allow and deny the native prompt, follow the Settings recovery guidance, and verify real fix delivery after returning to Krab. Use fictional data in any shared evidence.
-- **Compass:** with the motion permission undecided, the first tap shows the iOS prompt once and Krab never asks before a tap. Deny shows the visible `Motion access off` beside the capsule, keeps arrows north-up and reopens off without a prompt. After a later grant in Settings, return to Krab while `Motion access off` still shows: the first tap turns the compass off and clears `Motion access off`, and the second tap requests access and turns the compass on without a reload. Record both taps. Turn on the spot and check the nearest card, Gear list and sheet arrows; the map stays north-up with a heading cone. Check landscape both ways, calibration near magnetic interference, app-switch resume without a prompt, and remembered on after reopening. If iOS requires permission again, it stays paused until a tap.
-- **Catch entry:** exercise the virtual keypad, rapid stepper taps and typed multi-digit counts. Check native double-tap/pinch behavior, reachable Save, and stable controls while the keyboard is open.
-- **WCAG 2.2 AA on the device:** captured narrow widths and CSS zoom are partial layout evidence only. Check each of these:
-  - **Wet-hand gestures:** with wet fingers, Drop, Collect, the steppers and sheet buttons work by single taps; no action needs a drag, pinch or path gesture; a swipe down closes only a clean sheet.
-  - **Text resize (1.4.4):** set Safari's page text size to 200 percent and check that no content or control is lost. Record this result separately from native zoom.
-  - **Reflow (1.4.10):** at a 320 CSS px wide viewport, content reads without scrolling in two directions, and no content or control is lost. Record this result separately from native zoom.
-  - **Native zoom:** pinch-zoom Safari to 200 percent and check that no content or control is lost, and that map gestures do not trap the page. Pinch-zoom does not prove text resize or reflow.
-  - **Text spacing (1.4.12):** apply all four WCAG 2.2 values together, for example through a bookmarklet: line height at least 1.5 times the font size, spacing after paragraphs at least 2 times the font size, letter spacing at least 0.12 times the font size and word spacing at least 0.16 times the font size. Check that no UI copy clips or overlaps and that every control stays visible and usable. Record the values used.
-  - **Native Back:** the iOS back swipe and Safari Back close an open sheet first, ask `Unsaved changes` for a dirty sheet, and leave history consistent.
-  - **VoiceOver:** names, roles and states of tabs, map controls, gear pins and groups, the Messages toast, sheets and confirmations; one announcement per message; focus order and focus return after each sheet and confirmation. As each sheet opens, VoiceOver moves focus into it and can scroll its content; check that this focus move never swipe-dismisses the sheet or discards its changes.
-  - **Dynamic Type:** at the largest accessibility text sizes, the dock, sheets and confirmations reflow without clipping and keep every control reachable.
-  - **Reduced motion:** with Reduce Motion on, sheets and toasts appear at once.
-- **Offline and updates:** after one online load, close and relaunch without signal. Deploy a new build while Krab is open; it should take over only after every page closes. Check this in the Home Screen app as well as Safari.
-- **Screen on:** during an active visible trip, check that a supported wake lock keeps the screen on, reacquires when appropriate and releases when the trip ends or the app hides. API absence or refusal must still permit dropping gear.
+## Field use
+
+- Install from Safari. Launch from the Home Screen. Check Map, safe areas and installed presentation.
+- Save fictional gear. Check the trip after closing and reopening, offline after one online load and after a day unused. Record eviction. During an authorized update, keep Krab open. Check that the new build takes over only after all pages close.
+- Allow and deny location. Follow the Settings recovery steps and confirm a real fix on return.
+- Start with motion permission undecided. Expect a single prompt only on tap. After denial, check `Motion access off`, north-up arrows and reopening without a prompt. In a separate attempt, grant in Settings while the denial still shows. Record both taps on return. The first clears the denial and turns Compass off. The second requests access and turns it on without a reload.
+- Turn in place. Check the nearest card, list and sheet arrows against your heading and the cone on a north-up map. Test both landscape orientations, magnetic interference, calibration, app switching and reopening. Check that remembered on resumes without prompting or waits for a tap if permission expired.
+- During a visible trip, verify the screen actually stays on when supported. Check release on hiding or ending, and reacquisition on return to an active trip. If unavailable or refused, check that Drop still works.
+- Check legibility in glare and low light. With wet fingers, test single taps on Drop, Collect, steppers and sheet controls. Check that no action requires a drag, pinch or path gesture. Test rapid taps, native double-tap and multi-digit catch entry with the keyboard open. Check for stable controls and reachable Save.
+- Check that a downward swipe closes only a clean sheet. Check the iOS back swipe and Safari Back, including history after dismissal. Expect confirmation for unsaved edits. During a pending Save, check immediate dismissal and the saved result.
+
+## Accessibility
+
+Check each separately. Narrow captures and CSS enlargement give only partial evidence.
+
+- **Text resize** (1.4.4). Set Safari text to 200%. Check for lost content or controls.
+- **Reflow** (1.4.10). At 320 CSS px wide, check for lost content, unreachable controls or scrolling in two directions.
+- **Native zoom**. Pinch to 200%. Check content and controls, including whether map gestures trap the page.
+- **Text spacing** (1.4.12). Apply all four minimums together in multiples of font size. Use 1.5 for line height, 2 after paragraphs, 0.12 between letters and 0.16 between words. Record values and check for clipping, overlap and unusable controls.
+- **VoiceOver**. Check names, roles and states for tabs, map controls, pins, groups, Messages, sheets and confirmations. Expect one announcement per message. Check focus order, entry and return. Scroll each sheet and check that moving focus never dismisses it or loses edits.
+- **Dynamic Type**. At maximum accessibility sizes, check dock, sheets and confirmations for clipping and unreachable controls.
+- **Reduce Motion**. Check that sheets and toasts appear immediately.
