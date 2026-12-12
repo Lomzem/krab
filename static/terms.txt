@@ -1,0 +1,18 @@
+Krab terms of use
+
+Krab helps you record crab pots, nets, drop locations and catches.
+Use your own account and record only information you have permission
+to store.
+
+Krab can work without an account. If you sign in, Krab syncs trips
+already in your browser with your account. A device can lose local data
+if you clear site data or the browser removes it. If you rely on a
+backup, check that Account shows Synced before clearing site data.
+
+Positions and maps can be inaccurate or unavailable. Use appropriate
+navigation equipment and check local fishing rules before you go.
+
+Read the privacy notice and data deletion instructions at
+https://krab.lomzem.dev/privacy.txt
+
+For questions about Krab, email lawjaylee1+krab@gmail.com.

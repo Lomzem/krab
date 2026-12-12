@@ -1,0 +1,50 @@
+Krab privacy notice
+
+How to request deletion of your data
+
+To delete your Krab account, cloud trips and associated data, including
+data received from Facebook, email lawjaylee1+krab@gmail.com from your
+Krab account email address. Use the subject "Delete my Krab data".
+You can also request deletion of just your Facebook data. Never send
+passwords or sign-in codes. Use the same address for privacy questions.
+
+To remove Krab's access to Facebook, open Apps and Websites in Facebook
+settings and remove Krab. To request deletion of data Krab already holds,
+follow the email instructions above.
+
+What Krab stores
+
+Krab saves trips and settings in your browser. With location permission,
+Krab shows your position and can save the coordinates of each gear drop.
+You can record drops without a position.
+
+Sign-in is optional. Clerk handles email codes and sign-in through Google
+or Facebook. Clerk uses the account ID, basic profile and email address
+the provider shares to identify you. Krab remembers your email in this
+browser and uses your Krab account ID to sync trips.
+
+When you sign in, Krab backs up existing and new trips to Convex and
+restores trips saved to that account. Trips can include precise drop
+locations, times, gear, bait, depth, notes and catch counts.
+
+Signing out stops sync and leaves trips on the device. Someone using
+the same browser can see those trips and sync them to another account.
+Use separate browser profiles on shared devices.
+
+Hosting and maps
+
+Cloudflare serves Krab. OpenFreeMap supplies map tiles. Both services
+receive your IP address when your browser connects. Tile requests can
+reveal the area you view. Krab draws your position and gear markers on
+your device without sending their coordinates to OpenFreeMap.
+
+Removing trips and local copies
+
+To delete one trip, open Past trips, choose the trip, select Delete trip
+and confirm. For a cloud copy, stay signed in and online until Account
+shows Synced. Convex keeps a deletion record with the account and trip IDs
+to prevent an older copy from restoring the trip.
+
+To remove local copies, sign out and clear site data for krab.lomzem.dev
+in each browser where you used Krab. This removes unsynced trips and
+settings. Cloud copies remain until you delete them separately.
