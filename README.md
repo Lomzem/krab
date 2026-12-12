@@ -68,7 +68,7 @@ Both are public identifiers that ship in the bundle. When either is empty, the b
 
 Set up the free tiers once:
 
-1. **Clerk.** Create an application. Under **User & authentication**, turn on **Email address** with **Email verification code** for sign-in and sign-up, and turn off passwords, usernames, phone numbers and social connections, so a sign-up needs only the email and its code. Under **Integrations**, activate **Convex**; it creates the `convex` JWT template. Copy the publishable key and the Frontend API URL (the JWT issuer domain).
+1. **Clerk.** Create an application. Under **User & authentication**, turn on **Email address** with **Email verification code** for sign-in and sign-up, and turn off passwords, usernames, phone numbers and social connections, so a sign-up needs only the email and its code. Under **Integrations**, activate **Convex**. This sets the audience (`aud`) of the Clerk session token to `convex`. Krab uses that token directly. Copy the publishable key and the Frontend API URL (the JWT issuer domain).
 2. **Convex.** Run `bunx convex dev` once, sign in, create a project, and let it push `convex/` and generate the ignored `convex/_generated/`. In the Convex dashboard, set the deployment environment variable `CLERK_JWT_ISSUER_DOMAIN` to the Clerk Frontend API URL. Run `bunx convex deploy` for production and use that deployment URL.
 3. Put both values in `.env` (local) and the Cloudflare build environment, then rebuild.
 

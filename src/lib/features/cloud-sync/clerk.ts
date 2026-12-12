@@ -37,8 +37,6 @@ type Loaded = {
   codeOf: (cause: unknown) => string | null;
 };
 
-const CONVEX_TEMPLATE = 'convex';
-
 const PROBLEMS: Record<string, AuthProblem> = {
   form_identifier_not_found: 'email',
   form_param_format_invalid: 'email',
@@ -212,10 +210,7 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
       Effect.flatMap(load, (loaded) =>
         call(
           loaded,
-          async () =>
-            (await loaded.clerk.session?.getToken({
-              template: CONVEX_TEMPLATE
-            })) ?? null
+          async () => (await loaded.clerk.session?.getToken()) ?? null
         )
       )
   };

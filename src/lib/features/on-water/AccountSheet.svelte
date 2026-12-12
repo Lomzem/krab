@@ -206,6 +206,7 @@
           aria-describedby={problem ? PROBLEM_ID : undefined}
         />
       {/if}
+      <div id="clerk-captcha"></div>
       {#if problem}
         <p id={PROBLEM_ID} class={PROBLEM} role="alert">
           {step === 'email' && problem === 'failed'
