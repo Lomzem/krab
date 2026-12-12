@@ -2,17 +2,26 @@
 
 @import 'tailwindcss';
 
+@font-face {
+  font-family: 'Inter Variable';
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2')
+    format('woff2');
+}
+
 @custom-variant compact (@media (max-height: 26rem));
 @custom-variant short-map (@container map (max-height: 26rem));
 @custom-variant landscape-map (@container map (max-height: 18.5rem));
 @custom-variant tiny-map (@container map (max-height: 13rem));
 
 @theme inline {
-  --font-sans:
-    'Atkinson Hyperlegible Next', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
+  --color-provider: #f2f2f2;
+  --color-provider-foreground: #1f1f1f;
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary-ink: var(--primary-ink);
@@ -33,6 +42,7 @@
   --color-destructive: var(--destructive);
   --color-mark: var(--mark);
   --color-scrim: var(--scrim);
+  --color-overlay: var(--overlay);
   --color-warning: var(--warning);
   --color-position: var(--position);
   --color-ring-map: var(--ring-map);
@@ -63,12 +73,14 @@
   --text-sm--line-height: 1.25rem;
   --text-base: 1rem;
   --text-base--line-height: 1.375rem;
-  --text-control: 1.0625rem;
+  --text-control: max(17px, 1.0625rem);
   --text-control--line-height: 1.375rem;
   --text-title: 1.25rem;
   --text-title--line-height: 1.5rem;
-  --text-display: 1.5rem;
-  --text-display--line-height: 1.75rem;
+  --text-title--letter-spacing: -0.02em;
+  --text-display: 1.75rem;
+  --text-display--line-height: 2rem;
+  --text-display--letter-spacing: -0.035em;
   --spacing-gap: 0.5rem;
   --spacing-edge: 0.75rem;
   --spacing-section: 1rem;
@@ -79,93 +91,83 @@
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
   --radius: 0.5rem;
-  --background: #f7f7f5;
-  --foreground: #111917;
+  --background: #f4f4f2;
+  --foreground: #111315;
   --card: #ffffff;
-  --action: #c2410c;
+  --action: #bf3a08;
   --action-foreground: #ffffff;
-  --primary: #132a24;
+  --primary: var(--foreground);
   --primary-foreground: #ffffff;
-  --primary-ink: #15473a;
-  --inverse: #13201c;
-  --inverse-foreground: #f7f8f7;
+  --primary-ink: #146c5b;
+  --inverse: #1e2228;
+  --inverse-foreground: #f4f5f7;
   --inverse-action: #ffad85;
-  --secondary: #f0f2f1;
-  --secondary-foreground: #111917;
-  --muted: #eaedec;
-  --muted-foreground: #4b5954;
-  --accent: #e8f1ee;
-  --accent-foreground: #123b30;
-  --border: #d4dbd8;
-  --input: #72807a;
+  --secondary: #e9e9e5;
+  --secondary-foreground: var(--foreground);
+  --muted: #efefec;
+  --muted-foreground: #525860;
+  --accent: #e8eefc;
+  --accent-foreground: #1d4ed8;
+  --border: #d8d8d2;
+  --input: #80817c;
   --ring: #1d4ed8;
   --destructive: #b91c1c;
   --mark: #a3256f;
-  --scrim: #000000;
+  --scrim: #111315;
+  --overlay: color-mix(in srgb, var(--scrim) 36%, transparent);
   --warning: #9a5000;
   --position: #1d4ed8;
   --ring-map: #0b3a8f;
   --ring-map-separator: #ffffff;
-  --map-ink: #111917;
-  --map-muted: #4b5954;
+  --map-ink: var(--foreground);
+  --map-muted: var(--muted-foreground);
   --map-paper: #ffffff;
-  --map-sea: #c7dee3;
+  --map-sea: #cfe2ec;
   --map-alert: #b91c1c;
   --map-selected: #a3256f;
-  --map-gear: #c2410c;
-  --map-stone: #f7f7f5;
-  --map-evergreen: #15473a;
+  --map-gear: var(--action);
+  --map-stone: var(--background);
+  --map-evergreen: var(--primary-ink);
   --shell: #ffffff;
-  --shell-foreground: #111917;
-  --shell-muted: #4b5954;
-  --shell-indicator: #111917;
-  --shell-press: #eaedec;
-  --seam: #d4dbd8;
-  --selection: #f6c9b6;
-  --scrollbar: #a9b7b0;
+  --shell-foreground: var(--foreground);
+  --shell-muted: var(--muted-foreground);
+  --shell-indicator: var(--foreground);
+  --shell-press: var(--secondary);
+  --seam: var(--border);
+  --selection: #c9dcff;
+  --scrollbar: #a9abae;
   --motion-receipt-in: 180ms;
   --motion-press: 90ms;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0b100e;
-    --foreground: #f2f5f3;
-    --card: #121917;
-    --action: #f06a32;
-    --action-foreground: #140904;
-    --primary: #e8f0ec;
-    --primary-foreground: #0b1210;
-    --primary-ink: #8fd4bc;
-    --inverse: #1e302a;
-    --inverse-foreground: #f2f5f3;
-    --inverse-action: #ffad85;
-    --secondary: #18221f;
-    --secondary-foreground: #f2f5f3;
-    --muted: #1c2723;
-    --muted-foreground: #99aba4;
-    --accent: #142e26;
-    --accent-foreground: #c6e9dc;
-    --border: #26342f;
-    --input: #5d7169;
+    --background: #0b0c0e;
+    --foreground: #f4f5f7;
+    --card: #15181c;
+    --action: #ff6a2b;
+    --action-foreground: #120905;
+    --primary-foreground: #0b0c0e;
+    --primary-ink: #3cc7a6;
+    --inverse: #30363f;
+    --secondary: #242930;
+    --muted: #1e2228;
+    --muted-foreground: #a4acb8;
+    --accent: #1d2b3e;
+    --accent-foreground: #75b7ff;
+    --border: #2c323a;
+    --input: #737d8b;
     --ring: #7fb0ff;
-    --destructive: #ff8580;
+    --destructive: #ff8383;
     --mark: #f08ccb;
+    --scrim: #000000;
+    --overlay: color-mix(in srgb, var(--scrim) 64%, transparent);
     --warning: #fbbf24;
-    --map-ink: #f2f5f3;
-    --map-muted: #99aba4;
-    --map-sea: #162926;
-    --map-gear: #f06a32;
-    --map-stone: #121917;
-    --map-evergreen: #8fd4bc;
-    --shell: #121917;
-    --shell-foreground: #f2f5f3;
-    --shell-muted: #99aba4;
-    --shell-indicator: #f2f5f3;
-    --shell-press: #1c2723;
-    --seam: #26342f;
-    --selection: #5a3324;
-    --scrollbar: #3e584e;
+    --map-sea: #112230;
+    --map-stone: var(--card);
+    --shell: #0f1114;
+    --selection: #274766;
+    --scrollbar: #58616d;
   }
 }
 
@@ -187,7 +189,7 @@
 body {
   background: var(--background);
   color: var(--foreground);
-  caret-color: var(--action);
+  caret-color: var(--ring);
   scrollbar-color: var(--scrollbar) transparent;
 }
 

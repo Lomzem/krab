@@ -1,3 +1,15 @@
+<script module lang="ts">
+  import type { Layer } from './pin-chip';
+
+  export const PIN_TONES: Record<Layer, string> = {
+    'in-water':
+      'border-solid border-map-stone bg-map-gear font-bold text-action-foreground',
+    collected:
+      'border-dashed border-map-evergreen bg-map-stone font-semibold text-map-evergreen',
+    past: 'border-dotted border-map-muted bg-map-stone font-semibold text-map-muted'
+  };
+</script>
+
 <script lang="ts">
   import { PIN_FOCUS } from '#lib/shared/control-states.js';
   import DayMarker from './DayMarker.svelte';
@@ -7,8 +19,7 @@
     MARK_SIZE,
     nameWidth,
     SELECTED_RING,
-    type ChipFace,
-    type Layer
+    type ChipFace
   } from './pin-chip';
   import UncollectedMark from './UncollectedMark.svelte';
 
@@ -24,13 +35,6 @@
     selected?: boolean;
   } = $props();
 
-  const LOOK: Record<Layer, string> = {
-    'in-water':
-      'border-solid border-map-paper bg-map-gear text-sm text-action-foreground shadow-md',
-    collected:
-      'border-dashed border-map-evergreen bg-map-stone text-sm text-map-evergreen outline-2 outline-map-paper',
-    past: 'border-dotted border-map-muted bg-map-stone/85 text-sm text-map-muted'
-  };
   const PAD: Record<Layer, string> = {
     'in-water': 'p-1',
     collected: 'py-0.5 pr-1 pl-0.5',
@@ -42,10 +46,10 @@
 
 <span
   class={[
-    'relative inline-flex items-center gap-0.5 rounded-md border-2 leading-none font-semibold whitespace-nowrap tabular-nums',
-    LOOK[face.layer],
+    'relative inline-flex items-center gap-0.5 rounded-md border-2 text-sm leading-none whitespace-nowrap tabular-nums',
+    PIN_TONES[face.layer],
     face.mark === null ? 'p-0.5' : PAD[face.layer],
-    joined && 'rounded-r-none',
+    joined ? 'rounded-r-none' : 'shadow-sm',
     selected && SELECTED_RING,
     ring && PIN_FOCUS
   ]}

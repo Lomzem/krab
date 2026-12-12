@@ -445,6 +445,7 @@ test("a fix that goes stale under a drop's Undo toast says Finding position on D
 test('a touch on the nearest gear opens that gear even when a new fix makes other gear nearest before release', async ({
   page
 }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
   const sheet = page.getByRole('dialog');
   const nearest = page.getByRole('button', { name: /^Nearest gear: / });
   const pot2Pos = { ...MADE_UP_SEA, latitude: MADE_UP_SEA.latitude + 0.002 };
@@ -471,6 +472,9 @@ test('a touch on the nearest gear opens that gear even when a new fix makes othe
   const afterToast = new Date(PAUSED.getTime() + 8001);
   await deliverFix(page, nearPot1, afterToast);
   await expect(nearest).toContainText('Pot 1');
+  await expect(nearest.getByText(/^Nearest(?: ·)?$/)).toBeInViewport({
+    ratio: 1
+  });
 
   const box = await nearest.boundingBox();
   expect(box).not.toBeNull();

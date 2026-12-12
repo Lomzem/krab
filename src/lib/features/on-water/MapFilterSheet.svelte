@@ -3,9 +3,8 @@
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
   import Icon from '#lib/shared/Icon.svelte';
   import type { DaySelection } from '#lib/features/trip/index.js';
-  import { FOCUS } from '#lib/shared/control-states.js';
+  import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
-  import { DAY_CHOICE } from './controls';
   import GearIcon from './GearIcon.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import { DEFAULT_MAP_FILTER, type MapFilter } from './map-filter';
@@ -36,16 +35,22 @@
   } = $props();
 
   const choiceClass =
-    'relative flex min-h-14 touch-manipulation items-center gap-3 rounded-xl border border-border bg-card px-3 text-base font-medium has-data-checked:border-primary-ink has-data-checked:bg-accent';
-  const overlayClass = `peer absolute inset-0 size-full cursor-pointer rounded-control ${FOCUS}`;
+    'relative flex min-h-14 touch-manipulation items-center gap-3 bg-secondary px-3.5 py-2 text-base font-medium text-foreground has-data-checked:bg-accent has-data-checked:text-accent-foreground';
+  const overlayClass = `peer absolute inset-0 size-full cursor-pointer ${FOCUS_INSET}`;
+  const dayChoiceClass = `relative flex min-h-12 cursor-pointer touch-manipulation items-center justify-center gap-1 rounded-lg px-2 text-center text-base font-medium text-muted-foreground data-checked:bg-primary data-checked:font-semibold data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground ${FOCUS_INSET} ${PRESS}`;
 </script>
 
 <Sheet {open} {onclose} {returnFocus}>
   {#snippet title()}Map filter{/snippet}
 
   <fieldset>
-    <legend class="mb-3 text-base font-semibold">Also show</legend>
-    <div class="grid gap-2">
+    <legend
+      class="mb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase"
+      >Also show</legend
+    >
+    <div
+      class="divide-y divide-border overflow-hidden rounded-xl border border-border"
+    >
       <div class={choiceClass}>
         <Checkbox
           class={overlayClass}
@@ -95,7 +100,7 @@
           aria-labelledby="{TITLE_ID}-time"
         />
         <span
-          class="pointer-events-none rounded bg-map-ink px-1 text-xs leading-tight font-semibold text-map-stone tabular-nums"
+          class="pointer-events-none rounded bg-map-stone px-1.5 py-0.5 text-xs leading-tight font-semibold text-map-ink tabular-nums outline-1 outline-border"
           aria-hidden="true">2 h 5 min</span
         >
         <span id="{TITLE_ID}-time" class="pointer-events-none flex-1"
@@ -107,12 +112,15 @@
   </fieldset>
 
   {#if multiDay}
-    <div class="mt-6">
-      <p id="{TITLE_ID}-days" class="mb-3 text-base font-semibold">
+    <div class="mt-5">
+      <p
+        id="{TITLE_ID}-days"
+        class="mb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase"
+      >
         Days on this trip
       </p>
       <RadioGroup
-        class="grid grid-cols-3 gap-2"
+        class="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1 ring-1 ring-border/80 ring-inset"
         aria-labelledby="{TITLE_ID}-days"
         name="map-filter-days"
         bind:value={
@@ -120,7 +128,7 @@
         }
       >
         {#each DAY_CHOICES as choice (choice.days)}
-          <Radio value={choice.days} class="{DAY_CHOICE} {FOCUS}">
+          <Radio value={choice.days} class={dayChoiceClass}>
             {choice.name}
             <SelectedCheck shown={filter.days === choice.days} />
           </Radio>
@@ -136,9 +144,9 @@
 
 {#snippet check()}
   <span
-    class="pointer-events-none flex size-7 items-center justify-center rounded-md border-2 border-input text-transparent peer-data-checked:border-primary peer-data-checked:bg-primary peer-data-checked:text-primary-foreground"
+    class="pointer-events-none flex size-6 items-center justify-center rounded-md border-2 border-input bg-card text-transparent peer-data-checked:border-primary peer-data-checked:bg-primary peer-data-checked:text-primary-foreground"
     aria-hidden="true"
   >
-    <Icon name="check" size={20} />
+    <Icon name="check" size={16} />
   </span>
 {/snippet}

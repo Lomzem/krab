@@ -1,9 +1,8 @@
 import { expect, it } from 'vitest';
 import {
-  baitChips,
   baitChoices,
   baitMatches,
-  chosenBait,
+  savedBait,
   type BaitChoice
 } from './bait-options';
 
@@ -82,59 +81,39 @@ it('matches case, whitespace and Unicode variants as one bait without folding di
   ]);
 });
 
-it("chips show three ranked baits and keep the drop's own older bait", () => {
-  const choices = baitChoices(
-    [
-      trip('past', [
-        ['p1', 1, 'Squid'],
-        ['p2', 2, 'Herring'],
-        ['p3', 3, 'Chicken'],
-        ['p4', 4, 'Turkey']
-      ])
-    ],
-    'new'
+const choices = [
+  choice('Fish heads'),
+  choice('Chicken'),
+  choice('Catfish'),
+  choice('Fish')
+];
+
+it('offers every other bait in trip order until typing narrows the list', () => {
+  expect(baitMatches(choices, '', false)).toEqual(choices);
+  expect(labels(baitMatches(choices, 'chicken', false))).toEqual([
+    'Fish heads',
+    'Catfish',
+    'Fish'
+  ]);
+  expect(labels(baitMatches(choices, 'Fish', true))).toEqual([
+    'Fish heads',
+    'Catfish'
+  ]);
+  expect(labels(baitMatches(choices, ' fish   h', true))).toEqual([
+    'Fish heads'
+  ]);
+  expect(labels(baitMatches(choices, ' FISH  HEADS ', true))).toEqual([
+    'Fish heads'
+  ]);
+  expect(baitMatches(choices, 'Eel', true)).toEqual([]);
+  expect(baitMatches(choices, '  ', true)).toEqual(choices);
+});
+
+it('preserves existing spelling, reuses saved spelling, and accepts new bait directly', () => {
+  expect(savedBait('fish heads', 'Fish  HEADS', choices)).toBe('Fish  HEADS');
+  expect(savedBait(' FISH   HEADS ', '', choices)).toBe('Fish heads');
+  expect(savedBait('  Fish   frames! ', 'Chicken', choices)).toBe(
+    'Fish frames!'
   );
-
-  expect(labels(baitChips(choices, ''))).toEqual([
-    'Turkey',
-    'Chicken',
-    'Herring'
-  ]);
-  expect(labels(baitChips(choices, 'squid'))).toEqual([
-    'Turkey',
-    'Chicken',
-    'Herring',
-    'squid'
-  ]);
-  expect(labels(baitChips(choices, 'CHICKEN'))).toEqual([
-    'Turkey',
-    'CHICKEN',
-    'Herring'
-  ]);
-  expect(labels(baitChips([], ''))).toEqual([]);
-});
-
-it('offers Add only when no saved bait matches the typed text ignoring case and spacing', () => {
-  const choices = [
-    choice('Fish heads'),
-    choice('Fish'),
-    choice('Chicken'),
-    choice('Catfish')
-  ];
-
-  expect(baitMatches(choices, '  FISH ')).toEqual({
-    matches: [choice('Fish'), choice('Fish heads'), choice('Catfish')],
-    add: null
-  });
-  expect(baitMatches(choices, ' fish   h')).toEqual({
-    matches: [choice('Fish heads')],
-    add: 'fish h'
-  });
-  expect(baitMatches(choices, 'Eel')).toEqual({ matches: [], add: 'Eel' });
-  expect(baitMatches(choices, '  ')).toEqual({ matches: choices, add: null });
-});
-
-it('keeps the saved spelling when the picked bait is the same one', () => {
-  expect(chosenBait('chicken  necks', 'Chicken necks')).toBe('chicken  necks');
-  expect(chosenBait('Chicken', '  Fish   heads ')).toBe('Fish heads');
+  expect(savedBait('  ', 'Chicken', choices)).toBe('');
 });

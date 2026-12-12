@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '@ui-sdk/svelte/button';
   import { onMount, tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
@@ -8,9 +9,9 @@
     CloudSync,
     Provider
   } from '#lib/features/cloud-sync/index.js';
+  import { FOCUS, PRESS } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
-  import UiSeparator from '#lib/shared/ui/UiSeparator.svelte';
   import { PROBLEM } from './controls';
   import Sheet from './Sheet.svelte';
 
@@ -25,9 +26,9 @@
   type Busy = 'send' | 'verify' | Provider | 'sign-out' | null;
   type Problem = AuthProblem | 'no-email' | 'short-code' | 'send-failed';
 
-  const SIGN_IN: Record<Provider, string> = {
-    google: 'Continue with Google',
-    facebook: 'Continue with Facebook'
+  const SIGN_IN: Record<Provider, { label: string; mark: string }> = {
+    google: { label: 'Continue with Google', mark: '/icons/google.png' },
+    facebook: { label: 'Continue with Facebook', mark: '/icons/facebook.svg' }
   };
 
   const PROBLEMS: Record<Problem, string> = {
@@ -170,54 +171,80 @@
     await focus(EMAIL_ID);
   };
 
-  const label = 'text-sm font-medium text-muted-foreground';
+  const label = 'text-base font-semibold';
 </script>
 
 <Sheet
   {open}
   {onclose}
   {returnFocus}
-  footer={status.kind === 'unconfigured' ? undefined : actions}
+  footer={status.kind === 'signed-in' || step === 'code' ? actions : undefined}
 >
   {#snippet title()}Account{/snippet}
 
   {#if status.kind === 'unconfigured'}
     <p class="text-base text-muted-foreground">Cloud sync unavailable</p>
   {:else if status.kind === 'signed-in'}
-    <dl class="grid gap-4">
+    <dl class="grid gap-5">
       <div class="grid gap-1">
-        <dt class={label}>Email</dt>
-        <dd class="text-base font-medium break-all">{status.email}</dd>
+        <dt class="text-sm font-medium text-muted-foreground">Email</dt>
+        <dd class="text-control font-semibold break-all">{status.email}</dd>
       </div>
-      <div class="grid gap-1">
-        <dt class={label}>Sync</dt>
-        <dd class="text-base font-medium" role="status">{syncText}</dd>
+      <div
+        class="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-4"
+      >
+        <dt class="text-base text-muted-foreground">Sync</dt>
+        <dd class="text-base font-semibold" role="status">{syncText}</dd>
       </div>
     </dl>
   {:else}
-    <form id={FORM_ID} class="grid gap-3" onsubmit={submit} novalidate>
+    <form
+      id={FORM_ID}
+      class="mx-auto grid max-w-md gap-3"
+      onsubmit={submit}
+      novalidate
+    >
       {#if step === 'email'}
         {#if cloud.providers.length > 0}
-          <div class="grid gap-2">
+          <div class="mb-3 grid gap-3">
             {#each cloud.providers as provider (provider)}
-              <UiButton
+              <Button
                 type="button"
-                variant="accent-outline"
+                class={[
+                  'flex min-h-13 touch-manipulation items-center justify-center gap-2.5 rounded-control bg-provider px-3 py-3 text-control font-medium text-provider-foreground not-aria-disabled:hover:brightness-95 not-aria-disabled:active:brightness-90 aria-disabled:opacity-60',
+                  FOCUS,
+                  PRESS
+                ]}
                 aria-disabled={busy !== null}
                 onclick={() => void social(provider)}
-                >{busy === provider
-                  ? 'Signing in'
-                  : SIGN_IN[provider]}</UiButton
               >
+                <img
+                  src={SIGN_IN[provider].mark}
+                  alt=""
+                  width="20"
+                  height="20"
+                  class="size-5 shrink-0 object-contain"
+                />
+                <span
+                  >{busy === provider
+                    ? 'Signing in'
+                    : SIGN_IN[provider].label}</span
+                >
+              </Button>
             {/each}
           </div>
-          <UiSeparator class="my-1" />
         {/if}
         <div class="grid gap-2">
-          <label class={label} for={EMAIL_ID}>Email</label>
+          <label class={label} for={EMAIL_ID}>
+            {cloud.providers.length
+              ? 'Or sign in with email'
+              : 'Sign in with email'}
+          </label>
           <UiInput
             id={EMAIL_ID}
+            class="text-control"
             type="email"
+            placeholder="name@example.com"
             bind:value={email}
             autocomplete="email"
             autocapitalize="off"
@@ -235,10 +262,10 @@
           >
         </p>
         <div class="grid gap-2">
-          <label class={label} for={CODE_ID}>Code</label>
+          <label class={label} for={CODE_ID}>6-digit code</label>
           <UiInput
             id={CODE_ID}
-            class="max-w-40 tabular-nums"
+            class="text-control tracking-widest tabular-nums"
             bind:value={code}
             autocomplete="one-time-code"
             inputmode="numeric"
@@ -249,11 +276,19 @@
           />
         </div>
       {/if}
-      <div id="clerk-captcha"></div>
+      <div id="clerk-captcha" class="empty:hidden"></div>
       {#if problem}
         <p id={PROBLEM_ID} class={PROBLEM} role="alert">
           {PROBLEMS[problem]}
         </p>
+      {/if}
+      {#if step === 'email'}
+        <UiButton
+          type="submit"
+          variant={email.trim() ? 'primary' : 'outline'}
+          aria-disabled={busy !== null}
+          >{busy === 'send' ? 'Sending' : 'Send code'}</UiButton
+        >
       {/if}
     </form>
   {/if}
@@ -263,7 +298,7 @@
   {#if status.kind === 'signed-in'}
     <UiButton
       id={SYNC_NOW_ID}
-      variant="accent-outline"
+      variant="primary"
       class="flex-[1_1_7rem]"
       aria-disabled={status.phase === 'syncing'}
       onclick={() => {
@@ -277,20 +312,11 @@
       onclick={() => void signOut()}
       >{busy === 'sign-out' ? 'Signing out' : 'Sign out'}</UiButton
     >
-  {:else if step === 'email'}
-    <UiButton
-      type="submit"
-      form={FORM_ID}
-      variant="action"
-      class="flex-[1_1_7rem]"
-      aria-disabled={busy !== null}
-      >{busy === 'send' ? 'Sending' : 'Send code'}</UiButton
-    >
   {:else}
     <UiButton
       type="submit"
       form={FORM_ID}
-      variant="action"
+      variant="primary"
       class="flex-[1_1_7rem]"
       aria-disabled={busy !== null || !codeReady}
       >{busy === 'verify' ? 'Checking' : 'Verify'}</UiButton

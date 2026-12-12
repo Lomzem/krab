@@ -5,7 +5,7 @@
     'inline-flex touch-manipulation items-center justify-center gap-2 rounded-control py-2 font-semibold',
     FOCUS,
     PRESS,
-    'disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-60'
+    'not-aria-disabled:active:brightness-90 disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-60'
   ];
 
   const SIZES = {
@@ -13,18 +13,14 @@
     compact: 'min-h-11 px-3 text-base'
   };
 
-  const FILLED = 'active:brightness-95';
-  const GHOST =
-    'not-aria-disabled:hover:bg-accent not-aria-disabled:active:bg-muted';
-  const OUTLINE = ['border bg-card', GHOST];
-
   const VARIANTS = {
-    action: [FILLED, 'bg-action text-action-foreground'],
-    primary: [FILLED, 'bg-primary text-primary-foreground'],
-    outline: [OUTLINE, 'border-input text-foreground'],
-    'accent-outline': [OUTLINE, 'border-primary-ink text-primary-ink'],
-    destructive: [OUTLINE, 'border-destructive text-destructive'],
-    'destructive-ghost': [GHOST, 'text-destructive']
+    action: 'bg-action text-action-foreground',
+    primary: 'bg-primary text-primary-foreground',
+    outline: 'bg-secondary text-secondary-foreground',
+    'accent-outline': 'bg-accent text-accent-foreground',
+    destructive: 'bg-destructive/10 text-destructive',
+    'destructive-ghost':
+      'text-destructive not-aria-disabled:active:bg-destructive/10'
   };
 
   export type UiButtonVariant = keyof typeof VARIANTS;

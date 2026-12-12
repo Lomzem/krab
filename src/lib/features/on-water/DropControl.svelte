@@ -3,8 +3,10 @@
   import type { Attachment } from 'svelte/attachments';
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
   import { FOCUS, FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
+  import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import { KIND_NAMES, KINDS, type Kind } from '#lib/features/trip/index.js';
+  import { KIND_CHOICE } from './controls';
   import { doublePressGuard } from './double-press';
   import GearIcon from './GearIcon.svelte';
   import type { GearBoard } from './roster.svelte';
@@ -63,16 +65,23 @@
 
 {#if board.allInWater}
   <div
-    class="flex min-h-16 items-center justify-between gap-3 compact:min-h-14"
+    class="flex min-h-16 items-center justify-between gap-3 pl-1 compact:min-h-14"
   >
-    <p class="text-base font-medium text-muted-foreground">All gear in water</p>
+    <p
+      class="flex min-w-0 items-center gap-2 border-l-3 border-action pl-2.5 text-control font-semibold text-foreground"
+    >
+      <span class="truncate">All gear in water</span>
+    </p>
     <UiButton
       attach={attachButton}
       variant="outline"
       size="compact"
-      class="flex-none px-4"
-      onclick={onopengear}>Gear</UiButton
+      class="flex-none px-3.5"
+      onclick={onopengear}
     >
+      <span>Gear</span>
+      <Icon name="forward" size={16} class="text-muted-foreground" />
+    </UiButton>
   </div>
 {:else}
   <div
@@ -127,13 +136,13 @@
         <RadioGroup
           aria-label="Gear to drop"
           name="drop-kind"
-          class="flex min-h-16 grow gap-1 rounded-xl bg-muted p-1 ring-1 ring-border ring-inset compact:min-h-14"
+          class="flex min-h-16 grow gap-1 rounded-xl bg-muted p-1 ring-1 ring-border/80 ring-inset compact:min-h-14"
           bind:value={() => kind, (next) => (kind = next as Kind)}
         >
           {#each KINDS as option (option)}
             <Radio
               value={option}
-              class="flex min-h-14 min-w-11 flex-1 cursor-pointer touch-manipulation items-center justify-center rounded-lg px-2 text-base font-semibold whitespace-nowrap text-muted-foreground data-checked:bg-primary data-checked:text-primary-foreground data-checked:shadow-xs compact:min-h-12 {FOCUS_INSET} data-checked:focus-visible:outline-primary-foreground"
+              class="{KIND_CHOICE} min-h-14 min-w-11 flex-1 rounded-lg px-2 text-base whitespace-nowrap compact:min-h-12 {FOCUS_INSET} data-checked:focus-visible:outline-primary-foreground"
             >
               {KIND_NAMES[option]}
             </Radio>
@@ -144,7 +153,7 @@
         {@attach attachPrepare}
         aria-label={board.prepared ? 'Next drop ready' : 'Next drop'}
         class={[
-          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center rounded-xl border px-1.5 text-center text-xs leading-tight font-semibold @max-[21rem]:w-13 compact:min-h-14',
+          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]:w-13 compact:min-h-14',
           FOCUS,
           PRESS,
           board.prepared
@@ -153,6 +162,7 @@
         ]}
         onclick={onprepare}
       >
+        <Icon name="prepare" size={16} />
         <span aria-hidden="true">Next<br />drop</span>
         {#if board.prepared}
           <span
@@ -165,7 +175,7 @@
         {@attach attachButton}
         aria-disabled={busy || undefined}
         class={[
-          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-xl bg-action px-3 py-2 text-title leading-tight font-semibold text-action-foreground shadow-xs active:brightness-95 aria-disabled:opacity-60 @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
+          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-xl bg-action px-3 py-1.5 text-title leading-tight font-bold text-action-foreground shadow-xs active:brightness-95 aria-disabled:opacity-60 @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
           FOCUS,
           PRESS,
           selected

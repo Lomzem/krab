@@ -79,6 +79,7 @@
   });
 
   let tab = $state<Tab>('map');
+  let wide = $state(false);
   let kind = $state(savedKind());
   let explained = $state(locationExplained());
   let now = $state(Date.now());
@@ -239,6 +240,18 @@
   });
 
   onMount(() => cloud.connect());
+
+  $effect(() => {
+    const query = matchMedia('(min-width: 48rem)');
+    const update = () => {
+      wide = query.matches;
+    };
+    update();
+    query.addEventListener('change', update);
+    return () => {
+      query.removeEventListener('change', update);
+    };
+  });
 
   $effect(() => {
     compass.start();
@@ -427,53 +440,19 @@
 </script>
 
 <Tabs
-  class="flex h-dvh flex-col bg-background font-sans text-foreground"
+  class="grid h-dvh grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto] bg-background pt-[env(safe-area-inset-top,0px)] font-sans text-foreground md:grid-cols-[auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
   activation="manual"
+  orientation={wide ? 'vertical' : 'horizontal'}
   value={tab}
   onValueChange={(value: string | null) => {
     const next = tabOf(value);
     if (next) void switchTo(next);
   }}
 >
-  <header
-    class="border-b border-seam bg-shell pt-[env(safe-area-inset-top,0px)]"
+  <main
+    bind:this={main}
+    class="col-start-1 row-start-1 flex min-h-0 flex-col overflow-y-auto md:col-start-2 md:pr-[env(safe-area-inset-right,0px)]"
   >
-    <div class="flex">
-      <TabsList class="grid min-w-0 flex-1 grid-cols-3" aria-label="Screens">
-        {#each TABS as item (item.tab)}
-          <TabsTab
-            value={item.tab}
-            {@attach (node: HTMLButtonElement) => {
-              if (item.tab === 'map') mapTabButton = node;
-            }}
-            class="relative flex min-h-12 w-full touch-manipulation items-center justify-center px-1 py-1 text-center text-control font-medium text-shell-muted after:absolute after:inset-x-4 after:bottom-0 after:h-0.75 after:rounded-t-sm after:bg-shell-indicator after:opacity-0 compact:min-h-11 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100"
-          >
-            {item.name}
-          </TabsTab>
-        {/each}
-      </TabsList>
-      <Button
-        {@attach (node: HTMLButtonElement) => {
-          accountButton = node;
-        }}
-        class="relative flex w-12 flex-none touch-manipulation items-center justify-center border-l border-border text-shell-muted {FOCUS_SHELL} {PRESS} active:bg-shell-press"
-        aria-label={account.label}
-        onclick={() => {
-          accountOpen = true;
-        }}
-      >
-        <Icon name="account" />
-        {#if account.dot}
-          <span
-            class="absolute top-2.5 right-2.5 size-2 rounded-full {account.dot}"
-            aria-hidden="true"
-          ></span>
-        {/if}
-      </Button>
-    </div>
-  </header>
-
-  <main bind:this={main} class="flex min-h-0 flex-1 flex-col overflow-y-auto">
     <TabsPanel value="map" keepMounted class="flex min-h-0 flex-1 flex-col">
       {#if tab === 'map'}
         {#if water.load === 'failed'}
@@ -505,11 +484,12 @@
               : null}
           />
         {:else}
-          <section aria-labelledby="map-title">
+          <section
+            aria-labelledby="map-title"
+            class="mx-auto w-full max-w-2xl px-4 pt-5"
+          >
             <h1 id="map-title" class="sr-only">Map</h1>
-            <p class="px-4 pt-4 text-base text-muted-foreground">
-              Loading trip
-            </p>
+            <p class="text-base text-muted-foreground">Loading trip</p>
           </section>
         {/if}
       {/if}
@@ -517,8 +497,8 @@
     <TabsPanel value="gear" keepMounted class="flex min-h-0 flex-1 flex-col">
       {#if tab === 'gear'}
         {#if water.load === 'failed'}
-          <header class="px-4 pt-4 pb-3">
-            <h1 class="text-title font-semibold">Gear</h1>
+          <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
+            <h1 class="text-display font-bold tracking-tight">Gear</h1>
           </header>
           <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
         {:else if water.load === 'ready'}
@@ -544,10 +524,14 @@
             bind:heading={gearHeading}
           />
         {:else}
-          <header class="px-4 pt-4 pb-3">
-            <h1 class="text-title font-semibold">Gear</h1>
+          <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
+            <h1 class="text-display font-bold tracking-tight">Gear</h1>
           </header>
-          <p class="px-4 text-base text-muted-foreground">Loading trip</p>
+          <p
+            class="mx-auto w-full max-w-2xl px-4 text-base text-muted-foreground"
+          >
+            Loading trip
+          </p>
         {/if}
       {/if}
     </TabsPanel>
@@ -641,14 +625,14 @@
 
   <footer
     class={[
-      'grid grid-cols-1 border-t border-border bg-card',
+      'relative z-10 col-start-1 row-start-2 grid grid-cols-1 border-t border-seam bg-card shadow-sm md:col-start-2 md:pr-[env(safe-area-inset-right,0px)]',
       !dockShown && 'hidden',
-      !panelShown && 'pb-[env(safe-area-inset-bottom,0px)]'
+      !panelShown && 'md:pb-[env(safe-area-inset-bottom,0px)]'
     ]}
   >
     {#if panelShown}
       <div
-        class="row-start-2 mx-auto grid min-h-20 w-full max-w-2xl content-center px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] compact:min-h-18 compact:py-1 compact:pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]"
+        class="row-start-2 mx-auto grid min-h-20 w-full max-w-2xl content-center px-3 py-2 md:pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] compact:min-h-18 compact:py-1 md:compact:pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]"
       >
         {#if water.pending?.phase === 'acquiring'}
           {@const { attempt } = water.pending}
@@ -694,7 +678,7 @@
     {/if}
     <div
       class={[
-        'row-start-1 bg-secondary',
+        'row-start-1 bg-card',
         panelShown && rowShown && 'border-b border-border',
         !rowShown && 'hidden'
       ]}
@@ -726,6 +710,61 @@
       </DockRow>
     </div>
   </footer>
+
+  <header
+    class="relative z-20 col-start-1 row-start-3 border-t border-seam bg-shell pb-[env(safe-area-inset-bottom,0px)] md:row-span-2 md:row-start-1 md:w-22 md:border-t-0 md:border-r md:pl-[env(safe-area-inset-left,0px)]"
+  >
+    <div
+      class="mx-auto flex w-full max-w-2xl md:h-full md:flex-col md:justify-between md:py-2 md:compact:py-1"
+    >
+      <TabsList
+        class="grid min-w-0 flex-3 grid-cols-3 md:flex-none md:grid-cols-1 md:gap-1 md:compact:gap-0"
+        aria-label="Screens"
+      >
+        {#each TABS as item (item.tab)}
+          <TabsTab
+            value={item.tab}
+            {@attach (node: HTMLButtonElement) => {
+              if (item.tab === 'map') mapTabButton = node;
+            }}
+            class="relative flex min-h-14 w-full touch-manipulation flex-col items-center justify-center gap-1 px-1 py-1.5 text-center text-xs leading-tight font-medium text-shell-muted after:absolute after:inset-x-4 after:top-0 after:h-0.75 after:rounded-b-sm after:bg-shell-indicator after:opacity-0 md:min-h-14 md:py-2 md:after:inset-x-auto md:after:inset-y-2 md:after:left-0 md:after:h-auto md:after:w-0.75 md:after:rounded-r-sm md:after:rounded-b-none md:compact:min-h-[44px] md:compact:py-1 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:bg-shell-press/60 aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100 aria-selected:[&_svg]:stroke-[2.2]"
+          >
+            <Icon name={item.icon} size={20} />
+            <span>{item.name}</span>
+          </TabsTab>
+        {/each}
+      </TabsList>
+      <Button
+        {@attach (node: HTMLButtonElement) => {
+          accountButton = node;
+        }}
+        class={[
+          'relative flex min-h-14 min-w-min flex-1 touch-manipulation flex-col items-center justify-center gap-1 px-1 py-1.5 text-center text-xs leading-tight font-medium md:flex-none md:py-2 md:compact:min-h-[44px] md:compact:py-1',
+          FOCUS_SHELL,
+          PRESS,
+          'active:bg-shell-press',
+          accountOpen
+            ? 'bg-shell-press/60 font-semibold text-shell-foreground'
+            : 'text-shell-muted'
+        ]}
+        aria-label={account.label}
+        onclick={() => {
+          accountOpen = true;
+        }}
+      >
+        <span class="relative inline-flex">
+          <Icon name="account" size={20} />
+          {#if account.dot}
+            <span
+              class="absolute -top-0.5 -right-1 size-2 rounded-full {account.dot}"
+              aria-hidden="true"
+            ></span>
+          {/if}
+        </span>
+        <span aria-hidden="true">Account</span>
+      </Button>
+    </div>
+  </header>
 </Tabs>
 
 <AccountSheet

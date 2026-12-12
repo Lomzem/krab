@@ -28,9 +28,9 @@
   class="-my-1.5 flex flex-col gap-0.5 compact:my-0 compact:flex-row compact:items-center compact:gap-3"
   aria-labelledby="finding-drop-position-title"
 >
-  <div class="flex items-center gap-2 compact:flex-1">
+  <div class="flex items-center gap-2.5 pl-1 compact:flex-1">
     <span
-      class="size-4 shrink-0 animate-spin rounded-full border-2 border-primary-ink border-t-transparent motion-reduce:animate-none"
+      class="size-4 shrink-0 animate-spin rounded-full border-2 border-action border-t-transparent motion-reduce:animate-none"
       aria-hidden="true"
     ></span>
     <div class="min-w-0">
@@ -39,7 +39,7 @@
         aria-describedby={DEADLINE_ID}
         bind:this={heading}
         tabindex="-1"
-        class="text-base leading-4 font-semibold {FOCUS}"
+        class="text-base leading-4 font-semibold text-foreground {FOCUS}"
       >
         Finding drop position
       </h2>

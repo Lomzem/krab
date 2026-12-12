@@ -10,7 +10,6 @@ import {
   type Kind,
   type Species
 } from '#lib/features/trip/index.js';
-import { baitKey } from './bait-options';
 
 export type DetailsDraft = {
   label: string;
@@ -60,12 +59,9 @@ export type GearDraft = {
   details: DetailsDraft;
   catch: CatchDraft | null;
   kind: Kind;
-  baitQuery: string;
 };
 
-type InvalidDetail = 'bait' | 'depth';
-
-export type InvalidField = InvalidDetail | CatchCount;
+export type InvalidField = 'depth' | CatchCount;
 
 export type CheckedDraft =
   | { valid: true; edit: DropEdit; kind: Kind | null }
@@ -111,46 +107,27 @@ const catchOf = (
   };
 };
 
-export type DetailsCheck =
-  | { valid: true; details: DropDetails }
-  | { valid: false; invalid: InvalidDetail[] };
-
-export const checkDetails = (
-  details: DetailsDraft,
-  baitQuery: string
-): DetailsCheck => {
-  const searching = baitKey(baitQuery) !== '';
+export const checkDetails = (details: DetailsDraft): DropDetails | null => {
   const depth = depthOf(details.depth);
-  if (!searching && depth) {
-    const { label, bait, notes } = details;
-    return {
-      valid: true,
-      details: { label, bait, depthFt: depth.depthFt, notes }
-    };
-  }
-  return {
-    valid: false,
-    invalid: [
-      ...(searching ? (['bait'] as const) : []),
-      ...(depth ? [] : (['depth'] as const))
-    ]
-  };
+  if (!depth) return null;
+  const { label, bait, notes } = details;
+  return { label, bait, depthFt: depth.depthFt, notes };
 };
 
 export const checkDraft = (draft: GearDraft, stored: Kind): CheckedDraft => {
-  const details = checkDetails(draft.details, draft.baitQuery);
+  const details = checkDetails(draft.details);
   const recorded = catchOf(draft.catch);
-  if (details.valid && recorded.valid) {
+  if (details && recorded.valid) {
     return {
       valid: true,
-      edit: { details: details.details, catch: recorded.catch },
+      edit: { details, catch: recorded.catch },
       kind: draft.kind === stored ? null : draft.kind
     };
   }
   return {
     valid: false,
     invalid: [
-      ...(details.valid ? [] : details.invalid),
+      ...(details ? [] : (['depth'] as const)),
       ...(recorded.valid ? [] : recorded.invalid)
     ]
   };
@@ -162,7 +139,6 @@ export const draftChanged = (drop: Drop, stored: Kind, draft: GearDraft) => {
   const fields = Object.keys(details) as (keyof DetailsDraft)[];
   return (
     draft.kind !== stored ||
-    baitKey(draft.baitQuery) !== '' ||
     fields.some((field) => details[field] !== draft.details[field]) ||
     FATES.some(
       (fate) =>

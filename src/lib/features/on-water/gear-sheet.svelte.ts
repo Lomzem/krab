@@ -10,7 +10,7 @@ import {
   type Kind,
   type Trip
 } from '#lib/features/trip/index.js';
-import { baitChoices, type BaitChoice, type BaitSearch } from './bait-options';
+import { baitChoices, savedBait, type BaitChoice } from './bait-options';
 import {
   catchDraftOf,
   checkDraft,
@@ -106,7 +106,6 @@ export class SheetDraft {
   #base: () => SheetSubject;
   #edits = $state.raw<Partial<DetailsDraft>>({});
   #kind = $state.raw<Kind | null>(null);
-  baitSearch = $state<BaitSearch>({ query: '', refused: false });
   #typedCatch = $state.raw<{
     collectedAt: number;
     value: CatchDraft | null;
@@ -152,10 +151,12 @@ export class SheetDraft {
 
   of(drop: Drop): GearDraft {
     return {
-      details: this.details,
+      details: {
+        ...this.details,
+        bait: savedBait(this.details.bait, drop.bait, this.subject.baits)
+      },
       catch: this.catchOf(drop),
-      kind: this.kind,
-      baitQuery: this.baitSearch.query
+      kind: this.kind
     };
   }
 }
@@ -438,7 +439,6 @@ export class GearSheetSession {
     const checked = checkDraft(draft.of(subject.drop), subject.gear.kind);
     if (checked.valid)
       return { subject, edit: checked.edit, kind: checked.kind };
-    if (checked.invalid.includes('bait')) draft.baitSearch.refused = true;
     this.#refusal = { invalid: checked.invalid };
     return null;
   }

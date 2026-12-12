@@ -21,20 +21,19 @@
 {:else}
   <CompassArrow
     bearingDeg={direction.bearingDeg}
-    point={direction.point}
+    directionSpoken={`${direction.distanceSpoken} ${direction.point}`}
     {compass}
     {ontoggle}
   >
     {#snippet beside()}
-      <div class="text-right whitespace-nowrap" aria-hidden="true">
-        <p class="text-title font-semibold tabular-nums">
-          {direction.distance}
-          <span class="text-base font-medium text-muted-foreground"
-            >{direction.pointShort}</span
-          >
-        </p>
-      </div>
-      <span class="sr-only">{direction.distanceSpoken} {direction.point}</span>
+      <span
+        class="text-right text-title font-semibold whitespace-nowrap tabular-nums"
+      >
+        {direction.distance}
+        <span class="text-base font-medium text-muted-foreground"
+          >{direction.pointShort}</span
+        >
+      </span>
     {/snippet}
   </CompassArrow>
 {/if}

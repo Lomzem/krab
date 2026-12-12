@@ -222,6 +222,7 @@ test('on a 640 by 320 screen, the second press of a double press on Show on map 
       return { left, right, y: top + height / 2 };
     });
   const showOnMapUnder = async (y: number) => {
+    await expect(sheet).toBeInViewport({ ratio: 1 });
     await showOnMap.evaluate((button, target) => {
       let area = button.parentElement;
       while (area && area.scrollHeight <= area.clientHeight)
@@ -512,7 +513,8 @@ test('deleting a drop already deleted in another tab closes the sheet without an
 
   await sheet.getByRole('button', { name: 'Delete drop' }).dblclick();
   await expect(sheet).toBeHidden();
-  await expect(toastOf(page)).not.toContainText("Couldn't");
+  const error = toastOf(page).filter({ hasText: "Couldn't" });
+  expect(await error.count()).toBe(0);
   await expect(gearRow(page, 'Pot 1')).toHaveCount(0);
   await expect(gearRow(page, 'Pot 2')).toBeVisible();
 });
@@ -524,6 +526,7 @@ test('while a sheet action is storing, the sheet ignores its other actions, and 
   const heading = (name: string) => sheet.getByRole('heading', { name });
   const label = sheet.getByLabel('Label');
   const save = sheet.getByRole('button', { name: 'Save' });
+  const done = sheet.getByRole('button', { name: 'Done' });
   const deleteDrop = sheet.getByRole('button', { name: 'Delete drop' });
 
   await page.goto('/');
@@ -550,12 +553,12 @@ test('while a sheet action is storing, the sheet ignores its other actions, and 
 
   await holdStorage(page);
   await deleteDrop.click();
-  await expect(save).toHaveAttribute('aria-disabled', 'true');
+  await expect(done).toHaveAttribute('aria-disabled', 'true');
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await gearRow(page, 'Pot 2').click();
   await expect(heading('Pot 2')).toBeVisible();
-  await expect(save).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(done).not.toHaveAttribute('aria-disabled', 'true');
   await label.fill('blue buoy');
   await releaseStorage(page);
 
@@ -649,12 +652,9 @@ test('on a 320 by 640 screen, tabbing from corrected Depth through Label and Bai
     .fill(
       'Fictional northern float beside the long outer channel marker with orange rope'
     );
-  await sheet.getByRole('button', { name: 'Add bait' }).click();
-  await sheet.getByLabel('Find or add bait').fill('Fictional bait');
-  await sheet.getByRole('option', { name: 'Add Fictional bait' }).click();
-  await expect(
-    sheet.getByRole('radio', { name: 'Fictional bait' })
-  ).toBeChecked();
+  const bait = sheet.getByRole('combobox', { name: 'Bait' });
+  await bait.fill('Fictional bait');
+  await expect(bait).toHaveValue('Fictional bait');
   await depth.fill('-2');
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(depth).toBeFocused();
@@ -663,8 +663,8 @@ test('on a 320 by 640 screen, tabbing from corrected Depth through Label and Bai
   for (const field of [
     sheet.getByRole('radio', { name: 'Pot' }),
     sheet.getByLabel('Label'),
-    sheet.getByRole('radio', { name: 'Fictional bait' }),
-    sheet.getByRole('button', { name: 'Other bait' }),
+    bait,
+    sheet.getByRole('button', { name: 'Clear bait' }),
     sheet.getByRole('button', { name: 'Add notes' })
   ]) {
     await page.keyboard.press('Tab');
@@ -703,10 +703,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
     const sheet = page.getByRole('dialog', { name: /^Pot \d$/ });
     const collect = sheet.getByRole('button', { name: 'Collect', exact: true });
-    const collectHidden = async () => {
-      await animationsSettled(page);
-      return collect.evaluate((button) => {
-        const body = button.closest('[data-slot="dialog-content"] > div');
+    const collectHidden = () =>
+      collect.evaluate((button) => {
+        const body = button.closest('[data-slot="dialog-content"] > div > div');
         if (!body) return 'no body';
         const shown = body.getBoundingClientRect();
         const box = button.getBoundingClientRect();
@@ -714,13 +713,20 @@ for (const colorScheme of ['light', 'dark'] as const) {
           box.left + box.width / 2,
           box.top + box.height / 2
         );
-        return box.top >= shown.top &&
-          box.bottom <= shown.bottom &&
-          button.contains(centre)
+        const centreHit = button.contains(centre);
+        return box.top >= Math.max(0, shown.top) &&
+          box.bottom <= Math.min(innerHeight, shown.bottom) &&
+          box.left >= Math.max(0, shown.left) &&
+          box.right <= Math.min(innerWidth, shown.right) &&
+          centreHit
           ? null
-          : `Collect ${String(box.top)}..${String(box.bottom)} in body ${String(shown.top)}..${String(shown.bottom)}`;
+          : {
+              collect: [box.left, box.top, box.right, box.bottom],
+              body: [shown.left, shown.top, shown.right, shown.bottom],
+              viewport: [innerWidth, innerHeight],
+              centreHit
+            };
       });
-    };
 
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
@@ -744,7 +750,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(sheet).toBeHidden();
     await gearRow(page, 'Pot 1').click();
     await expect(sheet.getByRole('heading', { name: 'Pot 1' })).toBeVisible();
-    expect(await collectHidden()).toBeNull();
+    await expect.poll(collectHidden).toBeNull();
     expect(await focusIsInside(sheet)).toBe(true);
 
     await collect.click();
@@ -770,7 +776,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       .getByRole('button', { name: /^Pot 2/ })
       .click();
     await expect(sheet.getByRole('heading', { name: 'Pot 2' })).toBeVisible();
-    expect(await collectHidden()).toBeNull();
+    await expect.poll(collectHidden).toBeNull();
     await sheet.getByRole('button', { name: 'Add notes' }).click();
     await expect(sheet.getByLabel('Notes', { exact: true })).toHaveValue('');
   });
@@ -920,30 +926,30 @@ const pressToClose = async (page: Page, input: Input, x: number, y: number) => {
   await expect.poll(() => sheetShownAfterTimers(page)).toBe(false);
 };
 
-const pressToCloseLate = async (
-  page: Page,
-  input: Input,
-  x: number,
-  y: number,
-  ms: number
-) => {
-  await holdStorage(page);
+const pressPoint = async (page: Page, target: Locator) => {
   await animationsSettled(page);
-  await press(page, input, x, y, 1);
-  await expect(
-    page.getByRole('dialog').getByRole('button', { name: 'Save' })
-  ).toHaveAttribute('aria-disabled', 'true');
-  await page.clock.runFor(ms);
-  await releaseStorage(page);
-  await expect.poll(() => sheetShownAfterTimers(page)).toBe(false);
-};
-
-const pressTwice = async (page: Page, target: Locator, input: Input) => {
-  await animationsSettled(page);
+  await target.click({ trial: true });
   const box = await target.boundingBox();
   expect(box, 'the control has a box').not.toBeNull();
   const x = (box?.x ?? 0) + (box?.width ?? 0) / 2;
   const y = (box?.y ?? 0) + (box?.height ?? 0) / 2;
+  return { x, y };
+};
+
+const pressToCloseLate = async (page: Page, input: Input, ms: number) => {
+  const save = page.getByRole('dialog').getByRole('button', { name: 'Save' });
+  await holdStorage(page);
+  const point = await pressPoint(page, save);
+  await press(page, input, point.x, point.y, 1);
+  await expect(save).toHaveAttribute('aria-disabled', 'true');
+  await page.clock.runFor(ms);
+  await releaseStorage(page);
+  await expect.poll(() => sheetShownAfterTimers(page)).toBe(false);
+  return point;
+};
+
+const pressTwice = async (page: Page, target: Locator, input: Input) => {
+  const { x, y } = await pressPoint(page, target);
   await pressToClose(page, input, x, y);
   await press(page, input, x, y, 2);
   return { x, y };
@@ -1083,39 +1089,40 @@ test.describe('with the clock paused', () => {
           await tab('Gear').click();
           await gearRow(page, 'Pot 2').click();
           await sheet.getByLabel('Label').fill(label);
-          await pressToCloseLate(page, input, saved.x, saved.y, ms);
+          const point = await pressToCloseLate(page, input, ms);
           await expect(gearRow(page, 'Pot 2')).toContainText(label);
           await expect(gearRow(page, 'Pot 2')).toBeFocused();
           expect(await storedDrops(page)).toBe(2);
+          return point;
         };
 
-        await saveLate('touch', 'late float', 1000);
+        const late = await saveLate('touch', 'late float', 1000);
         mark = await reached();
-        await press(page, 'touch', saved.x, saved.y, 1);
+        await press(page, 'touch', late.x, late.y, 1);
         await expect.poll(reached).toBeGreaterThan(mark);
 
-        await saveLate('touch', 'slow float', 200);
+        const slowTap = await saveLate('touch', 'slow float', 200);
         mark = await reached();
-        await press(page, 'touch', saved.x, saved.y, 1);
+        await press(page, 'touch', slowTap.x, slowTap.y, 1);
         await page.clock.runFor(0);
         await expect(tab('Gear')).toHaveAttribute('aria-selected', 'true');
         expect(await reached()).toBe(mark);
         await expect(gearRow(page, 'Pot 2')).toBeFocused();
         await page.clock.runFor(150);
         mark = await reached();
-        await press(page, 'touch', saved.x, saved.y, 1);
+        await press(page, 'touch', slowTap.x, slowTap.y, 1);
         await expect.poll(reached).toBeGreaterThan(mark);
 
-        await saveLate('mouse', 'slow buoy', 300);
+        const slowClick = await saveLate('mouse', 'slow buoy', 300);
         mark = await reached();
-        await press(page, 'mouse', saved.x, saved.y, 2);
+        await press(page, 'mouse', slowClick.x, slowClick.y, 2);
         await page.clock.runFor(0);
         await expect(tab('Gear')).toHaveAttribute('aria-selected', 'true');
         expect(await reached()).toBe(mark);
         await expect(gearRow(page, 'Pot 2')).toBeFocused();
         await page.clock.runFor(200);
         mark = await reached();
-        await press(page, 'mouse', saved.x, saved.y, 2);
+        await press(page, 'mouse', slowClick.x, slowClick.y, 2);
         await expect.poll(reached).toBeGreaterThan(mark);
       });
 });
@@ -1188,13 +1195,13 @@ const controlsListbox = (search: Locator) =>
     return target?.getAttribute('role') === 'listbox';
   });
 
-test('an open bait search with typed text keeps Save from closing and asks before Escape discards it', async ({
+test('the Bait field filters saved choices and asks before Escape discards typed changes', async ({
   page
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   const sheet = page.getByRole('dialog');
-  const search = sheet.getByLabel('Find or add bait');
-  const other = sheet.getByRole('button', { name: 'Other bait' });
+  const bait = sheet.getByRole('combobox', { name: 'Bait' });
+  const list = sheet.getByRole('listbox', { name: 'Bait' });
   const clear = sheet.getByRole('button', { name: 'Clear bait' });
   const notes = sheet.getByRole('button', { name: 'Add notes' });
   const save = sheet.getByRole('button', { name: 'Save' });
@@ -1207,9 +1214,7 @@ test('an open bait search with typed text keeps Save from closing and asks befor
   const pot1 = gearRow(page, 'Pot 1');
   const pot2 = gearRow(page, 'Pot 2');
   const addBait = async (name: string) => {
-    await sheet.getByRole('button', { name: /^(Add|Other) bait$/ }).click();
-    await search.fill(name);
-    await sheet.getByRole('option', { name: `Add ${name}` }).click();
+    await bait.fill(name);
     await save.click();
     await expect(sheet).toBeHidden();
   };
@@ -1228,70 +1233,55 @@ test('an open bait search with typed text keeps Save from closing and asks befor
   await addBait('Squid');
 
   await pot1.click();
-  await other.click();
-  await expect(other).toHaveAttribute('aria-expanded', 'true');
-  await expect(other).toBeFocused();
+  await bait.focus();
+  await expect(bait).toHaveValue('Fish heads');
+  await expect(bait).toHaveAttribute('aria-expanded', 'true');
+  await expect(list.getByRole('option')).toHaveText(['Squid']);
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await expect(pot1).toBeFocused();
 
   await pot1.click();
-  await other.click();
-  await expect(other).toBeFocused();
-  const listBox = await sheet
-    .getByRole('listbox', { name: 'Bait' })
-    .boundingBox();
-  const inputBox = await search.boundingBox();
+  await bait.focus();
+  const listBox = await list.boundingBox();
+  const inputBox = await bait.boundingBox();
   expect(listBox && inputBox).toBeTruthy();
-  expect((listBox?.y ?? 0) + (listBox?.height ?? 0)).toBeLessThanOrEqual(
-    inputBox?.y ?? 0
+  expect((inputBox?.y ?? 0) + (inputBox?.height ?? 0)).toBeLessThanOrEqual(
+    listBox?.y ?? 0
   );
-  expect(await controlsListbox(search)).toBe(true);
-
+  expect(await controlsListbox(bait)).toBe(true);
   await page.keyboard.press('Tab');
   await expect(clear).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(search).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(notes).toBeFocused();
   await page.keyboard.press('Shift+Tab');
-  await expect(search).toBeFocused();
-  await page.keyboard.press('Shift+Tab');
   await expect(clear).toBeFocused();
   await page.keyboard.press('Shift+Tab');
-  await expect(other).toBeFocused();
-
+  await expect(bait).toBeFocused();
   await expectAccessibleInBothThemes(page);
 
   await page.mouse.move(0, 0);
-  await search.fill('fish');
-  await expect(sheet.getByRole('listbox', { name: 'Bait' })).toBeVisible();
-  expect(await controlsListbox(search)).toBe(true);
-  await expect.poll(() => activeOptionText(search)).toBe('Add fish');
+  await bait.fill('i');
+  await expect(list.getByRole('option')).toHaveText(['Squid', 'Fish heads']);
+  expect(await controlsListbox(bait)).toBe(true);
+  await expect.poll(() => activeOptionText(bait)).toBeNull();
   await page.keyboard.press('ArrowDown');
-  await expect.poll(() => activeOptionText(search)).toBe('Fish heads');
+  await expect.poll(() => activeOptionText(bait)).toBe('Squid');
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => activeOptionText(bait)).toBe('Fish heads');
   await page.keyboard.press('ArrowUp');
-  await expect.poll(() => activeOptionText(search)).toBe('Add fish');
+  await expect.poll(() => activeOptionText(bait)).toBe('Squid');
   await expectAccessibleInBothThemes(page);
 
   await page.keyboard.press('Escape');
   await expect(keepEditing).toBeFocused();
   await keepEditing.click();
-  await expect(search).toBeFocused();
-  await expect(search).toHaveValue('fish');
+  await expect(bait).toBeFocused();
+  await expect(bait).toHaveValue('i');
 
-  await save.click();
-  await expect(sheet).toBeVisible();
-  await expect(search).toBeFocused();
-  await expect(search).toHaveAttribute('aria-invalid', 'true');
-  await expect(search).toHaveAccessibleDescription('Choose or add bait');
-
-  await page.keyboard.press('Escape');
-  await expect(keepEditing).toBeFocused();
-  await keepEditing.click();
-  await expect(search).toBeFocused();
-  await expect(search).toHaveValue('fish');
-
+  await bait.fill('fish');
+  await expect(list.getByRole('option')).toHaveText(['Fish heads']);
+  await expect(bait).not.toHaveAttribute('aria-invalid');
   await page.keyboard.press('Escape');
   await expect(keepEditing).toBeFocused();
   await discard.click();
@@ -1310,20 +1300,15 @@ test('Close, Save, Depth, a kind choice and the bait controls show one 3 px focu
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await gearRow(page, 'Pot 1').click();
-  await sheet.getByRole('button', { name: 'Add bait' }).click();
-  await sheet.getByLabel('Find or add bait').fill('Fish heads');
-  await page.keyboard.press('Enter');
-  await expect(sheet.getByRole('radio', { name: 'Fish heads' })).toBeChecked();
-  await sheet.getByRole('button', { name: 'Other bait' }).click();
+  const bait = sheet.getByRole('combobox', { name: 'Bait' });
+  await bait.fill('Fish heads');
   const controls = [
     sheet.getByRole('button', { name: 'Close' }),
     sheet.getByRole('button', { name: 'Save' }),
     sheet.getByLabel('Depth'),
     sheet.getByRole('radio', { name: 'Pot' }),
-    sheet.getByRole('radio', { name: 'Fish heads' }),
-    sheet.getByRole('button', { name: 'Other bait' }),
-    sheet.getByRole('button', { name: 'Clear bait' }),
-    sheet.getByLabel('Find or add bait')
+    bait,
+    sheet.getByRole('button', { name: 'Clear bait' })
   ];
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });

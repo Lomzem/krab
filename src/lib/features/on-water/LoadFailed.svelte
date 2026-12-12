@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
 
   let { text, onretry }: { text: string; onretry: () => Promise<void> } =
@@ -14,11 +15,20 @@
   };
 </script>
 
-<div class="flex flex-col items-start gap-3 px-4 pt-3 pb-4">
-  <p class="text-base">{text}</p>
-  <UiButton
-    variant="accent-outline"
-    aria-disabled={retrying}
-    onclick={() => void retry()}>{retrying ? 'Loading trip' : 'Retry'}</UiButton
+<div class="mx-auto w-full max-w-2xl px-4 pt-2 pb-4">
+  <div
+    class="flex flex-col items-start gap-3 rounded-xl border border-border bg-card p-4"
   >
+    <p class="flex items-center gap-2.5 text-control font-semibold">
+      <Icon name="alert" size={20} class="flex-none text-destructive" />
+      <span>{text}</span>
+    </p>
+    <UiButton
+      variant="primary"
+      size="compact"
+      aria-disabled={retrying}
+      onclick={() => void retry()}
+      >{retrying ? 'Loading trip' : 'Retry'}</UiButton
+    >
+  </div>
 </div>

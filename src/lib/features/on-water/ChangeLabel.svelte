@@ -1,5 +1,6 @@
 <script lang="ts">
   import { elementRef } from '#lib/shared/element-ref.js';
+  import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import Confirm from './Confirm.svelte';
   import type {
@@ -29,7 +30,7 @@
   <div class="grid gap-2">
     <UiButton
       size="compact"
-      class="justify-self-start"
+      class="justify-self-start pr-2"
       attach={elementRef<HTMLButtonElement>((element) => {
         trigger = element;
       })}
@@ -37,17 +38,22 @@
       aria-disabled={locked && !open}
       onclick={() => {
         if (!locked || open) open = !open;
-      }}>Change label</UiButton
+      }}
+      >Change label<Icon
+        name="forward"
+        size={18}
+        class={['transition-transform', open && 'rotate-90']}
+      /></UiButton
     >
     {#if session.dirty}
       <p class="text-sm text-muted-foreground">Save changes first</p>
     {:else if open}
-      <div class="flex flex-wrap gap-2">
+      <div class="grid grid-cols-[repeat(auto-fill,minmax(5.5rem,1fr))] gap-2">
         {#each choices as choice (choice.code)}
           {@const disabled = session.labelLocked(choice.swapId)}
           <UiButton
             size="compact"
-            class="max-w-full flex-col gap-0 py-2 [overflow-wrap:anywhere]"
+            class="min-w-0 flex-col gap-0 py-1.5 [overflow-wrap:anywhere]"
             aria-disabled={disabled}
             aria-haspopup={choice.swapId === null ? undefined : 'dialog'}
             onclick={() => {

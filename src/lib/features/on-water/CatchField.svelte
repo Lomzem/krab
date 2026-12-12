@@ -18,7 +18,6 @@
     type CatchCount,
     type CatchDraft
   } from './details-draft';
-  import SelectedCheck from './SelectedCheck.svelte';
 
   const COUNTS = CATCH_COUNTS.map((count) => ({
     ...count,
@@ -32,8 +31,8 @@
   const modified = (event: KeyboardEvent) =>
     event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
   const countSize = (text: string) => {
-    if (text.length <= 4) return 'text-title';
-    return text.length === 5 ? 'text-control' : 'text-base';
+    if (text.length <= 3) return 'text-display';
+    return text.length === 4 ? 'text-title' : 'text-control';
   };
 
   let {
@@ -120,90 +119,94 @@
       : `Whole number for ${name}`;
   });
 
-  const stepper = `flex size-11 shrink-0 touch-manipulation items-center select-none justify-center rounded-control border border-input bg-card text-foreground ${FOCUS} ${PRESS} active:bg-muted aria-disabled:border-border aria-disabled:text-muted-foreground`;
+  const stepper = `flex size-12 shrink-0 touch-manipulation items-center justify-center rounded-control text-foreground select-none ${FOCUS} ${PRESS} not-aria-disabled:active:bg-muted aria-disabled:text-muted-foreground/60`;
 </script>
 
-<section
-  class="overflow-hidden rounded-xl border border-border bg-background"
-  aria-labelledby="{idPrefix}-catch-title"
->
-  <div
-    class="flex items-center justify-between gap-3 border-b border-border bg-secondary px-4 py-2.5"
-  >
-    <h3
-      id="{idPrefix}-catch-title"
-      bind:this={heading}
-      tabindex="-1"
-      class="rounded-control text-control font-semibold {FOCUS}"
-    >
-      Catch
-    </h3>
-    <Button
-      aria-pressed={nothing}
-      class={[
-        `flex min-h-11 touch-manipulation items-center gap-1 rounded-control border pr-2.5 pl-3 text-sm font-medium select-none ${FOCUS}`,
-        nothing
-          ? 'border-primary-ink bg-accent text-accent-foreground'
-          : 'border-input bg-card text-foreground active:bg-muted'
-      ]}
-      onclick={() => {
-        left = [];
-        onchange(NOTHING);
-      }}>Nothing caught<SelectedCheck shown={nothing} /></Button
-    >
-  </div>
-  {#if value?.unspecified}
-    <p class="border-b border-border px-4 py-2.5 text-sm text-muted-foreground">
-      {catchText({ ...NOTHING_CAUGHT, unspecified: value.unspecified })}
-    </p>
-  {/if}
-  <div class="grid gap-2 px-2.5 py-2.5">
-    <h4 class="text-sm font-semibold text-muted-foreground">Kept</h4>
-    {@render counts('kept')}
-    <div
-      class="flex min-h-11 items-center justify-between gap-2 border-t border-border"
-    >
-      {#if releaseRequired}
-        <h4 class="text-sm font-semibold text-muted-foreground">Released</h4>
+<section class="grid gap-3" aria-labelledby="{idPrefix}-catch-title">
+  <div class="flex items-center justify-between gap-3">
+    <div class="min-w-0">
+      <h3
+        id="{idPrefix}-catch-title"
+        bind:this={heading}
+        tabindex="-1"
+        class="rounded-control text-title font-semibold {FOCUS}"
+      >
+        Catch
+      </h3>
+      {#if value === null}
+        <p class="flex min-h-11 items-center text-sm text-muted-foreground">
+          Not recorded
+        </p>
       {:else}
         <Button
-          class="flex min-h-11 touch-manipulation items-center gap-1.5 rounded-control text-base font-medium text-primary-ink {FOCUS} {PRESS}"
-          aria-expanded={showReleased}
-          onclick={() => {
-            expanded = !expanded;
-          }}
-          ><Icon
-            name="forward"
-            class={showReleased ? 'rotate-90' : ''}
-            size={18}
-          />Released</Button
-        >
-      {/if}
-      {#if value}
-        <Button
-          class="min-h-11 touch-manipulation rounded-control px-1 text-sm font-medium text-primary-ink underline underline-offset-4 select-none {FOCUS}"
+          class="min-h-11 touch-manipulation rounded-control text-base leading-5 font-semibold text-accent-foreground underline underline-offset-4 select-none {FOCUS} {PRESS} active:bg-muted"
           onclick={() => {
             left = [];
             onchange(null);
+            heading?.focus({ preventScroll: true });
           }}>Clear catch</Button
         >
       {/if}
     </div>
-    {#if showReleased}
-      {@render counts('released')}
-    {/if}
-    <p
-      id={noteId}
+    <Button
+      aria-pressed={nothing}
       class={[
-        'text-sm leading-5',
-        showReleased && 'min-h-7',
-        refused &&
-          'rounded-md bg-destructive/10 px-2 py-1 font-medium text-destructive'
+        `flex min-h-11 w-[11rem] shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-control px-2 text-base font-semibold select-none ${FOCUS} ${PRESS}`,
+        nothing
+          ? 'bg-accent text-accent-foreground'
+          : 'bg-secondary text-foreground active:bg-muted'
       ]}
+      onclick={() => {
+        left = [];
+        onchange(NOTHING);
+      }}
     >
-      {guidance}
-    </p>
+      Nothing caught
+      {#if nothing}<Icon name="check" size={18} />{/if}
+    </Button>
   </div>
+  {#if value?.unspecified}
+    <p class="text-sm text-muted-foreground">
+      {catchText({ ...NOTHING_CAUGHT, unspecified: value.unspecified })}
+    </p>
+  {/if}
+  <div class="grid gap-2">
+    <h4 class="text-sm font-semibold text-muted-foreground">Kept</h4>
+    {@render counts('kept')}
+  </div>
+  <p
+    id={noteId}
+    class={[
+      '-my-2 min-h-7 text-sm leading-5',
+      refused &&
+        'rounded-md bg-destructive/10 px-2 py-1 font-medium text-destructive'
+    ]}
+  >
+    {guidance}
+  </p>
+  <div class="flex min-h-11 items-center">
+    {#if releaseRequired}
+      <h4 class="text-base font-semibold text-muted-foreground">Released</h4>
+    {:else}
+      <Button
+        class="-ml-1 flex min-h-11 touch-manipulation items-center gap-1 rounded-control pr-2 pl-1 text-base font-semibold text-muted-foreground {FOCUS} {PRESS}"
+        aria-expanded={showReleased}
+        onclick={() => {
+          expanded = !expanded;
+        }}
+        ><Icon
+          name="forward"
+          class={['transition-transform', showReleased && 'rotate-90']}
+          size={18}
+        />Released</Button
+      >
+    {/if}
+  </div>
+  {#if showReleased}
+    <div class="grid gap-2">
+      {@render counts('released')}
+    </div>
+  {/if}
 </section>
 
 {#snippet counts(fate: Fate)}
@@ -213,62 +216,66 @@
     <div
       role="group"
       aria-labelledby="{idPrefix}-{key}"
-      class="grid touch-manipulation grid-cols-[minmax(0,1fr)_auto_4.25rem_auto] items-center gap-2"
+      class="flex touch-manipulation items-center justify-between gap-3"
     >
       <label
         id="{idPrefix}-{key}"
         for="{idPrefix}-{key}-count"
-        class="text-base font-medium select-none"
+        class="min-w-0 text-control font-medium select-none"
         >{SPECIES_NAMES[species]}<span class="sr-only"> {fate}</span></label
       >
-      <Button
-        class={stepper}
-        aria-label="One fewer {name}"
-        aria-disabled={count === 0 || (text ?? '').trim() === ''
-          ? 'true'
-          : undefined}
-        onclick={() => {
-          step(key, -1);
-        }}
+      <div
+        class="grid w-[11rem] shrink-0 grid-cols-[3rem_minmax(0,1fr)_3rem] items-center rounded-control bg-secondary"
       >
-        <Icon name="minus" size={20} />
-      </Button>
-      <Input
-        id="{idPrefix}-{key}-count"
-        type="text"
-        inputmode="numeric"
-        autocomplete="off"
-        value={text ?? ''}
-        aria-invalid={wrong.some((each) => each.key === key)
-          ? 'true'
-          : undefined}
-        aria-describedby={noteId}
-        class="h-11 w-full min-w-0 rounded-control border border-input bg-card px-1 text-center {countSize(
-          text ?? ''
-        )} font-semibold text-foreground tabular-nums {FOCUS} aria-invalid:border-2 aria-invalid:border-destructive"
-        onValueChange={(next) => {
-          set(key, next);
-        }}
-        onkeydown={(event) => {
-          const by = ARROW_STEPS[event.key];
-          if (by === undefined || modified(event)) return;
-          event.preventDefault();
-          step(key, by);
-        }}
-        onblur={() => {
-          leave(key);
-        }}
-      />
-      <Button
-        class={stepper}
-        aria-label="One more {name}"
-        aria-disabled={count === Number.MAX_SAFE_INTEGER ? 'true' : undefined}
-        onclick={() => {
-          step(key, 1);
-        }}
-      >
-        <Icon name="plus" size={20} />
-      </Button>
+        <Button
+          class={stepper}
+          aria-label="One fewer {name}"
+          aria-disabled={count === 0 || (text ?? '').trim() === ''
+            ? 'true'
+            : undefined}
+          onclick={() => {
+            step(key, -1);
+          }}
+        >
+          <Icon name="minus" size={22} />
+        </Button>
+        <Input
+          id="{idPrefix}-{key}-count"
+          type="text"
+          inputmode="numeric"
+          autocomplete="off"
+          value={text ?? ''}
+          aria-invalid={wrong.some((each) => each.key === key)
+            ? 'true'
+            : undefined}
+          aria-describedby={noteId}
+          class="h-12 w-full min-w-0 rounded-control border-2 border-input bg-card px-1 text-center {countSize(
+            text ?? ''
+          )} font-bold text-foreground tabular-nums {FOCUS} aria-invalid:border-destructive"
+          onValueChange={(next) => {
+            set(key, next);
+          }}
+          onkeydown={(event) => {
+            const by = ARROW_STEPS[event.key];
+            if (by === undefined || modified(event)) return;
+            event.preventDefault();
+            step(key, by);
+          }}
+          onblur={() => {
+            leave(key);
+          }}
+        />
+        <Button
+          class={stepper}
+          aria-label="One more {name}"
+          aria-disabled={count === Number.MAX_SAFE_INTEGER ? 'true' : undefined}
+          onclick={() => {
+            step(key, 1);
+          }}
+        >
+          <Icon name="plus" size={22} />
+        </Button>
+      </div>
       <output class="sr-only">{name}: {spoken(text)}</output>
     </div>
   {/each}

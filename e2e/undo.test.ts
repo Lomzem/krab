@@ -472,26 +472,37 @@ const collectInSheet = async (page: Page, name: string) => {
 const expectFailureInSight = async (page: Page) => {
   const sheet = page.getByRole('dialog');
   const alert = sheet.getByRole('alert');
-  const save = sheet.getByRole('button', { name: 'Save', exact: true });
+  const save = sheet.getByRole('button', { name: 'Save catch', exact: true });
   const shown = await alert.evaluate((node) => {
     const box = node.getBoundingClientRect();
-    const points = [
-      [box.left + 2, box.top + 2],
-      [box.right - 2, box.top + 2],
-      [box.left + box.width / 2, box.top + box.height / 2],
-      [box.left + 2, box.bottom - 2],
-      [box.right - 2, box.bottom - 2]
-    ] as const;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const text = range.getBoundingClientRect();
+    const midX = box.left + box.width / 2;
+    const midY = box.top + box.height / 2;
+    const points: [number, number][] = [
+      [midX, box.top + 2],
+      [box.left + 2, midY],
+      [midX, midY],
+      [box.right - 2, midY],
+      [midX, box.bottom - 2]
+    ];
+    for (let y = text.top + 0.5; y < text.bottom; y++) {
+      for (let x = text.left + 0.5; x < text.right; x++) points.push([x, y]);
+    }
     return {
       inViewport:
         box.top >= 0 &&
         box.left >= 0 &&
         box.bottom <= innerHeight &&
         box.right <= innerWidth,
-      uncovered: points.every(([x, y]) => {
-        const hit = document.elementFromPoint(x, y);
-        return hit !== null && node.contains(hit);
-      }),
+      uncovered:
+        text.width > 0 &&
+        text.height > 0 &&
+        points.every(([x, y]) => {
+          const hit = document.elementFromPoint(x, y);
+          return hit !== null && node.contains(hit);
+        }),
       bottom: box.bottom
     };
   });
@@ -507,11 +518,14 @@ const expectFailureInSight = async (page: Page) => {
   await expect(save).not.toHaveAttribute('aria-disabled', 'true');
 };
 
-const closeSheet = async (page: Page, how: 'Escape' | 'Discard' | 'Save') => {
+const closeSheet = async (
+  page: Page,
+  how: 'Escape' | 'Discard' | 'Save' | 'Save catch' | 'Done'
+) => {
   const sheet = page.getByRole('dialog');
-  if (how === 'Save') {
-    await sheet.getByRole('button', { name: 'Save', exact: true }).click();
-  } else await page.keyboard.press('Escape');
+  if (how === 'Escape' || how === 'Discard')
+    await page.keyboard.press('Escape');
+  else await sheet.getByRole('button', { name: how, exact: true }).click();
   if (how === 'Discard') {
     await page
       .getByRole('alertdialog')
@@ -551,6 +565,7 @@ test('Undo collect names the gear by its saved kind', async ({ page }) => {
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
   await collectInSheet(page, 'Pot 1');
+  await sheet.getByRole('button', { name: 'Details' }).click();
   await sheet
     .getByRole('radiogroup', { name: 'Gear' })
     .getByText('Net', { exact: true })
@@ -576,7 +591,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
 
   await collectInSheet(page, 'Pot 1');
   await page.clock.runFor(2000);
-  await closeSheet(page, 'Save');
+  await closeSheet(page, 'Done');
   await expect(
     toastOf(page),
     'A save that records no catch commits nothing Undo would clear; keep its offer.'
@@ -587,7 +602,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
   await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('-1');
-  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(
     sheet.getByRole('textbox', { name: 'Dungeness released' })
   ).toBeFocused();
@@ -597,7 +612,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
   ).toContainText('Pot 2 collected');
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await page.clock.runFor(1000);
-  await closeSheet(page, 'Save');
+  await closeSheet(page, 'Save catch');
   await expect(
     toastOf(page),
     'The Collect Undo outlived the catch it would clear.'
@@ -609,6 +624,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
   await collectInSheet(page, 'Pot 3');
   await closeSheet(page, 'Escape');
   await collectedRow(page, 'Pot 2').click();
+  await sheet.getByRole('button', { name: 'Details' }).click();
   await sheet.getByLabel('Label').fill('red float');
   await page.clock.runFor(3000);
   await closeSheet(page, 'Save');
@@ -620,7 +636,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
 
   await collectInSheet(page, 'Pot 4');
   await sheet.getByRole('button', { name: 'Nothing caught' }).click();
-  await closeSheet(page, 'Save');
+  await closeSheet(page, 'Save catch');
   await expect(
     toastOf(page),
     'Nothing caught is a recorded catch; its Collect Undo must retire too.'
@@ -665,9 +681,9 @@ test("a Collect Undo cannot clear a catch whose Save is still storing, even from
   await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await holdStorage(page);
-  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(
-    sheet.getByRole('button', { name: 'Save', exact: true })
+    sheet.getByRole('button', { name: 'Save catch', exact: true })
   ).toHaveAttribute('aria-disabled', 'true');
   await closeSheet(page, 'Escape');
   await expect(toastOf(page)).toContainText('Pot 1 collected');
@@ -702,7 +718,7 @@ test("a Collect Undo cannot clear a catch whose Save is still storing, even from
   await collectedRow(page, 'Pot 1').click();
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('5');
   await holdStorage(page);
-  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await closeSheet(page, 'Escape');
   await expect(toastOf(page)).toContainText('Pot 2 collected');
   await expect(
@@ -738,7 +754,7 @@ test('a catch Save that fails to store keeps its Collect Undo for the remaining 
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await page.clock.runFor(2000);
   await failStorage(page, 'writes');
-  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect
     .poll(async () => {
       await page.clock.runFor(0);
@@ -751,7 +767,7 @@ test('a catch Save that fails to store keeps its Collect Undo for the remaining 
   await sheet.evaluate((dialog) => {
     for (const box of dialog.querySelectorAll('*')) box.scrollTop = 0;
   });
-  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect
     .poll(async () => {
       await page.clock.runFor(0);
@@ -790,7 +806,7 @@ test('a catch Save that stops on an unexpected storage error leaves its Collect 
   await collectInSheet(page, 'Pot 1');
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
   await failStorage(page, 'defect');
-  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await failStorage(page, null);
   await closeSheet(page, 'Discard');
   await expect(toastOf(page)).toContainText('Pot 1 collected');
@@ -809,7 +825,7 @@ test('a catch Save that stops on an unexpected storage error says so in the shee
   page
 }) => {
   const sheet = page.getByRole('dialog');
-  const save = sheet.getByRole('button', { name: 'Save', exact: true });
+  const save = sheet.getByRole('button', { name: 'Save catch', exact: true });
   const errors: Error[] = [];
   page.on('pageerror', (error) => errors.push(error));
 

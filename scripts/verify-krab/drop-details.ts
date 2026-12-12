@@ -23,6 +23,7 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
   const sheet = page.getByRole('dialog');
   const label = sheet.getByLabel('Label');
   const depth = sheet.getByLabel('Depth');
+  const bait = sheet.getByRole('combobox', { name: 'Bait' });
   const save = sheet.getByRole('button', { name: 'Save' });
   const pot1 = gearRow(page, 'Pot 1');
   const drop = async (kind: 'Pot' | 'Net', name: string) => {
@@ -110,10 +111,8 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
   await expect(depth).not.toHaveAttribute('aria-invalid');
   await expect(depth).toHaveAccessibleDescription('');
   await depth.fill('12.5');
-  await sheet.getByRole('button', { name: 'Add bait' }).click();
-  await sheet.getByLabel('Find or add bait').fill('Chicken');
-  await sheet.getByRole('option', { name: 'Add Chicken' }).click();
-  await expect(sheet.getByRole('radio', { name: 'Chicken' })).toBeChecked();
+  await bait.fill('Chicken');
+  await expect(bait).toHaveValue('Chicken');
   await save.click();
   await expect(sheet).toBeHidden();
   expect(await storedPot1()).toMatchObject({
@@ -133,7 +132,7 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
   await pot1.click();
   await expect(label).toHaveValue('red float');
   await expect(depth).toHaveValue('12.5');
-  await expect(sheet.getByRole('radio', { name: 'Chicken' })).toBeChecked();
+  await expect(bait).toHaveValue('Chicken');
   expect(await readTrips(page)).toEqual(saved);
   await page.keyboard.press('Escape');
   log('reload, reopen Pot 1; same Label, Depth and Bait; IndexedDB unchanged');

@@ -26,7 +26,6 @@ const typed = (changes: Partial<GearDraft> = {}): GearDraft => ({
   details: emptyDraft(),
   catch: null,
   kind: 'pot',
-  baitQuery: '',
   ...changes
 });
 
@@ -113,21 +112,22 @@ it.each<[CatchDraft, string[]]>([
   });
 });
 
-it('refuses unchosen bait search text first, then the depth and catch it also finds', () => {
+it('refuses invalid depth and catch while accepting typed bait', () => {
   expect(
     checkDraft(
       typed({
-        baitQuery: ' squid ',
-        details: { ...emptyDraft(), depth: 'deep' },
+        details: { ...emptyDraft(), bait: 'squid', depth: 'deep' },
         catch: counts('x', '1', '2', 'y')
       }),
       'pot'
     )
   ).toEqual({
     valid: false,
-    invalid: ['bait', 'depth', 'dungeness-kept', 'rock-released']
+    invalid: ['depth', 'dungeness-kept', 'rock-released']
   });
-  expect(checkDraft(typed({ baitQuery: '   ' }), 'pot').valid).toBe(true);
+  expect(
+    editOf(typed({ details: { ...emptyDraft(), bait: 'squid' } })).details.bait
+  ).toBe('squid');
 });
 
 it('sends a kind only when it differs from the stored kind', () => {
@@ -139,7 +139,7 @@ it('sends a kind only when it differs from the stored kind', () => {
   });
 });
 
-it('detects unsaved changes to the gear, details, bait search and catch', () => {
+it('detects unsaved changes to the gear, details, bait and catch', () => {
   const drop: Drop = {
     id: 'drop',
     gearId: 'gear',
@@ -161,7 +161,7 @@ it('detects unsaved changes to the gear, details, bait search and catch', () => 
   expect(draftChanged(drop, 'pot', typed())).toBe(false);
   for (const change of [
     { kind: 'net' },
-    { baitQuery: 'squid' },
+    { details: { ...emptyDraft(), bait: 'squid' } },
     { details: { ...emptyDraft(), notes: 'tangled' } },
     { catch: counts('0', '0') }
   ] as const) {

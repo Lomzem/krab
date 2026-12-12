@@ -1,4 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
+import { MADE_UP_SEA } from '../playwright.config';
 import { expect, test, toastOf } from './fixtures';
 
 const MOTION_OFF = 'Motion access off';
@@ -53,6 +54,32 @@ const gapBetween = (a: Box, b: Box) =>
     Math.max(0, a.x - (b.x + b.width), b.x - (a.x + a.width)),
     Math.max(0, a.y - (b.y + b.height), b.y - (a.y + a.height))
   );
+
+test('tapping Turn on compass in the gear sheet shows No compass when motion access is denied', async ({
+  page,
+  context
+}) => {
+  const { map } = await openMapDenied(page, 320, 568);
+  await map.getByRole('button', { name: /^Pot 1,/ }).tap();
+  await context.setGeolocation({
+    ...MADE_UP_SEA,
+    latitude: MADE_UP_SEA.latitude + 0.00008,
+    accuracy: 8
+  });
+  const sheet = page.getByRole('dialog');
+  const compass = sheet.getByRole('button', {
+    name: '29 ft S Turn on compass',
+    exact: true
+  });
+  await expect(compass).toHaveAccessibleDescription(
+    'Compass off, 29 feet south'
+  );
+  await compass.getByText('Turn on compass', { exact: true }).tap();
+  await expect(
+    sheet.getByRole('button', { name: '29 ft S No compass', exact: true })
+  ).toHaveAccessibleDescription('29 feet south');
+  await expect(sheet.getByText('No compass', { exact: true })).toBeVisible();
+});
 
 for (const [width, height] of [
   [402, 681],

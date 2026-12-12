@@ -28,7 +28,7 @@ export type Offer =
   | { action: 'none' }
   | { action: 'undo-drop'; dropId: string; name: string }
   | { action: 'restore'; deletion: Deletion; name: string }
-  | { action: 'undo-collect'; dropId: string; name: string }
+  | { action: 'undo-collect'; dropId: string; name: string; failed?: true }
   | { action: 'undo-move'; move: Move; name: string }
   | { action: 'retry'; retry: Retry };
 
@@ -100,7 +100,7 @@ const undoCollectFailure = (
 ): [string, Offer?] => {
   if (tag === 'DroppedAgain') return [droppedAgainText(undo.name)];
   if (tag === 'DropNotFound') return [`Couldn't undo, ${undo.name} is gone`];
-  return ["Couldn't undo", undo];
+  return ["Couldn't undo", { ...undo, failed: true }];
 };
 
 const restoreFailure = (

@@ -155,6 +155,10 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await expect(pastTrip).toHaveAccessibleName(
     `${TRIP_DATE} 3 drops, 2 uncollected 2 Dungeness kept`
   );
+  const totals = main.getByRole('group', { name: 'Past trip totals' });
+  await expect(totals).toHaveText('1 trip 3 drops 1 collected', {
+    useInnerText: true
+  });
   await expectAccessibleInBothThemes(page);
   await pastTrip.click();
 
@@ -353,7 +357,8 @@ test('a past trip over two days opens on All, and Last day and Earlier days narr
       ask.getByRole('heading', { name: 'Delete trip?' })
     ).toBeVisible();
   }
-  await expect(toastOf(page)).not.toContainText('Trip deleted');
+  const deleted = page.getByText('Trip deleted', { exact: true });
+  expect(await deleted.count()).toBe(0);
 
   await releaseStorage(page);
   await expect(ask).toBeHidden();
@@ -496,6 +501,10 @@ test('two past trips on the same day show their start times, and Delete trip nam
   await expect(afternoon).toContainText('Jun 10, 2031 · 1:15 PM');
   await expect(morning).toBeVisible();
   await expect(morning).toContainText('Jun 10, 2031 · 7:30 AM');
+  const totals = main.getByRole('group', { name: 'Past trip totals' });
+  await expect(totals).toHaveText('2 trips 3 drops 0 collected', {
+    useInnerText: true
+  });
   await expectAccessibleInBothThemes(page);
 
   await morning.click();
@@ -527,6 +536,9 @@ test('two past trips on the same day show their start times, and Delete trip nam
     exact: true
   });
   await expect(remaining).toBeVisible();
+  await expect(totals).toHaveText('1 trip 1 drop 0 collected', {
+    useInnerText: true
+  });
   await expect(remaining).not.toContainText('1:15 PM');
   await remaining.click();
   const remainingDetail = page.getByRole('region', { name: TRIP_DATE });

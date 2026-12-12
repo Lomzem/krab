@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { MADE_UP_SEA } from '../playwright.config';
-import { expectAccessibleInBothThemes } from './accessibility';
+import { contrastRatio, expectAccessibleInBothThemes } from './accessibility';
 import {
   crabs,
   expect,
@@ -31,7 +31,107 @@ const addRosterGear = async (page: Page, name: string, kind: 'Pot' | 'Net') => {
   await sheet.getByRole('button', { name: 'Add', exact: true }).click();
 };
 
-test('configures arbitrary named gear, prepares without a duplicate label, drops in one tap with undo, tracks fixed board order and collect, and blocks generic drops when all gear is in water', async ({
+test('Pot and Net selection stands out in both themes in Next drop and My gear', async ({
+  page
+}) => {
+  const sheet = sheetOf(page);
+  const pot = sheet.getByRole('radio', { name: 'Pot', exact: true });
+  const net = sheet.getByRole('radio', { name: 'Net', exact: true });
+  const colors = (radio: Element) => {
+    let surface = radio;
+    while (
+      surface.parentElement &&
+      getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)'
+    )
+      surface = surface.parentElement;
+    return {
+      fill: getComputedStyle(surface).backgroundColor,
+      text: getComputedStyle(radio).color
+    };
+  };
+  const checkSelection = async () => {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      for (const choice of [net, pot]) {
+        await expect(choice).not.toBeChecked();
+        const idle = await choice.evaluate(colors);
+        await choice.click();
+        await expect(choice).toBeChecked();
+        const selected = await choice.evaluate(colors);
+        expect(contrastRatio(selected.fill, idle.fill)).toBeGreaterThanOrEqual(
+          3
+        );
+        for (const { text, fill } of [selected, idle])
+          expect(contrastRatio(text, fill)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  };
+
+  await start(page);
+  await dropRegion(page).getByRole('button', { name: 'Next drop' }).click();
+  await checkSelection();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'Add gear' }).click();
+  await checkSelection();
+});
+
+test('keeps batch entry steady at 320px and returns focus to the roster after removal', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await start(page);
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'Add gear' }).tap();
+  const sheet = sheetOf(page);
+  const field = sheet.getByLabel('Gear name');
+  const add = sheet.getByRole('button', { name: 'Add', exact: true });
+  await expect(field).toBeVisible();
+  await expect(field).not.toBeFocused();
+  expect(
+    await field.evaluate((input) =>
+      parseFloat(getComputedStyle(input).fontSize)
+    )
+  ).toBeGreaterThanOrEqual(17);
+  await field.tap();
+  const startBox = await field.boundingBox();
+  for (const name of ['One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven']) {
+    await page.keyboard.type(name);
+    if (name === 'Two') await add.tap();
+    else await page.keyboard.press('Enter');
+    await expect(field).toHaveValue('');
+    await expect(field).toBeFocused();
+  }
+  await expect(sheet.getByRole('listitem')).toHaveCount(7);
+  expect(await field.boundingBox()).toEqual(startBox);
+  await sheet.getByRole('button', { name: 'Rename Seven' }).tap();
+  await sheet.getByLabel('New name').fill(' Six ');
+  await sheet.getByRole('button', { name: 'Save' }).tap();
+  await expect(sheet.getByRole('alert')).toHaveText('Name already used');
+  await page.keyboard.press('Escape');
+  await expect(
+    sheet.getByRole('button', { name: 'Rename Seven' })
+  ).toBeFocused();
+  const longName = 'Bluejay near scallop buoy by anchorage #13';
+  await field.fill(longName);
+  await field.press('Enter');
+  await expect(sheet.getByText(longName, { exact: true })).toBeInViewport({
+    ratio: 0.99
+  });
+  await sheet.getByRole('button', { name: 'Remove Six' }).tap();
+  await page
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Remove', exact: true })
+    .tap();
+  await expect(page.getByRole('alertdialog')).toBeHidden();
+  await expect(field).not.toBeFocused();
+  await expect(
+    sheet.getByRole('button', { name: 'Rename Seven' })
+  ).toBeFocused();
+});
+
+test('configures arbitrary named gear, prepares and renames without a duplicate label, drops in one tap with undo, tracks fixed board order and collect, and blocks generic drops when all gear is in water', async ({
   page,
   context
 }) => {
@@ -56,7 +156,7 @@ test('configures arbitrary named gear, prepares without a duplicate label, drops
   await expect(sheet.getByText('Enter a name')).toBeVisible();
 
   await addRosterGear(page, 'Big red', 'Pot');
-  await addRosterGear(page, 'North ring', 'Net');
+  await addRosterGear(page, 'North hoop', 'Net');
   await addRosterGear(page, 'big RED', 'Net');
   await expect(sheet.getByText('Name already used')).toBeVisible();
   await expectAccessibleInBothThemes(page);
@@ -71,18 +171,16 @@ test('configures arbitrary named gear, prepares without a duplicate label, drops
   await expect(items).toHaveCount(2);
   await expect(items.nth(0)).toContainText('Big red');
   await expect(items.nth(0)).toContainText('Available');
-  await expect(items.nth(1)).toContainText('North ring');
+  await expect(items.nth(1)).toContainText('North hoop');
   await expect(items.nth(1)).toContainText('Available');
 
-  await board.getByRole('button', { name: /North ring/ }).click();
+  await board.getByRole('button', { name: /North hoop/ }).click();
   await expect(
-    sheet.getByRole('heading', { name: 'North ring' })
+    sheet.getByRole('heading', { name: 'North hoop' })
   ).toBeVisible();
   await expect(sheet.getByLabel('Label')).toHaveCount(0);
   await expect(sheet.getByRole('radiogroup', { name: 'Gear' })).toHaveCount(0);
-  await sheet.getByRole('button', { name: 'Add bait' }).click();
-  await sheet.getByLabel('Find or add bait').fill('Squid');
-  await sheet.getByRole('option', { name: 'Add Squid' }).click();
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Squid');
   await sheet.getByLabel('Depth').fill('45');
   await sheet.getByRole('button', { name: 'Add notes' }).click();
   await sheet.getByLabel('Notes').fill('by rock');
@@ -91,10 +189,32 @@ test('configures arbitrary named gear, prepares without a duplicate label, drops
   await expect(sheet).toBeHidden();
 
   await expect(items.nth(0)).toContainText('Big red');
-  await expect(items.nth(1)).toContainText('North ring');
+  await expect(items.nth(1)).toContainText('North hoop');
   await expect(items.nth(1)).toContainText('Ready');
   await expect(items.nth(1)).toContainText('Squid');
   await expect(items.nth(1)).toContainText('45 ft');
+
+  await page.getByRole('button', { name: 'My gear' }).click();
+  const rename = sheet.getByRole('button', { name: 'Rename North hoop' });
+  const field = sheet.getByLabel('New name');
+  await rename.tap();
+  await expect(field).toHaveValue('North hoop');
+  await expect(field).not.toBeFocused();
+  await field.fill(' big RED ');
+  await field.press('Enter');
+  await expect(sheet.getByText('Name already used')).toBeVisible();
+  await sheet.getByRole('button', { name: 'Cancel' }).click();
+  await expect(rename).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('North hoop');
+  await field.fill(' North ring ');
+  await field.press('Enter');
+  await expect(
+    sheet.getByRole('button', { name: 'Rename North ring' })
+  ).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
 
   await page.reload();
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
@@ -136,7 +256,9 @@ test('configures arbitrary named gear, prepares without a duplicate label, drops
   ).toBeVisible();
   await bar.getByRole('button', { name: 'Next drop ready' }).click();
   await expect(sheet.getByLabel('Depth')).toHaveValue('45');
-  await expect(sheet.getByRole('radio', { name: 'Squid' })).toBeChecked();
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Squid'
+  );
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
 
@@ -162,7 +284,9 @@ test('configures arbitrary named gear, prepares without a duplicate label, drops
   await expect(sheet.getByLabel('Depth')).toHaveValue('45');
   await expect(sheet.getByRole('textbox', { name: 'Label' })).toHaveCount(0);
   await expect(sheet.getByLabel('Notes')).toHaveValue('by rock');
-  await expect(sheet.getByRole('radio', { name: 'Squid' })).toBeChecked();
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Squid'
+  );
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await expect(sheet.getByRole('heading', { name: 'Catch' })).toBeVisible();
   await page.keyboard.press('Escape');
@@ -172,7 +296,7 @@ test('configures arbitrary named gear, prepares without a duplicate label, drops
   await expect(items.nth(1)).toContainText('Available');
   const collected = page.getByRole('region', { name: 'Collected' });
   await expect(collected.getByRole('button')).toHaveAccessibleName(
-    'North ring Catch not recorded'
+    'North ring Catch not recorded 45 ft · Squid'
   );
 
   await mapTab.click();
@@ -261,7 +385,7 @@ test('two same-minute pot catches stay distinct when a prepared net takes the sa
   await expect(second.getByText('Soak 2')).toBeVisible();
   await first.click();
   await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
   await expect(second).toBeVisible();
   expect(await storedCollections(page)).toEqual([
@@ -371,6 +495,20 @@ test('clears prepared gear, guards active gear removal, and keeps the distance v
 
   await gearTab.click();
   await page.getByRole('button', { name: 'My gear' }).click();
+  const deployed = sheet.getByRole('listitem').filter({ hasText: 'Red buoy' });
+  await expect(deployed).toContainText('In water');
+  await expect(deployed.getByRole('button', { name: /Rename/ })).toHaveCount(0);
+  const placements = await storedPlacements(page);
+  expect(placements).toMatchObject([
+    { kind: 'pot', lat: MADE_UP_SEA.latitude }
+  ]);
+  await sheet.getByRole('button', { name: 'Rename West ring' }).click();
+  await sheet.getByLabel('New name').fill('West ring renamed');
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(
+    sheet.getByRole('button', { name: 'Rename West ring renamed' })
+  ).toBeFocused();
+  expect(await storedPlacements(page)).toEqual(placements);
   await sheet.getByRole('button', { name: 'Remove Red buoy' }).click();
   await expect(alert.getByText('Still in the water')).toBeVisible();
   await expect(
@@ -392,6 +530,9 @@ test('clears prepared gear, guards active gear removal, and keeps the distance v
   await sheet.getByRole('button', { name: 'Remove West ring' }).click();
   await alert.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(alert).toBeHidden();
+  await expect(
+    sheet.getByRole('button', { name: 'Add', exact: true })
+  ).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
 

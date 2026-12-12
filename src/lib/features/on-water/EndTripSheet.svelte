@@ -1,5 +1,6 @@
 <script lang="ts">
   import { inWaterCount, type Trip } from '#lib/features/trip/index.js';
+  import UncollectedMark from './UncollectedMark.svelte';
   import Confirm from './Confirm.svelte';
   import type { Notice } from './on-water.svelte';
 
@@ -36,7 +37,9 @@
   {notice}
 >
   {#if uncollected > 0}
-    <p>{uncollected} still in the water</p>
+    <p class="flex items-center gap-2 font-semibold tabular-nums">
+      <UncollectedMark size={20} />{uncollected} still in the water
+    </p>
   {/if}
   <p class="text-muted-foreground">Kept in Past trips</p>
 </Confirm>

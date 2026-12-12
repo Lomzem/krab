@@ -1,21 +1,25 @@
 <script lang="ts">
+  import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   let { onallow }: { onallow: () => void } = $props();
 </script>
 
 <section
-  class="flex flex-wrap items-center gap-x-3 gap-y-1"
+  class="flex flex-wrap items-center gap-x-3 gap-y-2"
   aria-labelledby="location-intro-title"
 >
-  <h2
-    id="location-intro-title"
-    class="min-w-0 flex-1 basis-32 text-control font-semibold"
-  >
-    Mark and find gear
-  </h2>
+  <div class="flex min-w-0 flex-1 basis-36 items-center gap-2.5 pl-1">
+    <Icon name="location" size={20} class="flex-none text-action" />
+    <h2
+      id="location-intro-title"
+      class="min-w-0 flex-1 text-control font-semibold text-foreground"
+    >
+      Mark and find gear
+    </h2>
+  </div>
   <UiButton
     variant="action"
-    class="min-h-16 grow basis-40 rounded-xl compact:min-h-14"
+    class="min-h-16 grow basis-40 rounded-xl shadow-xs compact:min-h-14"
     onclick={onallow}>Turn on location</UiButton
   >
 </section>
