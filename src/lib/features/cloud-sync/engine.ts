@@ -221,7 +221,9 @@ export class SyncEngine {
     if (Result.isSuccess(outcome)) {
       this.#failures = 0;
       this.#rateLimited = false;
-      this.#set({ phase: 'idle', pending: outcome.success });
+      const { pending, more } = outcome.success;
+      if (more) this.#wanted ??= { pull: false };
+      this.#set({ phase: more ? 'syncing' : 'idle', pending });
       return;
     }
     this.#fail(outcome.failure, pull);
@@ -278,10 +280,11 @@ export class SyncEngine {
         }
         yield* trips.enqueueAllTripsForSync();
       }
+      let state = yield* trips.readSyncState();
+      const initial = state.outbox.length;
       for (let round = 0; round < PUSH_ROUNDS; round += 1) {
-        const state = yield* trips.readSyncState();
         const sent = outstanding.sent ?? sentOf(state.outbox, deps.batchId);
-        if (!sent) break;
+        if (!sent) return { pending: 0, more: false };
         outstanding.sent = sent;
         const results = yield* transport.push(token, sent.batch);
         outstanding.sent = null;
@@ -296,12 +299,14 @@ export class SyncEngine {
             merge: mergeTrips
           });
         }
-        if (conflicts.length === 0 && sent.batch.items.length < PUSH_LIMIT) {
-          break;
+        const sentAll = state.outbox.length <= sent.batch.items.length;
+        state = yield* trips.readSyncState();
+        if (conflicts.length === 0 && sentAll) {
+          return { pending: state.outbox.length, more: false };
         }
       }
-      const after = yield* trips.readSyncState();
-      return after.outbox.length;
+      const pending = state.outbox.length;
+      return { pending, more: pending > 0 && pending < initial };
     });
   }
 }

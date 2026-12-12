@@ -241,7 +241,11 @@ type Timers = ReturnType<typeof fakeTimers>;
 
 let devices = 0;
 
-const device = (timers: Timers, userId: string) => {
+const device = (
+  timers: Timers,
+  userId: string,
+  transport = convexTransport(URL)
+) => {
   devices += 1;
   const name = `phone-${String(devices)}`;
   const shown: Trips[] = [];
@@ -263,7 +267,7 @@ const device = (timers: Timers, userId: string) => {
   });
   const engine = new SyncEngine({
     trips: book.sync,
-    transport: convexTransport(URL),
+    transport,
     token: () => Effect.succeed(userId),
     timers,
     random: () => 0.5,
@@ -325,6 +329,8 @@ afterEach(() => {
 });
 
 it('makes no Clerk or Convex call while nobody has signed in, through drops, Trip End, reconnect and resume', async () => {
+  vi.stubEnv('PUBLIC_CLERK_PUBLISHABLE_KEY', '');
+  vi.stubEnv('PUBLIC_CONVEX_URL', '');
   const touched: string[] = [];
   const note = (name: string) => () => {
     touched.push(name);
@@ -385,6 +391,52 @@ it('makes no Clerk or Convex call while nobody has signed in, through drops, Tri
   expect(CloudSync.fromEnv(phone.book.sync).status).toEqual({
     kind: 'unconfigured'
   });
+});
+
+it('backs up all 76 local trips on sign-in without another write or resume', async () => {
+  const phone = device(timers, 'ana');
+  for (let day = 0; day < 76; day += 1) {
+    const placed = await drop(phone, 'pot');
+    await run(phone.book.endTrip(placed.trip.id));
+    timers.advance(86_400_000);
+  }
+
+  await phone.engine.start('ana');
+
+  expect(server.rows('ana')).toHaveLength(76);
+  expect(server.pushes()).toHaveLength(4);
+  expect(server.pulls()).toHaveLength(1);
+  expect(await pending(phone)).toBe(0);
+  expect(phone.engine.state).toEqual({ phase: 'idle', pending: 0 });
+});
+
+it('stops after three conflicts without progress and keeps the edit for the next sync', async () => {
+  const transport = convexTransport(URL);
+  const phone = device(timers, 'ana', {
+    ...transport,
+    push: (token, batch) =>
+      transport.push(token, {
+        ...batch,
+        items: batch.items.map((item) =>
+          server.pushes().length < 4
+            ? { ...item, expectedRevision: null }
+            : item
+        )
+      })
+  });
+  await drop(phone, 'pot');
+  await phone.engine.start('ana');
+  expect(server.pushes()).toHaveLength(1);
+
+  await drop(phone, 'net');
+  await phone.engine.syncNow();
+  expect(server.pushes()).toHaveLength(4);
+  expect(await pending(phone)).toBe(1);
+  expect(timers.pending()).toBe(0);
+
+  await phone.engine.syncNow();
+  expect(await pending(phone)).toBe(0);
+  expect(server.rows('ana')[0]?.payload).toMatchObject({ drops: [{}, {}] });
 });
 
 it('coalesces rapid drops into one push 5 s after the last write, and pushes at once on Trip End', async () => {
