@@ -324,8 +324,128 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.doUnmock('@clerk/clerk-js');
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+});
+
+const storage = () => {
+  const values = new Map<string, string>();
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key)
+  };
+};
+
+const google = (verification: 'verified' | 'transferable' | 'failed') => {
+  vi.stubEnv('PUBLIC_CLERK_PUBLISHABLE_KEY', 'public');
+  vi.stubEnv('PUBLIC_CONVEX_URL', URL);
+  vi.stubEnv('PUBLIC_GOOGLE_SIGN_IN', 'true');
+  vi.stubGlobal('sessionStorage', storage());
+  vi.stubGlobal('localStorage', storage());
+  vi.stubGlobal('location', new globalThis.URL('https://krab.example/'));
+  vi.stubGlobal('navigator', { onLine: true });
+  const load = vi.fn().mockResolvedValue(undefined);
+  const redirect = vi.fn().mockResolvedValue(undefined);
+  const complete = { status: 'complete', createdSessionId: 'session' };
+  const create = vi.fn().mockResolvedValue(complete);
+  class Clerk {
+    load = load;
+    user: { id: string; primaryEmailAddress: { emailAddress: string } } | null =
+      null;
+    client = {
+      signIn: {
+        ...(verification === 'verified'
+          ? complete
+          : { status: 'needs_identifier' }),
+        firstFactorVerification: { status: verification },
+        authenticateWithRedirect: redirect
+      },
+      signUp: { create }
+    };
+    session = { getToken: () => Promise.resolve('ana') };
+    setActive({ session }: { session: string }) {
+      expect(session).toBe('session');
+      this.user = {
+        id: 'ana',
+        primaryEmailAddress: { emailAddress: 'ana@example.com' }
+      };
+      return Promise.resolve();
+    }
+  }
+  vi.doMock('@clerk/clerk-js', () => ({
+    Clerk,
+    isClerkAPIResponseError: () => false
+  }));
+  const phone = device(timers, 'ana');
+  const launch = () => CloudSync.fromEnv(phone.book.sync);
+  return { phone, launch, redirect, create, load };
+};
+
+it.each(['verified', 'transferable'] as const)(
+  'backs up a local trip after Google returns a %s sign-in',
+  async (verification) => {
+    const { phone, launch, redirect, create } = google(verification);
+    const trip = await drop(phone, 'pot');
+    const before = launch();
+    expect(before.googleEnabled).toBe(true);
+    expect(await before.startGoogle()).toBeNull();
+    expect(redirect).toHaveBeenCalledWith({
+      strategy: 'oauth_google',
+      redirectUrl: 'https://krab.example/?google=callback',
+      redirectUrlComplete: 'https://krab.example/'
+    });
+    expect(server.calls).toEqual([]);
+    location.search = '?google=callback';
+    const after = launch();
+    expect(after.returningFromGoogle).toBe(true);
+    expect(await after.finishGoogle()).toBeNull();
+    if (verification === 'transferable')
+      expect(create).toHaveBeenCalledWith({ transfer: true });
+    else expect(create).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(server.rows('ana')[0]?.payload).toEqual(trip.trip);
+    });
+    expect(launch().status).toMatchObject({
+      kind: 'signed-in',
+      email: 'ana@example.com'
+    });
+  }
+);
+
+it('ignores a copied Google return link and leaves a cancelled attempt signed out', async () => {
+  const { launch, load } = google('failed');
+  location.search = '?google=callback';
+  const pasted = launch();
+  expect(pasted.returningFromGoogle).toBe(false);
+  expect(await pasted.finishGoogle()).toBe('failed');
+  expect(load).not.toHaveBeenCalled();
+  expect(await pasted.startGoogle()).toBeNull();
+  const cancelled = launch();
+  expect(cancelled.returningFromGoogle).toBe(true);
+  expect(await cancelled.finishGoogle()).toBe('failed');
+  expect(launch().status).toEqual({ kind: 'signed-out' });
+  expect(launch().returningFromGoogle).toBe(false);
+  expect(server.calls).toEqual([]);
+});
+
+it('leaves Google unavailable without the build flag', async () => {
+  const { launch, load } = google('verified');
+  vi.stubEnv('PUBLIC_GOOGLE_SIGN_IN', '');
+  const cloud = launch();
+  expect(cloud.googleEnabled).toBe(false);
+  expect(await cloud.startGoogle()).toBe('failed');
+  expect(load).not.toHaveBeenCalled();
+});
+
+it('clears a Google attempt when the redirect fails to start', async () => {
+  const { launch, redirect } = google('verified');
+  redirect.mockRejectedValueOnce(new Error('offline'));
+  expect(await launch().startGoogle()).toBe('failed');
+  location.search = '?google=callback';
+  expect(launch().returningFromGoogle).toBe(false);
+  expect(server.calls).toEqual([]);
 });
 
 it('makes no Clerk or Convex call while nobody has signed in, through drops, Trip End, reconnect and resume', async () => {
@@ -343,6 +463,11 @@ it('makes no Clerk or Convex call while nobody has signed in, through drops, Tri
         return Effect.succeed(null);
       },
       sendCode: note('sendCode'),
+      startGoogle: note('startGoogle'),
+      finishGoogle: () => {
+        touched.push('finishGoogle');
+        return Effect.succeed({ userId: 'u', email: 'e' });
+      },
       verifyCode: () => {
         touched.push('verifyCode');
         return Effect.succeed({ userId: 'u', email: 'e' });

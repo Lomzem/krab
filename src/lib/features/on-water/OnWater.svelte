@@ -2,7 +2,7 @@
   import { Button } from '@ui-sdk/svelte/button';
   import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
   import { elementRef } from '#lib/shared/element-ref.js';
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { keepScreenAwakeWhile } from '#lib/features/app-shell/index.js';
   import { CloudSync } from '#lib/features/cloud-sync/index.js';
   import {
@@ -97,7 +97,7 @@
   let endOpen = $state(false);
   let ending = $state(false);
   let endedTripId = $state<string | null>(null);
-  let accountOpen = $state(false);
+  let accountOpen = $state(cloud.returningFromGoogle);
   let accountButton = $state<HTMLButtonElement>();
   let pastTripId = $state<string | null>(null);
   let pastTrips = $state<{ heading: () => HTMLElement | null }>();
@@ -223,7 +223,7 @@
     };
   });
 
-  $effect(() => cloud.connect());
+  onMount(() => cloud.connect());
 
   $effect(() => {
     compass.start();

@@ -57,24 +57,26 @@ The service worker in `src/service-worker/index.ts` keeps one `krab-shell-<versi
 
 ## Cloud sync
 
-Cloud sync is optional. Krab reads two public build-time values; copy `.env.example` to `.env` and fill them in, or set them in the Cloudflare build environment:
+Cloud sync is optional. Copy `.env.example` to `.env` and fill in the public settings, or set them in the Cloudflare build environment.
 
 | Variable                       | Value                                                       |
 | ------------------------------ | ----------------------------------------------------------- |
 | `PUBLIC_CLERK_PUBLISHABLE_KEY` | Clerk publishable key (`pk_test_…` or `pk_live_…`)          |
 | `PUBLIC_CONVEX_URL`            | Convex deployment URL (`https://<deployment>.convex.cloud`) |
+| `PUBLIC_GOOGLE_SIGN_IN`        | Optional. Set to `true` to offer Google alongside email.    |
 
-Both are public identifiers that ship in the bundle. When either is empty, the build still succeeds and cloud sync stays off.
+The settings ship in the bundle. If the Clerk key or Convex URL is empty, the build still succeeds and cloud sync stays off.
 
 Set up the free tiers once:
 
-1. **Clerk.** Create an application. Under **User & authentication**, turn on **Email address** with **Email verification code** for sign-in and sign-up, and turn off passwords, usernames, phone numbers and social connections, so a sign-up needs only the email and its code. Under **Integrations**, activate **Convex**. This sets the audience (`aud`) of the Clerk session token to `convex`. Krab uses that token directly. Copy the publishable key and the Frontend API URL (the JWT issuer domain).
+1. **Clerk.** Create an application. Under **User & authentication**, turn on **Email address** with **Email verification code** for sign-in and sign-up, and turn off passwords, usernames and phone numbers. Under **Integrations**, activate **Convex**. This sets the audience (`aud`) of the Clerk session token to `convex`. Krab uses that token directly. Copy the publishable key and the Frontend API URL (the JWT issuer domain).
 2. **Convex.** Run `bunx convex dev` once, sign in, create a project, and let it push `convex/` and generate the ignored `convex/_generated/`. In the Convex dashboard, set the deployment environment variable `CLERK_JWT_ISSUER_DOMAIN` to the Clerk Frontend API URL. Run `bunx convex deploy` for production and use that deployment URL.
-3. Put both values in `.env` (local) and the Cloudflare build environment, then rebuild.
+3. **Optional Google sign-in.** Enable Google for sign-up and sign-in in Clerk's **SSO connections**. In production, register a Google web client with the exact authorized redirect URI shown by Clerk. Store the client ID and secret in Clerk. Set `PUBLIC_GOOGLE_SIGN_IN=true` only after configuring the connection. Krab receives Clerk's return at `/?google=callback` in the same tab.
+4. Put the public settings in `.env` (local) and the Cloudflare build environment, then rebuild.
 
 How Krab keeps within the free tiers:
 
-- A phone that never opened Account sends nothing to Clerk or Convex and never loads `@clerk/clerk-js`. Clerk loads when someone sends a code, or at launch only on a phone that is already signed in. Clerk session polling and focus touches are off.
+- A phone that never opened Account sends nothing to Clerk or Convex and never loads `@clerk/clerk-js`. Clerk loads when someone sends a code, starts or returns from Google sign-in, or reopens Krab while signed in. Clerk session polling and focus touches are off.
 - Sync uses `ConvexHttpClient` over HTTPS only, with no WebSocket or live query.
 - Every local trip write and delete records the trip in an outbox in the same IndexedDB transaction. Writes push 5 s after the last one, as one `trips:pushBatch` call; Trip End pushes at once; sign-in pulls, then backs up every trip the server lacks; coming back online or to the foreground pulls and pushes at most once a minute; Account has Sync now. GPS fixes and typing never sync.
 - One sync runs at a time. Failures back off exponentially with jitter, and a `429` waits for its `Retry-After`. A push whose answer was lost retries with the same batch id, and the server replays its stored receipt.

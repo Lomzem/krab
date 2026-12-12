@@ -1,7 +1,14 @@
 import { Effect, Result } from 'effect';
 import type { TripSync } from '#lib/features/trip/index.js';
 import { readSetting, writeSetting } from '#lib/shared/local-setting.js';
-import { clerkAuth, type AuthProblem, type CloudAuth } from './clerk';
+import {
+  clerkAuth,
+  takeGoogleReturn,
+  type AuthFailed,
+  type AuthProblem,
+  type CloudAuth,
+  type Identity
+} from './clerk';
 import { convexTransport } from './convex';
 import { SyncEngine, type EngineState, type SyncPhase } from './engine';
 import { syncFailed, type SyncTransport } from './transport';
@@ -53,6 +60,8 @@ const resultOf = <A, E>(effect: Effect.Effect<A, E>) =>
 
 export class CloudSync {
   status = $state.raw<CloudStatus>({ kind: 'unconfigured' });
+  readonly googleEnabled: boolean;
+  readonly returningFromGoogle: boolean;
   readonly #parts: CloudParts | null;
   readonly #trips: TripSync;
   readonly #engine: SyncEngine | null;
@@ -63,6 +72,9 @@ export class CloudSync {
     this.#trips = trips;
     this.#parts = parts;
     this.#engine = parts && this.#engineFor(parts);
+    this.googleEnabled =
+      parts !== null && import.meta.env.PUBLIC_GOOGLE_SIGN_IN === 'true';
+    this.returningFromGoogle = this.googleEnabled && takeGoogleReturn();
     if (!parts) return;
     const email = parts.remembered();
     this.status = email
@@ -172,9 +184,36 @@ export class CloudSync {
     return Result.isFailure(sent) ? sent.failure.problem : null;
   }
 
+  async startGoogle(): Promise<AuthProblem | null> {
+    if (
+      !this.googleEnabled ||
+      !this.#parts ||
+      this.status.kind !== 'signed-out'
+    )
+      return 'failed';
+    const result = await resultOf(this.#parts.auth.startGoogle());
+    return Result.isFailure(result) ? result.failure.problem : null;
+  }
+
+  async finishGoogle(): Promise<AuthProblem | null> {
+    if (
+      !this.returningFromGoogle ||
+      !this.#parts ||
+      this.status.kind !== 'signed-out'
+    )
+      return 'failed';
+    return this.#signIn(this.#parts.auth.finishGoogle());
+  }
+
   async verifyCode(code: string): Promise<AuthProblem | null> {
     if (!this.#parts) return 'failed';
-    const verified = await resultOf(this.#parts.auth.verifyCode(code));
+    return this.#signIn(this.#parts.auth.verifyCode(code));
+  }
+
+  async #signIn(
+    attempt: Effect.Effect<Identity, AuthFailed>
+  ): Promise<AuthProblem | null> {
+    const verified = await resultOf(attempt);
     if (Result.isFailure(verified)) return verified.failure.problem;
     this.#begin(verified.success.userId, verified.success.email);
     return null;

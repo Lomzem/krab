@@ -1,7 +1,9 @@
 <script lang="ts">
   import { Button } from '@ui-sdk/svelte/button';
   import { Input } from '@ui-sdk/svelte/input';
-  import { tick, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
+  import { goto } from '$app/navigation';
+  import { resolve } from '$app/paths';
   import type {
     AuthProblem,
     CloudStatus,
@@ -24,12 +26,13 @@
   const CODE_LENGTH = 6;
 
   type Step = 'email' | 'code';
-  type Busy = 'send' | 'verify' | 'sign-out' | null;
-  type Problem = AuthProblem | 'no-email' | 'short-code';
+  type Busy = 'send' | 'verify' | 'google' | 'sign-out' | null;
+  type Problem = AuthProblem | 'no-email' | 'short-code' | 'send-failed';
 
   const PROBLEMS: Record<Problem, string> = {
     'no-email': 'Enter an email address',
     'short-code': 'Enter the 6 digit code',
+    'send-failed': "Couldn't send code",
     email: 'Check the email address',
     code: 'Wrong code',
     expired: 'Code expired',
@@ -86,6 +89,24 @@
     document.getElementById(id)?.focus();
   };
 
+  const google = async (returning: boolean) => {
+    if (busy) return;
+    busy = 'google';
+    problem = null;
+    if (returning) {
+      problem = await cloud.finishGoogle();
+      await goto(resolve('/'), { shallow: true, replace: true });
+      if (!problem && open) await focus(SYNC_NOW_ID);
+    } else {
+      problem = await cloud.startGoogle();
+    }
+    busy = null;
+  };
+
+  onMount(() => {
+    if (cloud.returningFromGoogle) void google(true);
+  });
+
   const send = async () => {
     if (busy) return;
     if (email.trim() === '') {
@@ -94,7 +115,8 @@
       return;
     }
     busy = 'send';
-    problem = await cloud.sendCode(email);
+    const failure = await cloud.sendCode(email);
+    problem = failure === 'failed' ? 'send-failed' : failure;
     busy = null;
     if (problem) {
       await focus(step === 'email' ? EMAIL_ID : CODE_ID);
@@ -173,6 +195,15 @@
   {:else}
     <form id={FORM_ID} class="grid gap-2" onsubmit={submit} novalidate>
       {#if step === 'email'}
+        {#if cloud.googleEnabled}
+          <Button
+            type="button"
+            class="mb-2 {PRIMARY_BUTTON}"
+            aria-disabled={busy !== null}
+            onclick={() => void google(false)}
+            >{busy === 'google' ? 'Signing in' : 'Continue with Google'}</Button
+          >
+        {/if}
         <label class={label} for={EMAIL_ID}>Email</label>
         <Input
           id={EMAIL_ID}
@@ -209,9 +240,7 @@
       <div id="clerk-captcha"></div>
       {#if problem}
         <p id={PROBLEM_ID} class={PROBLEM} role="alert">
-          {step === 'email' && problem === 'failed'
-            ? "Couldn't send code"
-            : PROBLEMS[problem]}
+          {PROBLEMS[problem]}
         </p>
       {/if}
     </form>

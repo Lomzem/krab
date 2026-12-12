@@ -17,6 +17,8 @@ export type Identity = { userId: string; email: string };
 
 export type CloudAuth = {
   restoreSession: () => Effect.Effect<Identity | null, AuthFailed>;
+  startGoogle: () => Effect.Effect<void, AuthFailed>;
+  finishGoogle: () => Effect.Effect<Identity, AuthFailed>;
   sendCode: (email: string) => Effect.Effect<void, AuthFailed>;
   verifyCode: (code: string) => Effect.Effect<Identity, AuthFailed>;
   signOut: () => Effect.Effect<void, AuthFailed>;
@@ -26,6 +28,23 @@ export type CloudAuth = {
 type Client = NonNullable<Clerk['client']>;
 type SignIn = Client['signIn'];
 type SignUp = Client['signUp'];
+
+const GOOGLE_ATTEMPT = 'krab-google-sign-in';
+const clearGoogleAttempt = () => {
+  sessionStorage.removeItem(GOOGLE_ATTEMPT);
+};
+
+export const takeGoogleReturn = () => {
+  const pending = Result.try(() => {
+    const started = sessionStorage.getItem(GOOGLE_ATTEMPT);
+    clearGoogleAttempt();
+    return (
+      started === 'pending' &&
+      new URLSearchParams(location.search).get('google') === 'callback'
+    );
+  });
+  return Result.isSuccess(pending) && pending.success;
+};
 
 type Flow =
   | { kind: 'sign-in'; resource: SignIn }
@@ -183,9 +202,40 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
     flow = null;
   });
 
+  const startGoogle = (loaded: Loaded) =>
+    call(loaded, async () => {
+      sessionStorage.setItem(GOOGLE_ATTEMPT, 'pending');
+      await loaded.client.signIn.authenticateWithRedirect({
+        strategy: 'oauth_google',
+        redirectUrl: new URL('/?google=callback', location.origin).href,
+        redirectUrlComplete: new URL('/', location.origin).href
+      });
+    });
+
+  const complete = (loaded: Loaded, done: Attempted) =>
+    done.status === 'complete'
+      ? Effect.tap(activate(loaded, done.createdSessionId), forget)
+      : Effect.fail(fail(null));
+
+  const finishGoogle = (loaded: Loaded) => {
+    const { signIn, signUp } = loaded.client;
+    if (signIn.firstFactorVerification.status !== 'transferable') {
+      return complete(loaded, signIn);
+    }
+    return Effect.flatMap(
+      call(loaded, () => signUp.create({ transfer: true })),
+      (created) => complete(loaded, created)
+    );
+  };
+
   return {
     restoreSession: () =>
       Effect.map(load, (loaded) => identityOf(loaded.clerk)),
+    startGoogle: () =>
+      Effect.tapError(Effect.flatMap(load, startGoogle), () =>
+        Effect.ignore(Effect.try(clearGoogleAttempt))
+      ),
+    finishGoogle: () => Effect.flatMap(load, finishGoogle),
     sendCode: (email) =>
       Effect.flatMap(load, (loaded) =>
         Effect.map(startSignIn(loaded, email.trim()), (started) => {
@@ -197,9 +247,7 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
         const started = flow;
         if (!started) return Effect.fail(fail('verification_expired'));
         return Effect.flatMap(attempt(loaded, started, code.trim()), (done) =>
-          done.status === 'complete'
-            ? Effect.tap(activate(loaded, done.createdSessionId), forget)
-            : Effect.fail(fail(null))
+          complete(loaded, done)
         );
       }),
     signOut: () =>
