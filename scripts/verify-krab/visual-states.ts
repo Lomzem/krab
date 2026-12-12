@@ -156,7 +156,7 @@ test('visual inventory through a dense overnight trip', async ({
   await expect(depth).toHaveAttribute('aria-invalid', 'true');
   await expect(depth).toBeFocused();
   const field = page.locator('[id$="-depth-field"]');
-  const body = sheet.locator(':scope > div');
+  const body = sheet.locator(':scope > div').filter({ has: field });
   const fieldBox = await field.boundingBox();
   const bodyBox = await body.boundingBox();
   assert.ok(fieldBox && bodyBox);
@@ -290,11 +290,26 @@ test('visual inventory with location denied', async ({
   await page.mouse.move(0, 0);
   await page.clock.fastForward(8000);
   await expect(toastOf(page)).toBeHidden();
-  const row = page
-    .getByRole('main')
-    .getByRole('button')
-    .filter({ hasText: 'Pot 1' });
-  await expect(row).toBeInViewport({ ratio: 1 });
+  const list = page.getByRole('main').getByRole('list');
+  const row = list.getByRole('button').filter({ hasText: 'Pot 1' });
+  // WebKit rounds a fully visible 91.375 px row to 91 px inside overflow-hidden.
+  await expect(list).toBeInViewport({ ratio: 1 });
+  await expect(row).toBeVisible();
+  const margins = await row.evaluate((button) => {
+    const parent = button.closest('ul');
+    if (!parent) return null;
+    const box = button.getBoundingClientRect();
+    const bounds = parent.getBoundingClientRect();
+    const style = getComputedStyle(parent);
+    return {
+      top: box.top - bounds.top - parseFloat(style.borderTopWidth),
+      right: bounds.right - box.right - parseFloat(style.borderRightWidth),
+      bottom: bounds.bottom - box.bottom - parseFloat(style.borderBottomWidth),
+      left: box.left - bounds.left - parseFloat(style.borderLeftWidth)
+    };
+  });
+  assert.ok(margins);
+  expect(Math.min(...Object.values(margins))).toBeGreaterThanOrEqual(0);
   await capture('05-no-position-gear-toast-expired');
   const axe = await new AxeBuilder({ page }).analyze();
   keep('axe-denied-gear.json', axe);
