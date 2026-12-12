@@ -1,5 +1,6 @@
 import { Data, Effect, Result, Schema } from 'effect';
-import { Trip } from './types';
+import { NOTHING_CAUGHT } from './catch';
+import { SpeciesCatch, Trip } from './types';
 
 export class StorageFailed extends Data.TaggedError('StorageFailed')<{
   readonly cause: unknown;
@@ -45,11 +46,41 @@ const abortQuietly = (tx: IDBTransaction | null) => {
   });
 };
 
-const upgrade = (request: IDBOpenDBRequest) =>
+const hasLegacyCatches = Schema.is(
+  Schema.Struct({
+    drops: Schema.Array(Schema.Struct({ catch: Schema.NullOr(SpeciesCatch) }))
+  })
+);
+
+const upgradeCatches = (store: IDBObjectStore) => {
+  const rows = store.openCursor();
+  rows.onsuccess = () => {
+    const cursor = rows.result;
+    if (!cursor) return;
+    const trip: unknown = cursor.value;
+    if (hasLegacyCatches(trip) && trip.drops.some((drop) => drop.catch)) {
+      const drops = trip.drops.map((drop) => {
+        const counts = drop.catch;
+        if (!counts) return drop;
+        const recorded =
+          counts.kept || counts.released
+            ? { ...NOTHING_CAUGHT, unspecified: counts }
+            : NOTHING_CAUGHT;
+        return { ...drop, catch: recorded };
+      });
+      cursor.update({ ...trip, drops });
+    }
+    cursor.continue();
+  };
+};
+
+const upgrade = (request: IDBOpenDBRequest, oldVersion: number) =>
   Result.try(() => {
     const stores = request.result.objectStoreNames;
     if (!stores.contains(TRIPS)) {
       request.result.createObjectStore(TRIPS, { keyPath: 'id' });
+    } else if (oldVersion === 1 && request.transaction) {
+      upgradeCatches(request.transaction.objectStore(TRIPS));
     }
     if (!stores.contains(SYNC)) request.result.createObjectStore(SYNC);
   });
@@ -57,8 +88,8 @@ const upgrade = (request: IDBOpenDBRequest) =>
 const awaitOpen = (request: IDBOpenDBRequest) =>
   Effect.callback<IDBDatabase, StorageFailed>((resume) => {
     let upgradeFailure: unknown = null;
-    request.onupgradeneeded = () => {
-      const upgraded = upgrade(request);
+    request.onupgradeneeded = ({ oldVersion }) => {
+      const upgraded = upgrade(request, oldVersion);
       if (Result.isSuccess(upgraded)) return;
       upgradeFailure = upgraded.failure;
       abortQuietly(request.transaction);

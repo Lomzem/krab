@@ -641,6 +641,79 @@ it('reports a storage error thrown while starting a save as not saved, and leave
   expect(active).toBeNull();
 });
 
+it('upgrades version 1 catches without guessing species and backs up the original counts', async () => {
+  const { idb, open } = harness();
+  const legacy = await request(() => {
+    const pending = idb.open('krab', 1);
+    pending.onupgradeneeded = () => {
+      pending.result.createObjectStore('trips', { keyPath: 'id' });
+    };
+    return pending;
+  });
+  legacy.close();
+  const drop = {
+    id: 'drop',
+    gearId: 'gear',
+    placedAt: T0,
+    position: null,
+    noPosition: 'skipped',
+    label: 'red',
+    bait: '',
+    depthFt: null,
+    notes: 'old notes',
+    collectedAt: T0 + 60_000,
+    catch: { kept: 2, released: 1 }
+  };
+  const trip = {
+    id: 'old',
+    startedAt: T0,
+    endedAt: null,
+    gear: [{ id: 'gear', kind: 'pot', number: 1 }],
+    drops: [drop],
+    next: { pot: 2, net: 1 }
+  };
+  await withStoredTrips(idb, 'readwrite', (trips) => trips.put(trip));
+  const unrecorded = { ...drop, id: 'unrecorded', catch: null };
+  const empty = { ...drop, id: 'empty', catch: { kept: 0, released: 0 } };
+  const ended = {
+    ...trip,
+    id: 'past',
+    endedAt: T0 + 120_000,
+    drops: [unrecorded, empty]
+  };
+  await withStoredTrips(idb, 'readwrite', (trips) => trips.put(ended));
+  const book = await open();
+  const upgraded = {
+    ...trip,
+    drops: [{ ...drop, catch: { ...crabs(0, 0), unspecified: drop.catch } }]
+  };
+  const upgradedPast = {
+    ...ended,
+    drops: [unrecorded, { ...empty, catch: crabs(0, 0) }]
+  };
+  expect(await run(book.trips())).toEqual({
+    active: upgraded,
+    past: [upgradedPast]
+  });
+  await run(book.sync.enqueueAllTripsForSync());
+  const { outbox } = await run(book.sync.readSyncState());
+  expect(outbox.map((item) => item.trip)).toEqual([upgraded, upgradedPast]);
+
+  const next = await place(book, 'net');
+  await run(book.collect(next.drop.id));
+  await run(
+    book.saveDrop(next.drop.id, { ...NO_DETAILS, catch: crabs(3, 0) }, null)
+  );
+  await run(book.endTrip(trip.id));
+  const past = (await run(pastIn(await open()))).filter(
+    (row) => row.id === trip.id
+  );
+  expect(pastTripSummaries(past)[0].catchTotal).toBe(
+    '3 Dungeness kept, 2 unspecified kept, 1 unspecified released'
+  );
+  expect(past[0].drops[0]).toEqual(upgraded.drops[0]);
+});
+
 it.each([
   [
     'both a position and a reason',

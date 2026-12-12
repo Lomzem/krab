@@ -26,7 +26,11 @@ const drop = v.object({
   notes: v.string(),
   collectedAt: v.union(v.number(), v.null()),
   catch: v.union(
-    v.object({ dungeness: speciesCatch, rock: speciesCatch }),
+    v.object({
+      dungeness: speciesCatch,
+      rock: speciesCatch,
+      unspecified: v.optional(speciesCatch)
+    }),
     v.null()
   )
 });

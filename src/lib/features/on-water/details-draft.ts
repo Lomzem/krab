@@ -38,9 +38,14 @@ export const CATCH_COUNTS = SPECIES.flatMap((species) =>
   FATES.map((fate) => ({ species, fate, key: `${species}-${fate}` as const }))
 );
 
-export type CatchDraft = Record<CatchCount, string>;
+export type CatchDraft = Record<CatchCount, string> &
+  Pick<Catch, 'unspecified'>;
+
+const earlierCounts = ({ unspecified }: Pick<Catch, 'unspecified'>) =>
+  unspecified ? { unspecified } : {};
 
 export const countsDraft = (recorded: Catch): CatchDraft => ({
+  ...earlierCounts(recorded),
   'dungeness-kept': String(recorded.dungeness.kept),
   'dungeness-released': String(recorded.dungeness.released),
   'rock-kept': String(recorded.rock.kept),
@@ -94,7 +99,9 @@ const catchOf = (
   if (typed === null) return { valid: true, catch: null };
   const dungeness = speciesOf(typed, 'dungeness');
   const rock = speciesOf(typed, 'rock');
-  if (dungeness && rock) return { valid: true, catch: { dungeness, rock } };
+  if (dungeness && rock) {
+    return { valid: true, catch: { dungeness, rock, ...earlierCounts(typed) } };
+  }
   return {
     valid: false,
     invalid: CATCH_COUNTS.flatMap(({ key }) =>
@@ -156,6 +163,10 @@ export const draftChanged = (drop: Drop, stored: Kind, draft: GearDraft) => {
     draft.kind !== stored ||
     baitKey(draft.baitQuery) !== '' ||
     fields.some((field) => details[field] !== draft.details[field]) ||
+    FATES.some(
+      (fate) =>
+        draft.catch?.unspecified?.[fate] !== recorded?.unspecified?.[fate]
+    ) ||
     CATCH_COUNTS.some(({ key }) => draft.catch?.[key] !== recorded?.[key])
   );
 };

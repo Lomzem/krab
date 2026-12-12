@@ -28,15 +28,16 @@ export type Gear = typeof Gear.Type;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-const SpeciesCatch = Schema.Struct({ kept: Count, released: Count });
+export const SpeciesCatch = Schema.Struct({ kept: Count, released: Count });
 export type SpeciesCatch = typeof SpeciesCatch.Type;
 
 export const Catch = Schema.Struct({
   dungeness: SpeciesCatch,
-  rock: SpeciesCatch
+  rock: SpeciesCatch,
+  unspecified: Schema.optionalKey(SpeciesCatch)
 });
 export type Catch = typeof Catch.Type;
-export type Species = keyof Catch;
+export type Species = Exclude<keyof Catch, 'unspecified'>;
 export type Fate = keyof SpeciesCatch;
 
 const Collection = Schema.Union([

@@ -5,6 +5,7 @@
   import { FOCUS, PRESS } from '#lib/shared/control-states.js';
   import {
     NOTHING_CAUGHT,
+    catchText,
     SPECIES,
     SPECIES_NAMES,
     type Fate
@@ -57,7 +58,8 @@
   const set = (side: CatchCount, text: string) => {
     if (countOf(text) !== null) left = left.filter((other) => other !== side);
     const next = { ...(value ?? NOTHING), [side]: text };
-    const empty = COUNTS.every(({ key }) => next[key].trim() === '');
+    const empty =
+      !next.unspecified && COUNTS.every(({ key }) => next[key].trim() === '');
     if (empty) left = [];
     onchange(empty ? null : next);
   };
@@ -87,7 +89,9 @@
 
   const noteId = $derived(`${idPrefix}-catch-note`);
   const nothing = $derived(
-    value !== null && COUNTS.every(({ key }) => countOf(value[key]) === 0)
+    value !== null &&
+      !value.unspecified &&
+      COUNTS.every(({ key }) => countOf(value[key]) === 0)
   );
   const wrong = $derived(
     value === null
@@ -138,6 +142,11 @@
       }}>Nothing caught<SelectedCheck shown={nothing} /></Button
     >
   </div>
+  {#if value?.unspecified}
+    <p class="text-sm text-muted-foreground">
+      {catchText({ ...NOTHING_CAUGHT, unspecified: value.unspecified })}
+    </p>
+  {/if}
   {#each SPECIES as species (species)}
     <div
       role="group"

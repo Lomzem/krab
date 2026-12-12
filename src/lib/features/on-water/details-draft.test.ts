@@ -3,6 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { assert, expect, it } from 'vitest';
 import { tripBook, type DropEdit } from '#lib/features/trip/index.js';
 import {
+  catchDraftOf,
   checkDraft,
   depthAccepted,
   draftChanged,
@@ -103,6 +104,25 @@ it.each([
   expect((await saved(typed({ catch: recorded }), true))?.catch).toEqual(
     expected
   );
+});
+
+it('keeps earlier counts with no species when saving details or adding a known catch', async () => {
+  const recorded = {
+    dungeness: { kept: 0, released: 0 },
+    rock: { kept: 0, released: 0 },
+    unspecified: { kept: 3, released: 2 }
+  };
+  const draft = catchDraftOf(recorded);
+  assert(draft);
+  const details = { ...emptyDraft(), label: 'red' };
+  expect((await saved(typed({ details, catch: draft }), true))?.catch).toEqual(
+    recorded
+  );
+  const changed = { ...draft, 'rock-kept': '1' };
+  expect((await saved(typed({ catch: changed }), true))?.catch).toEqual({
+    ...recorded,
+    rock: { kept: 1, released: 0 }
+  });
 });
 
 it.each<[CatchDraft, string[]]>([

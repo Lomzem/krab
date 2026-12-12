@@ -1,11 +1,12 @@
-import type { Catch, Fate, Species } from './types';
+import type { Catch, Fate, Species, SpeciesCatch } from './types';
 
 export const SPECIES = ['dungeness', 'rock'] as const satisfies Species[];
 export const FATES = ['kept', 'released'] as const satisfies Fate[];
 
-export const SPECIES_NAMES: Record<Species, string> = {
+export const SPECIES_NAMES: Record<keyof Catch, string> = {
   dungeness: 'Dungeness',
-  rock: 'Rock'
+  rock: 'Rock',
+  unspecified: 'unspecified'
 };
 
 export const NOTHING_CAUGHT: Catch = {
@@ -14,24 +15,32 @@ export const NOTHING_CAUGHT: Catch = {
 };
 
 const counts = (recorded: Catch) =>
-  SPECIES.flatMap((species) =>
-    FATES.map((fate) => ({ species, fate, count: recorded[species][fate] }))
+  ([...SPECIES, 'unspecified'] as const).flatMap((species) =>
+    FATES.map((fate) => ({
+      species,
+      fate,
+      count: recorded[species]?.[fate] ?? 0
+    }))
   );
 
 export const sameCatch = (a: Catch | null, b: Catch | null) =>
   a === null || b === null
     ? a === b
-    : counts(a).every(({ species, fate, count }) => b[species][fate] === count);
+    : counts(a).every(
+        ({ species, fate, count }) => (b[species]?.[fate] ?? 0) === count
+      );
+
+const sum = (a?: SpeciesCatch, b?: SpeciesCatch) => ({
+  kept: (a?.kept ?? 0) + (b?.kept ?? 0),
+  released: (a?.released ?? 0) + (b?.released ?? 0)
+});
 
 export const addCatch = (a: Catch, b: Catch): Catch => ({
-  dungeness: {
-    kept: a.dungeness.kept + b.dungeness.kept,
-    released: a.dungeness.released + b.dungeness.released
-  },
-  rock: {
-    kept: a.rock.kept + b.rock.kept,
-    released: a.rock.released + b.rock.released
-  }
+  dungeness: sum(a.dungeness, b.dungeness),
+  rock: sum(a.rock, b.rock),
+  ...(a.unspecified || b.unspecified
+    ? { unspecified: sum(a.unspecified, b.unspecified) }
+    : {})
 });
 
 export const totalCatch = (catches: readonly (Catch | null)[]) =>
