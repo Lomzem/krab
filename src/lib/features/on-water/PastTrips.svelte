@@ -6,6 +6,7 @@
   import { tick } from 'svelte';
   import {
     dayGroups,
+    inWaterCount,
     pastGear,
     pastTripSummaries,
     type PastDaySelection,
@@ -19,7 +20,8 @@
   import { FOCUS, FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import { DAY_CHOICE } from './controls';
-  import GearIcon from './GearIcon.svelte';
+  import ListTotal from './ListTotal.svelte';
+  import GearListRow from './GearListRow.svelte';
   import LoadFailed from './LoadFailed.svelte';
   import SelectedCheck from './SelectedCheck.svelte';
   import Confirm from './Confirm.svelte';
@@ -72,6 +74,12 @@
   let deleteButton = $state<HTMLButtonElement>();
   let list = $state<HTMLUListElement>();
 
+  const dropCount = $derived(
+    past.reduce((total, item) => total + item.drops.length, 0)
+  );
+  const uncollected = $derived(
+    past.reduce((total, item) => total + inWaterCount(item), 0)
+  );
   const summaries = $derived(pastTripSummaries(past));
   const summaryById = $derived(
     new Map(summaries.map((item) => [item.trip.id, item]))
@@ -80,6 +88,7 @@
     selected !== null ? (summaryById.get(selected) ?? null) : null
   );
   const trip = $derived(current?.trip ?? null);
+  const hasMap = $derived(trip?.drops.some((drop) => drop.position));
   const shown = $derived(trip ? pastGear(trip, selection) : null);
   const multiDay = $derived(shown?.multiDay ?? false);
   const rows = $derived(shown?.rows ?? []);
@@ -183,163 +192,156 @@
     )
   );
 
-  const rowClass = `flex min-h-16 w-full touch-manipulation items-center gap-3 px-3 py-2.5 text-left ${FOCUS_INSET} ${PRESS} active:bg-muted`;
   const listClass =
-    'mx-3 overflow-hidden rounded-xl border border-border bg-card';
+    'divide-y divide-border overflow-hidden rounded-2xl bg-card shadow-sm';
+  const headingClass = `rounded-control text-display font-bold tracking-tight text-balance ${FOCUS}`;
 </script>
 
 {#snippet dropRows(shown: PastDropRow[])}
-  <ul class="@container {listClass}">
+  <ul class={listClass}>
     {#each shown as row (row.drop.id)}
-      <li class="border-b border-border last:border-b-0">
-        <Button
-          class={[rowClass, !row.drop.position && '@max-[22rem]:flex-wrap']}
-          data-drop={row.drop.id}
-          onclick={(event) => {
-            const opener = event.currentTarget;
-            if (!(opener instanceof HTMLElement)) return;
-            onopen(
-              row.drop.id,
-              () => (opener.isConnected ? opener : null),
-              'list'
-            );
-          }}
-        >
-          <span
-            class={[
-              'grid size-10 flex-none place-items-center rounded-control',
-              row.drop.collectedAt === null
-                ? 'border border-border bg-card text-foreground'
-                : 'bg-accent text-accent-foreground'
-            ]}><GearIcon kind={row.gear.kind} size={20} /></span
-          >
-          <div
-            class={[
-              'min-w-0 flex-1',
-              !row.drop.position && '@max-[22rem]:basis-[calc(100%-3.25rem)]'
-            ]}
-          >
-            <p class="text-control leading-snug font-semibold">{row.name}</p>
-            {#if row.drop.label}
-              <p
-                class="line-clamp-2 text-sm leading-snug [overflow-wrap:anywhere] text-foreground"
-              >
-                {row.drop.label}
-              </p>
-            {/if}
-            <p class="flex items-center gap-2 text-sm text-muted-foreground">
-              {#if row.drop.collectedAt === null}
-                <UncollectedMark size={16} />
-              {/if}
-              {row.status}
-            </p>
-          </div>
-          {#if !row.drop.position}
-            <p class="text-sm text-muted-foreground @max-[22rem]:ml-13">
-              No position
-            </p>
+      <GearListRow
+        name={row.name}
+        kind={row.gear.kind}
+        drop={row.drop}
+        state={row.drop.collectedAt === null ? 'uncollected' : 'collected'}
+        onopen={(opener) => {
+          onopen(
+            row.drop.id,
+            () => (opener.isConnected ? opener : null),
+            'list'
+          );
+        }}
+      >
+        <span class="flex items-center gap-1.5">
+          {#if row.drop.collectedAt === null}
+            <UncollectedMark size={16} />
           {/if}
-          <Icon name="forward" size={16} class="text-muted-foreground" />
-        </Button>
-      </li>
+          {row.status}
+        </span>
+        {#if !row.drop.position}
+          <span class="block">No position</span>
+        {/if}
+      </GearListRow>
     {/each}
   </ul>
 {/snippet}
 
+{#snippet tripSummary(item: PastTripSummary)}
+  <p class="mt-0.5 text-sm text-muted-foreground tabular-nums">{item.counts}</p>
+  {#if item.catchTotal}
+    <p class="mt-1 text-base font-semibold text-primary-ink tabular-nums">
+      {item.catchTotal}
+    </p>
+  {/if}
+{/snippet}
+
 {#if current}
-  <section aria-labelledby={TRIP_TITLE_ID} class="pb-6">
-    <div class="px-4 pt-2">
+  <section
+    aria-labelledby={TRIP_TITLE_ID}
+    class={[
+      '@container mx-auto w-full px-4 pb-8 sm:px-5',
+      hasMap ? 'max-w-5xl' : 'max-w-2xl'
+    ]}
+  >
+    <div class="pt-2 pb-4">
       <Button
         class="-ml-2 flex min-h-11 touch-manipulation items-center gap-1 rounded-control px-2 text-base font-medium text-primary-ink {FOCUS}"
         onclick={() => void backToList()}
       >
         <Icon name="back" size={20} />All past trips
       </Button>
-      <h1
-        id={TRIP_TITLE_ID}
-        tabindex="-1"
-        class="mt-1 text-title font-semibold focus:outline-none"
-      >
+      <h1 id={TRIP_TITLE_ID} tabindex="-1" class="mt-1 {headingClass}">
         <span aria-hidden="true">{tripTitle(current, true)}</span><span
           class="sr-only">{tripTitle(current, false)}</span
         >
       </h1>
-      <div class="pb-3 text-sm text-muted-foreground tabular-nums">
-        <p>{current.counts}</p>
-        {#if current.catchTotal}
-          <p>{current.catchTotal}</p>
+      {@render tripSummary(current)}
+    </div>
+    <div
+      class={[
+        'grid items-start gap-5',
+        hasMap && '@3xl:grid-cols-2 @3xl:gap-6'
+      ]}
+    >
+      {#if hasMap || multiDay}
+        <div class="min-w-0 space-y-4">
+          {#if hasMap}
+            <div
+              class="flex h-[clamp(19rem,35dvh,22rem)] flex-col overflow-hidden rounded-2xl shadow-sm @max-[20rem]:-mx-4 @max-[20rem]:rounded-none @3xl:h-[clamp(19rem,50dvh,36rem)]"
+            >
+              <GearMap
+                items={mapItems}
+                locate={false}
+                show={mapShow}
+                {onshown}
+                onopen={(
+                  dropId: string,
+                  returnFocus: () => HTMLElement | null
+                ) => {
+                  onopen(dropId, returnFocus, 'map');
+                }}
+              />
+            </div>
+          {/if}
+          {#if multiDay}
+            <div>
+              <p id="past-days-title" class="mb-2 text-control font-semibold">
+                Days on this trip
+              </p>
+              <RadioGroup
+                class="grid gap-2 @2xs:grid-cols-3"
+                aria-labelledby="past-days-title"
+                name="past-trip-days"
+                bind:value={
+                  () => selection,
+                  (next) => (selection = next as PastDaySelection)
+                }
+              >
+                {#each DAY_CHOICES as choice (choice.days)}
+                  <Radio value={choice.days} class="{DAY_CHOICE} {FOCUS}">
+                    {choice.name}
+                    <SelectedCheck shown={selection === choice.days} />
+                  </Radio>
+                {/each}
+              </RadioGroup>
+            </div>
+          {/if}
+        </div>
+      {/if}
+      <div class="min-w-0">
+        <h2
+          id="past-gear-title"
+          class="mb-2 text-title font-bold tracking-tight"
+        >
+          Gear
+        </h2>
+        {#if byDay.length > 0}
+          {#each byDay as group (group.day.number)}
+            <section
+              aria-labelledby="past-gear-title past-day-{group.day
+                .number}-title"
+            >
+              <h3
+                id="past-day-{group.day.number}-title"
+                class="mt-4 mb-2 text-sm font-semibold text-muted-foreground"
+              >
+                <DayMarker day={group.day} size={18} />
+              </h3>
+              {@render dropRows(group.rows)}
+            </section>
+          {/each}
+        {:else}
+          {@render dropRows(rows)}
         {/if}
       </div>
     </div>
-
-    <div
-      class="mx-3 flex h-[45dvh] flex-col overflow-hidden rounded-xl border border-border"
-    >
-      <GearMap
-        items={mapItems}
-        locate={false}
-        show={mapShow}
-        {onshown}
-        onopen={(dropId: string, returnFocus: () => HTMLElement | null) => {
-          onopen(dropId, returnFocus, 'map');
-        }}
-      />
-    </div>
-
-    {#if multiDay}
-      <div class="px-4 pt-4">
-        <p id="past-days-title" class="mb-2 text-control font-semibold">
-          Days on this trip
-        </p>
-        <RadioGroup
-          class="grid grid-cols-3 gap-2"
-          aria-labelledby="past-days-title"
-          name="past-trip-days"
-          bind:value={
-            () => selection, (next) => (selection = next as PastDaySelection)
-          }
-        >
-          {#each DAY_CHOICES as choice (choice.days)}
-            <Radio value={choice.days} class="{DAY_CHOICE} {FOCUS}">
-              {choice.name}
-              <SelectedCheck shown={selection === choice.days} />
-            </Radio>
-          {/each}
-        </RadioGroup>
-      </div>
-    {/if}
-
-    <h2
-      id="past-gear-title"
-      class="px-4 pt-5 pb-2 text-sm font-semibold text-muted-foreground"
-    >
-      Gear
-    </h2>
-    {#if byDay.length > 0}
-      {#each byDay as group (group.day.number)}
-        <section
-          aria-labelledby="past-gear-title past-day-{group.day.number}-title"
-        >
-          <h3
-            id="past-day-{group.day.number}-title"
-            class="px-4 pt-3 pb-2 text-sm font-semibold text-muted-foreground"
-          >
-            <DayMarker day={group.day} size={18} />
-          </h3>
-          {@render dropRows(group.rows)}
-        </section>
-      {/each}
-    {:else}
-      {@render dropRows(rows)}
-    {/if}
-
-    <div class="px-3 pt-8">
+    <div class="mt-6 flex justify-end">
       <UiButton
         attach={elementRef<HTMLButtonElement>((element) => {
           deleteButton = element;
         })}
-        variant="destructive"
-        class="w-full"
+        variant="destructive-ghost"
         aria-haspopup="dialog"
         onclick={() => {
           deleteOpen = true;
@@ -348,17 +350,12 @@
     </div>
   </section>
 {:else}
-  <section aria-labelledby={LIST_TITLE_ID} class="pb-6">
-    <div
-      class="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 pb-3"
-    >
-      <h1
-        id={LIST_TITLE_ID}
-        tabindex="-1"
-        class="text-title font-semibold focus:outline-none"
-      >
-        Past trips
-      </h1>
+  <section
+    aria-labelledby={LIST_TITLE_ID}
+    class="mx-auto w-full max-w-2xl px-4 pt-4 pb-8 sm:px-5 sm:pt-6"
+  >
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h1 id={LIST_TITLE_ID} tabindex="-1" class={headingClass}>Past trips</h1>
       {#if !failed && (active || past.length > 0)}
         <UiButton
           attach={elementRef<HTMLButtonElement>((element) => {
@@ -368,7 +365,19 @@
           aria-haspopup="dialog"
           onclick={() => {
             exportOpen = true;
-          }}>Export CSV</UiButton
+          }}
+          ><svg
+            aria-hidden="true"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            ><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
+          >Export CSV</UiButton
         >
       {/if}
     </div>
@@ -377,35 +386,62 @@
     {/if}
     {#if past.length === 0}
       {#if !failed}
-        <p class="px-4 text-base">No past trips</p>
+        <div
+          class="flex flex-col items-center gap-4 pt-16 text-center compact:pt-4"
+        >
+          <svg
+            aria-hidden="true"
+            class="text-muted-foreground"
+            width="56"
+            height="56"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="3" y="5" width="18" height="16" rx="3" />
+            <path d="M7 3v4m10-4v4M3 10h18M8 15h3" />
+          </svg>
+          <p class="text-title font-semibold tracking-tight">No past trips</p>
+        </div>
       {/if}
     {:else}
+      <div
+        role="group"
+        aria-label="Past trip totals"
+        class="mt-4 mb-5 flex flex-wrap gap-x-6 gap-y-2 sm:gap-x-10"
+      >
+        <ListTotal
+          count={past.length}
+          label={past.length === 1 ? 'trip' : 'trips'}
+        />
+        <ListTotal
+          count={dropCount}
+          label={dropCount === 1 ? 'drop' : 'drops'}
+        />
+        <ListTotal count={dropCount - uncollected} label="collected" />
+      </div>
       <ul bind:this={list} class={listClass}>
         {#each summaries as item (item.trip.id)}
-          <li class="border-b border-border last:border-b-0">
+          <li>
             <Button
-              class={rowClass}
+              class="flex min-h-18 w-full touch-manipulation items-center gap-3 px-4 py-4 text-left [overflow-wrap:anywhere] hover:bg-muted active:bg-secondary {FOCUS_INSET} {PRESS}"
               data-trip={item.trip.id}
               onclick={() => {
                 openTrip(item.trip.id);
               }}
             >
               <div class="min-w-0 flex-1">
-                <p class="text-control leading-snug font-semibold">
+                <p class="text-control font-bold tracking-tight">
                   <span aria-hidden="true">{tripTitle(item, true)}</span><span
                     class="sr-only">{tripTitle(item, false)}</span
                   >
                 </p>
-                <p class="text-sm text-muted-foreground tabular-nums">
-                  {item.counts}
-                </p>
-                {#if item.catchTotal}
-                  <p class="text-sm text-muted-foreground tabular-nums">
-                    {item.catchTotal}
-                  </p>
-                {/if}
+                {@render tripSummary(item)}
               </div>
-              <Icon name="forward" size={16} class="text-muted-foreground" />
+              <Icon name="forward" size={18} class="text-muted-foreground" />
             </Button>
           </li>
         {/each}

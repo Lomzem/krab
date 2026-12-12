@@ -1,15 +1,8 @@
 <script lang="ts">
-  import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
   import { tick, untrack } from 'svelte';
-  import { FOCUS } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
-  import {
-    KIND_NAMES,
-    KINDS,
-    type DropDetails,
-    type Kind
-  } from '#lib/features/trip/index.js';
-  import { baitKey, type BaitChoice, type BaitSearch } from './bait-options';
+  import { type DropDetails, type Kind } from '#lib/features/trip/index.js';
+  import { savedBait, type BaitChoice } from './bait-options';
   import Confirm from './Confirm.svelte';
   import DetailsFields from './DetailsFields.svelte';
   import {
@@ -19,6 +12,7 @@
     type DetailsDraft
   } from './details-draft';
   import GearIcon from './GearIcon.svelte';
+  import KindField from './KindField.svelte';
   import type { Notice } from './on-water.svelte';
   import type { RosterGear } from './roster.svelte';
   import Sheet from './Sheet.svelte';
@@ -56,7 +50,6 @@
 
   let opened = $state.raw<DetailsDraft>(emptyDraft());
   let draft = $state<DetailsDraft>(emptyDraft());
-  let baitSearch = $state<BaitSearch>({ query: '', refused: false });
   let asking = $state(false);
   let discarding = $state(false);
   let editingFocus: Element | null = null;
@@ -68,18 +61,20 @@
     untrack(() => {
       opened = draftOf(details);
       draft = { ...opened };
-      baitSearch = { query: '', refused: false };
       asking = false;
     });
   });
 
-  const dirty = $derived.by(() => {
-    const fields = coded ? CODED_FIELDS : ALL_FIELDS;
-    return (
-      fields.some((field) => draft[field] !== opened[field]) ||
-      baitKey(baitSearch.query) !== ''
-    );
+  const pending = $derived({
+    ...draft,
+    bait: savedBait(draft.bait, opened.bait, baits)
   });
+
+  const dirty = $derived(
+    (coded ? CODED_FIELDS : ALL_FIELDS).some(
+      (field) => pending[field] !== opened[field]
+    )
+  );
 
   const leave = () => {
     if (asking) {
@@ -111,16 +106,13 @@
 
   const save = async (event: SubmitEvent) => {
     event.preventDefault();
-    const toCheck = coded ? { ...draft, label: '' } : draft;
-    const checked = checkDetails(toCheck, baitSearch.query);
-    if (checked.valid) {
-      if (onsave(checked.details)) onclose();
+    const checked = checkDetails(coded ? { ...pending, label: '' } : pending);
+    if (checked) {
+      if (onsave(checked)) onclose();
       return;
     }
-    if (checked.invalid.includes('bait')) baitSearch.refused = true;
-    const first = checked.invalid[0] === 'bait' ? 'bait-search' : 'depth';
     await tick();
-    document.getElementById(`${ID_PREFIX}-${first}`)?.focus();
+    document.getElementById(`${ID_PREFIX}-depth`)?.focus();
   };
 
   const clear = () => {
@@ -130,36 +122,15 @@
 </script>
 
 {#snippet kindPicker()}
-  <div class="grid gap-2">
-    <span
-      id="{ID_PREFIX}-kind-label"
-      class="text-sm font-medium text-muted-foreground">Gear</span
-    >
-    <RadioGroup
-      class="grid min-h-12 grid-cols-2 gap-1 rounded-control border border-border bg-muted p-0.5"
-      aria-labelledby="{ID_PREFIX}-kind-label"
-      name="{ID_PREFIX}-kind"
-      bind:value={() => kind, (next) => (kind = next as Kind)}
-    >
-      {#each KINDS as option (option)}
-        <Radio
-          value={option}
-          class="flex min-h-11 cursor-pointer touch-manipulation items-center justify-center gap-1.5 rounded-md px-2 text-base font-medium text-muted-foreground data-checked:bg-primary data-checked:text-primary-foreground {FOCUS}"
-        >
-          <GearIcon kind={option} size={18} />
-          {KIND_NAMES[option]}
-        </Radio>
-      {/each}
-    </RadioGroup>
-  </div>
+  <KindField bind:kind idPrefix={ID_PREFIX} />
 {/snippet}
 
 {#snippet targetIcon()}
   {#if target}
     <span
-      class="grid size-9 flex-none place-items-center rounded-control border border-primary-ink bg-accent text-accent-foreground"
+      class="grid size-10 flex-none place-items-center rounded-control bg-accent text-accent-foreground"
     >
-      <GearIcon kind={target.kind} size={20} />
+      <GearIcon kind={target.kind} size={24} />
     </span>
   {/if}
 {/snippet}
@@ -184,7 +155,6 @@
   <form id={FORM_ID} class="grid gap-4" onsubmit={save} novalidate>
     <DetailsFields
       bind:draft
-      bind:baitSearch
       {baits}
       idPrefix={ID_PREFIX}
       hideLabel={coded}
@@ -209,11 +179,13 @@
     <UiButton
       type="submit"
       form={FORM_ID}
-      variant="action"
-      class="flex-[1_1_7rem]">Save</UiButton
+      variant="primary"
+      class="flex-[2_1_9rem]">Save</UiButton
     >
     {#if prepared}
-      <UiButton variant="outline" class="grow" onclick={clear}>Clear</UiButton>
+      <UiButton variant="outline" class="flex-[1_1_5rem]" onclick={clear}
+        >Clear</UiButton
+      >
     {/if}
   {/snippet}
 </Sheet>

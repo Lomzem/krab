@@ -82,7 +82,39 @@ export class GearRoster {
   }
 
   board(gear: ActiveGear | null) {
-    return buildGearBoard(this.#items, this.#selectedKey, gear, this.#next);
+    return buildGearBoard(
+      this.#items,
+      this.#selectedKey,
+      gear,
+      this.#next,
+      (item, rawCode) => this.#rename(item, rawCode, gear)
+    );
+  }
+
+  #rename(item: RosterGear, rawCode: string, gear: ActiveGear | null) {
+    const code = rawCode.trim();
+    const key = gearCodeKey(code);
+    const previous = gearCodeKey(item.code);
+    if (!key) return 'empty';
+    if (
+      key !== previous &&
+      (this.#items.has(key) ||
+        gear?.inWater.some((row) => gearCodeKey(row.gear.code ?? '') === key))
+    )
+      return 'duplicate';
+
+    const items = this.items;
+    this.#items.clear();
+    for (const entry of items) {
+      if (entry === item) this.#items.set(key, { code, kind: item.kind });
+      else this.#items.set(gearCodeKey(entry.code), entry);
+    }
+    this.#saveItems();
+    if (previous !== key) {
+      if (this.#selectedKey === previous) this.#saveSelected(key);
+      this.#next.renameFor(previous, key);
+    }
+    return 'renamed';
   }
 
   prepare(target: RosterGear | null) {

@@ -2,17 +2,18 @@
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
   import { FOCUS } from '#lib/shared/control-states.js';
   import { KIND_NAMES, KINDS, type Kind } from '#lib/features/trip/index.js';
+  import { KIND_CHOICE } from './controls';
   import GearIcon from './GearIcon.svelte';
 
   let {
     kind = $bindable('pot'),
     stored,
-    locked,
+    locked = false,
     idPrefix
   }: {
     kind?: Kind;
-    stored: Kind;
-    locked: boolean;
+    stored?: Kind;
+    locked?: boolean;
     idPrefix: string;
   } = $props();
 
@@ -20,18 +21,15 @@
 
   const hint = $derived.by(() => {
     if (locked) return "Can't change, dropped again";
-    if (kind !== stored) return `Saves as the next ${word(kind)}`;
+    if (stored && kind !== stored) return `Saves as the next ${word(kind)}`;
     return null;
   });
 </script>
 
-<div class="grid gap-2">
-  <span
-    id="{idPrefix}-kind-label"
-    class="text-sm font-medium text-muted-foreground">Gear</span
-  >
+<div class="grid min-w-0 gap-1.5">
+  <span id="{idPrefix}-kind-label" class="text-sm font-semibold">Gear</span>
   <RadioGroup
-    class="grid min-h-12 grid-cols-2 gap-1 rounded-control border border-border bg-muted p-0.5"
+    class="grid min-h-12 grid-cols-2 gap-1 rounded-control bg-muted p-0.5"
     aria-labelledby="{idPrefix}-kind-label"
     aria-describedby={hint ? `${idPrefix}-kind-hint` : undefined}
     name="{idPrefix}-kind"
@@ -41,7 +39,7 @@
       <Radio
         value={option}
         disabled={locked && option !== stored}
-        class="flex min-h-11 cursor-pointer touch-manipulation items-center justify-center gap-1.5 rounded-md px-2 text-base font-medium text-muted-foreground data-checked:bg-primary data-checked:text-primary-foreground {FOCUS} data-disabled:cursor-not-allowed data-disabled:opacity-50"
+        class="{KIND_CHOICE} min-h-11 flex-wrap gap-x-1.5 rounded-md px-1 text-control {FOCUS} data-disabled:cursor-not-allowed data-disabled:opacity-50"
       >
         <GearIcon kind={option} size={18} />
         {KIND_NAMES[option]}

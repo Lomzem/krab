@@ -33,14 +33,6 @@ const dockRow = (region: Element) =>
     return { top: box.top, height: box.height, right: box.right };
   });
 
-const addBait = async (page: Page, bait: string) => {
-  const sheet = sheetOf(page);
-  await sheet.getByRole('button', { name: 'Add bait' }).click();
-  await sheet.getByLabel('Find or add bait').fill(bait);
-  await sheet.getByRole('option', { name: `Add ${bait}` }).click();
-  await expect(sheet.getByRole('radio', { name: bait })).toBeChecked();
-};
-
 const prepare = async (page: Page, label: string) => {
   await nextDrop(page).click();
   await sheetOf(page).getByLabel('Label').fill(label);
@@ -63,7 +55,7 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await expect(sheet.getByRole('button', { name: 'Clear' })).toHaveCount(0);
   await sheet.getByRole('radio', { name: 'Net' }).click();
   await sheet.getByLabel('Label').fill(PREPARED.Label);
-  await addBait(page, PREPARED.Bait);
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill(PREPARED.Bait);
   await sheet.getByLabel('Depth').fill('-4');
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet.getByLabel('Depth')).toBeFocused();
@@ -109,7 +101,9 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await expect(sheet.getByRole('heading', { name: 'Net 1' })).toBeVisible();
   for (const field of ['Label', 'Depth', 'Notes'] as const)
     await expect(sheet.getByLabel(field)).toHaveValue(PREPARED[field]);
-  await expect(sheet.getByRole('radio', { name: PREPARED.Bait })).toBeChecked();
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    PREPARED.Bait
+  );
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
 
@@ -118,7 +112,10 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await sheet.getByRole('button', { name: 'Add notes' }).click();
   for (const field of ['Label', 'Depth', 'Notes'] as const)
     await expect(sheet.getByLabel(field)).toHaveValue('');
-  await expect(sheet.getByRole('radio', { name: PREPARED.Bait })).toBeVisible();
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue('');
+  await expect(
+    sheet.getByRole('option', { name: PREPARED.Bait })
+  ).toBeVisible();
 });
 
 test('Undo restores the prepared drop unless replaced, Discard changes keeps the saved preparation and Clear removes it', async ({

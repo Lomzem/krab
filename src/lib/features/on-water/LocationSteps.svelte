@@ -1,6 +1,13 @@
 <script lang="ts">
   import Sheet from './Sheet.svelte';
 
+  const STEPS = [
+    'Settings › Privacy & Security › Location Services',
+    'Location Services on',
+    'Safari Websites › While Using',
+    'Reopen Krab'
+  ] as const;
+
   let {
     open,
     onclose,
@@ -16,11 +23,16 @@
   {#snippet title()}Turn on location{/snippet}
 
   <ol
-    class="grid list-decimal gap-3 pb-2 pl-6 text-base marker:text-muted-foreground"
+    class="divide-y divide-border overflow-hidden rounded-xl border border-border bg-secondary text-base text-foreground"
   >
-    <li>Settings › Privacy &amp; Security › Location Services</li>
-    <li>Location Services on</li>
-    <li>Safari Websites › While Using</li>
-    <li>Reopen Krab</li>
+    {#each STEPS as step, index (step)}
+      <li class="flex items-baseline gap-3 px-4 py-3">
+        <span
+          class="w-4 flex-none text-sm font-semibold text-muted-foreground tabular-nums"
+          aria-hidden="true">{index + 1}</span
+        >
+        <span class="min-w-0 flex-1">{step}</span>
+      </li>
+    {/each}
   </ol>
 </Sheet>

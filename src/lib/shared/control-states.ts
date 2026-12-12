@@ -4,8 +4,7 @@ export const FOCUS =
 export const FOCUS_INSET =
   'focus-visible:outline-3 focus-visible:-outline-offset-6 focus-visible:outline-ring';
 
-export const FOCUS_SHELL =
-  'focus-visible:outline-3 focus-visible:-outline-offset-6 focus-visible:outline-ring';
+export const FOCUS_SHELL = FOCUS_INSET;
 
 export const FOCUS_INVERSE =
   'focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-inverse-action';

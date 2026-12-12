@@ -4,6 +4,7 @@
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { canUndoCollect, type Drop } from '#lib/features/trip/index.js';
+  import { catchDraftOf, draftChanged } from './details-draft';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import { PROBLEM } from './controls';
   import type { GearSheetSession, Loss } from './gear-sheet.svelte';
@@ -140,9 +141,25 @@
       subject.trip.endedAt === null
   );
 
-  const saveVariant = $derived.by(() => {
-    if (!collectLeads) return 'action' as const;
-    return session.dirty ? ('primary' as const) : ('outline' as const);
+  const detailsChanged = $derived.by(() => {
+    const draft = session.draft;
+    if (!subject || !draft) return false;
+    const { drop, gear } = subject;
+    return draftChanged(drop, gear.kind, {
+      ...draft.of(drop),
+      catch: catchDraftOf(drop.catch)
+    });
+  });
+
+  const saveAction = $derived.by(() => {
+    if (!session.dirty)
+      return {
+        label: 'Done',
+        variant: collectLeads ? 'outline' : 'primary'
+      } as const;
+    return detailsChanged
+      ? ({ label: 'Save', variant: 'primary' } as const)
+      : ({ label: 'Save catch', variant: 'action' } as const);
   });
 </script>
 
@@ -154,6 +171,9 @@
   }}
   {returnFocus}
   {notice}
+  noticeInContent={notice?.offer.action === 'undo-collect' &&
+    !notice.offer.failed &&
+    notice.offer.dropId === subject?.drop.id}
 >
   {#snippet icon()}
     {#if subject}
@@ -204,6 +224,17 @@
         {direction}
       />
     {/key}
+    {#if !canUndoCollect(subject.trip, subject.drop)}
+      <UiButton
+        variant="destructive-ghost"
+        size="compact"
+        class="mt-6 -ml-3"
+        aria-disabled={busy}
+        onclick={() => {
+          session.deleteDrop();
+        }}>Delete drop</UiButton
+      >
+    {/if}
   {/if}
 
   <Confirm
@@ -224,31 +255,21 @@
         {failure}
       </p>
     {/if}
-    <UiButton
-      type="submit"
-      form={FORM_ID}
-      variant={saveVariant}
-      aria-disabled={busy || session.saving}
-      class="flex-[1_1_7rem]">Save</UiButton
-    >
     {#if subject && canUndoCollect(subject.trip, subject.drop)}
       <UiButton
-        variant="outline"
-        class="grow"
+        class="flex-[0_1_auto]"
         aria-disabled={busy || session.saving}
         onclick={() => {
           session.undoCollect();
         }}>Undo collect</UiButton
       >
-    {:else if subject}
-      <UiButton
-        variant="destructive-ghost"
-        class="grow"
-        aria-disabled={busy}
-        onclick={() => {
-          session.deleteDrop();
-        }}>Delete drop</UiButton
-      >
     {/if}
+    <UiButton
+      type="submit"
+      form={FORM_ID}
+      variant={saveAction.variant}
+      aria-disabled={busy || session.saving}
+      class="flex-[1_1_8rem]">{saveAction.label}</UiButton
+    >
   {/snippet}
 </Sheet>

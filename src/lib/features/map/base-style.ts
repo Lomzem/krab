@@ -17,9 +17,9 @@ export type Accuracy = {
 export const ACCURACY_SOURCE = 'krab-accuracy';
 
 const STREET_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
-const SEA = { light: '#c7dee3', dark: '#162926' } as const;
-const STEADY = '#1f2e28';
-const ROUGH = '#945600';
+const SEA = { light: '#cfe2ec', dark: '#112230' } as const;
+const STEADY = '#3077bf';
+const ROUGH = '#a56800';
 
 export type Theme = keyof typeof SEA;
 export const SEA_LAYER = 'krab-sea';
@@ -27,45 +27,45 @@ export const seaColor = (theme: Theme) => SEA[theme];
 
 const STREET = {
   light: {
-    land: '#efece4',
-    landuse: '#e8e4da',
-    sand: '#ece5d3',
-    park: '#dce5d8',
-    parkEdge: '#c9d6c3',
-    water: '#c7dee3',
-    waterLine: '#a9cbd3',
-    building: '#dfdbd2',
-    buildingEdge: '#d0cbc0',
-    minor: '#fbfaf7',
-    major: '#f6f1e6',
-    casing: '#d3cdc1',
-    rail: '#b9b3a8',
-    boundary: '#8f9a94',
-    label: '#1f2e28',
-    roadLabel: '#4d6058',
-    waterLabel: '#2f5962',
-    halo: '#fcfaf6',
+    land: '#eeece6',
+    landuse: '#e6e4de',
+    sand: '#efe4cb',
+    park: '#dee3d8',
+    parkEdge: '#c3cdbd',
+    water: SEA.light,
+    waterLine: '#527c94',
+    building: '#dbdad6',
+    buildingEdge: '#c9c8c3',
+    minor: '#faf9f6',
+    major: '#fffdf8',
+    casing: '#cccac4',
+    rail: '#b5b4b0',
+    boundary: '#90949a',
+    label: '#22262c',
+    roadLabel: '#484f59',
+    waterLabel: '#274e68',
+    halo: '#faf9f6',
     rasterBrightness: 1
   },
   dark: {
-    land: '#34413a',
-    landuse: '#39473f',
-    sand: '#424c41',
-    park: '#2a4538',
-    parkEdge: '#375848',
-    water: '#162926',
-    waterLine: '#25433e',
-    building: '#3f4e46',
-    buildingEdge: '#4b5c53',
-    minor: '#4c5e54',
-    major: '#5e7368',
-    casing: '#26332c',
-    rail: '#66786e',
-    boundary: '#869a8f',
-    label: '#e6eee9',
-    roadLabel: '#c6d4cc',
-    waterLabel: '#9ec4be',
-    halo: '#13201c',
+    land: '#24282e',
+    landuse: '#2c3036',
+    sand: '#383630',
+    park: '#222c2a',
+    parkEdge: '#394841',
+    water: SEA.dark,
+    waterLine: '#59849c',
+    building: '#343940',
+    buildingEdge: '#41464e',
+    minor: '#424850',
+    major: '#565e69',
+    casing: '#1b1f24',
+    rail: '#656b75',
+    boundary: '#838b95',
+    label: '#eceef1',
+    roadLabel: '#d2d7df',
+    waterLabel: '#b1d3ea',
+    halo: '#14181d',
     rasterBrightness: 0.3
   }
 } as const;
@@ -77,7 +77,7 @@ type PaintName = Parameters<MapLibre['setPaintProperty']>[1];
 export type StreetPaint = {
   id: string;
   property: PaintName;
-  value: string | number;
+  value: string | number | boolean;
 };
 
 const NATURAL = /wood|grass|wetland|cemetery|pitch|track|park/;
@@ -113,7 +113,7 @@ const labelTone = (group: string): Tone => {
 const layerPaint = (
   layer: LayerSpecification,
   theme: Theme
-): [PaintName, string | number][] => {
+): [PaintName, StreetPaint['value']][] => {
   const tones = STREET[theme];
   if (layer.type === 'background')
     return layer.id === SEA_LAYER ? [] : [['background-color', tones.land]];
@@ -125,6 +125,12 @@ const layerPaint = (
   if (layer.type === 'fill') {
     const tone = fillTone(group, layer.id);
     if (!tone) return [];
+    if (tone === 'water')
+      return [
+        ['fill-color', tones.water],
+        ['fill-antialias', true],
+        ['fill-outline-color', tones.waterLine]
+      ];
     const edge = tone === 'building' ? tones.buildingEdge : tones[tone];
     return [
       ['fill-color', tones[tone]],

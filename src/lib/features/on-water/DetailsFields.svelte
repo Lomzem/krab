@@ -8,7 +8,7 @@
   import UiTextarea from '#lib/shared/ui/UiTextarea.svelte';
   import BaitField from './BaitField.svelte';
   import { PROBLEM } from './controls';
-  import type { BaitChoice, BaitSearch } from './bait-options';
+  import type { BaitChoice } from './bait-options';
   import {
     depthAccepted,
     emptyDraft,
@@ -19,7 +19,6 @@
 
   let {
     draft = $bindable(emptyDraft()),
-    baitSearch = $bindable({ query: '', refused: false }),
     baits,
     idPrefix,
     onescape,
@@ -27,7 +26,6 @@
     gear
   }: {
     draft?: DetailsDraft;
-    baitSearch?: BaitSearch;
     baits: readonly BaitChoice[];
     idPrefix: string;
     onescape: () => void;
@@ -41,21 +39,22 @@
     depthAccepted(draft.depth) ? null : DEPTH_PROBLEM
   );
 
-  const label = 'text-sm font-medium text-muted-foreground';
+  const label = 'text-sm font-semibold';
 </script>
 
-<div class="@container grid min-w-0 gap-3">
-  <div id="{idPrefix}-depth-field" class="grid scroll-my-3 gap-2">
+<div class="@container grid min-w-0 gap-4">
+  <div id="{idPrefix}-depth-field" class="grid min-w-0 scroll-my-3 gap-1.5">
     <label class={label} for="{idPrefix}-depth"
       >Depth<span class="sr-only"> (ft)</span></label
     >
     <div
-      class="grid grid-cols-[1fr_1fr_minmax(0,1.35fr)] gap-2 @max-[17rem]:grid-cols-2"
+      class="grid grid-cols-[1fr_1fr_minmax(0,1.4fr)] items-center gap-2 @max-[17rem]:grid-cols-2"
     >
       {#each ['70', '140'] as feet (feet)}
         <UiButton
           size="compact"
-          variant={draft.depth === feet ? 'primary' : 'outline'}
+          class="min-h-12 tabular-nums"
+          variant={draft.depth === feet ? 'accent-outline' : 'outline'}
           aria-pressed={draft.depth === feet}
           onclick={() => {
             draft.depth = feet;
@@ -67,7 +66,7 @@
       >
         <UiInput
           id="{idPrefix}-depth"
-          class="pr-9 tabular-nums"
+          class="pr-9 text-control tabular-nums"
           bind:value={draft.depth}
           inputmode="decimal"
           autocomplete="off"
@@ -92,15 +91,16 @@
     <div
       class={[
         'grid items-start gap-3',
-        gear && !hideLabel && 'grid-cols-[1.25fr_1fr] @max-[17rem]:grid-cols-1'
+        gear && !hideLabel && 'grid-cols-[1.35fr_1fr] @max-[19rem]:grid-cols-1'
       ]}
     >
       {@render gear?.()}
       {#if !hideLabel}
-        <div class="grid min-w-0 gap-2">
+        <div class="grid min-w-0 gap-1.5">
           <label class={label} for="{idPrefix}-label">Label</label>
           <UiInput
             id="{idPrefix}-label"
+            class="text-control"
             bind:value={draft.label}
             autocomplete="off"
             enterkeyhint="next"
@@ -109,18 +109,13 @@
       {/if}
     </div>
   {/if}
-  <BaitField
-    bind:bait={draft.bait}
-    bind:search={baitSearch}
-    choices={baits}
-    {idPrefix}
-    {onescape}
-  />
+  <BaitField bind:bait={draft.bait} choices={baits} {idPrefix} {onescape} />
   {#if addingNotes || draft.notes}
-    <div class="grid gap-2">
+    <div class="grid min-w-0 gap-1.5">
       <label class={label} for="{idPrefix}-notes">Notes</label>
       <UiTextarea
         id="{idPrefix}-notes"
+        class="text-control"
         bind:value={draft.notes}
         rows={3}
         oninput={() => {
@@ -130,7 +125,7 @@
     </div>
   {:else}
     <Button
-      class="flex min-h-11 items-center gap-2 justify-self-start rounded-control text-base font-medium text-primary-ink {FOCUS} {PRESS}"
+      class="flex min-h-11 touch-manipulation items-center gap-2 justify-self-start rounded-control pr-3 text-control font-semibold text-primary-ink {FOCUS} {PRESS}"
       onclick={() => {
         addingNotes = true;
         void tick().then(() =>

@@ -6,14 +6,6 @@
   import { arrowDeg } from './heading';
   import type { CompassState } from './types';
 
-  const STATES: Record<Exclude<CompassState['kind'], 'usable'>, string> = {
-    off: 'Compass off',
-    waiting: 'Compass paused',
-    starting: 'Compass starting',
-    calibrating: 'Compass needs calibrating',
-    unavailable: 'Compass unavailable'
-  };
-
   const CAPTIONS: Record<CompassState['kind'], string> = {
     usable: 'Compass on',
     off: 'Turn on compass',
@@ -25,18 +17,19 @@
 
   let {
     bearingDeg,
-    point,
+    directionSpoken,
     compass,
     ontoggle,
     beside
   }: {
     bearingDeg: number;
-    point: string;
+    directionSpoken: string;
     compass: CompassState;
     ontoggle: () => void;
-    beside?: Snippet;
+    beside: Snippet;
   } = $props();
 
+  const descriptionId = $props.id();
   const shown = $derived(arrowDeg(bearingDeg, compass));
 
   const clockOf = (deg: number) => {
@@ -44,39 +37,34 @@
     return hour === 0 ? 'straight ahead' : `at ${String(hour)} o'clock`;
   };
 
-  const label = $derived(
-    compass.kind === 'usable'
-      ? `Compass on, gear ${clockOf(shown)}`
-      : `${STATES[compass.kind]}, gear to the ${point}`
-  );
+  const description = $derived.by(() => {
+    if (compass.kind === 'off') return `Compass off, ${directionSpoken}`;
+    if (compass.kind === 'usable') {
+      return `${directionSpoken}, gear ${clockOf(shown)}`;
+    }
+    return directionSpoken;
+  });
 </script>
 
-<div
-  class={beside
-    ? 'grid flex-none grid-cols-[auto_auto] items-center gap-x-3'
-    : 'flex flex-none flex-col items-center'}
+<Button
+  class={`grid flex-none touch-manipulation grid-cols-[auto_auto] items-center gap-x-3 ${FOCUS}`}
+  aria-describedby={descriptionId}
+  onclick={ontoggle}
 >
-  <Button
+  <span
     class={[
-      `grid size-11 touch-manipulation place-items-center rounded-full border ${FOCUS}`,
-      beside && 'row-span-2',
+      'row-span-2 grid size-11 place-items-center rounded-full border',
       compass.kind === 'usable'
         ? 'border-primary bg-primary text-primary-foreground'
         : 'border-input bg-card text-foreground'
     ]}
-    aria-label={label}
-    onclick={ontoggle}
   >
     <BearingArrow degrees={shown} />
-  </Button>
-  {@render beside?.()}
+  </span>
+  {@render beside()}
   <span
-    class={[
-      'text-xs leading-tight font-medium text-muted-foreground',
-      beside
-        ? 'col-start-2 max-w-32 justify-self-end text-right'
-        : 'max-w-24 text-center'
-    ]}
-    aria-hidden="true">{CAPTIONS[compass.kind]}</span
+    class="col-start-2 max-w-32 justify-self-end text-right text-xs leading-tight font-medium text-muted-foreground"
+    >{CAPTIONS[compass.kind]}</span
   >
-</div>
+  <span hidden id={descriptionId}>{description}</span>
+</Button>

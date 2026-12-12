@@ -4,6 +4,21 @@ import { animationsSettled } from './settled';
 
 const WCAG_22_AA = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
 
+const luminance = (color: string) => {
+  expect(color).toMatch(/^rgb\(\d+, \d+, \d+\)$/);
+  const [r = 0, g = 0, b = 0] = (color.match(/\d+/g) ?? []).map((channel) => {
+    const value = Number(channel) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+export const contrastRatio = (foreground: string, background: string) => {
+  const ink = luminance(foreground);
+  const fill = luminance(background);
+  return (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05);
+};
+
 export const expectAccessibleInBothThemes = async (page: Page) => {
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });

@@ -24,6 +24,7 @@
     onbackdrop,
     returnFocus,
     notice = null,
+    noticeInContent = false,
     describedBy,
     children,
     footer
@@ -36,6 +37,7 @@
     onbackdrop?: () => void;
     returnFocus: (() => HTMLElement | null | undefined) | 'none';
     notice?: Notice | null;
+    noticeInContent?: boolean;
     describedBy?: string;
     children: Snippet;
     footer?: Snippet;
@@ -85,45 +87,52 @@
   <DialogContent
     aria-describedby={describedBy}
     {finalFocus}
-    class="flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border bg-card text-foreground shadow-xl [--sheet-backdrop:color-mix(in_oklab,var(--color-scrim)_40%,transparent)]"
+    class="mx-auto flex max-h-[90dvh] w-full max-w-xl flex-col overflow-y-auto rounded-t-2xl bg-card text-foreground shadow-[0_-8px_32px_-8px] shadow-scrim/20 [--sheet-backdrop:var(--overlay)] in-data-keyboard:max-h-(--visual-viewport-height)"
     onpointerdown={presses.note}
     onkeydown={presses.forget}
   >
     <span
-      class="mx-auto mt-2 block h-1 w-10 flex-none rounded-full bg-input"
+      class="mx-auto mt-2 block h-1 w-9 flex-none rounded-full bg-input/60"
       aria-hidden="true"
     ></span>
-    <header
-      class="flex items-center gap-3 border-b border-border pt-1 pr-2 pb-2 pl-4"
-    >
-      {@render icon?.()}
-      <div class="min-w-0 flex-1">
-        <DialogTitle class="flex items-center gap-2 text-title font-semibold"
-          >{@render title()}</DialogTitle
-        >
-        {@render subtitle?.()}
-      </div>
-      <DialogClose
-        class="flex size-11 flex-none touch-manipulation items-center justify-center rounded-control text-muted-foreground {FOCUS}"
-      >
-        <Icon name="close" />
-        <span class="sr-only">Close</span>
-      </DialogClose>
-    </header>
     <div
-      class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-6 [&_:focus]:scroll-my-4"
+      class="flex min-h-24 flex-col overflow-y-auto in-data-keyboard:block compact:block"
     >
-      {@render children()}
+      <header
+        class="flex flex-none items-center gap-3 border-b border-border pt-1 pr-2 pb-2.5 pl-4"
+      >
+        {@render icon?.()}
+        <div class="min-w-0 flex-1">
+          <DialogTitle
+            class="flex items-center gap-2 text-title font-bold [overflow-wrap:anywhere]"
+            >{@render title()}</DialogTitle
+          >
+          {@render subtitle?.()}
+        </div>
+        <DialogClose
+          class="flex size-11 flex-none touch-manipulation items-center justify-center rounded-control text-muted-foreground {FOCUS}"
+        >
+          <Icon name="close" />
+          <span class="sr-only">Close</span>
+        </DialogClose>
+      </header>
+      <div
+        class="min-h-0 overflow-y-auto px-4 pt-4 pb-5 [&_:focus]:scroll-my-4"
+      >
+        {@render children()}
+      </div>
     </div>
     <p
-      class={said &&
-        'border-t border-border px-4 pt-3 text-base leading-snug font-medium'}
+      class={noticeInContent
+        ? 'sr-only'
+        : said &&
+          'border-t border-border px-4 pt-3 text-base leading-snug font-medium'}
     >
       {said}
     </p>
     {#if footer}
       <div
-        class="relative flex flex-wrap gap-2 border-t border-border bg-card px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+        class="flex flex-none flex-wrap gap-2 border-t border-border px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
       >
         {@render footer()}
       </div>

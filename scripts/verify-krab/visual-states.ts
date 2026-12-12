@@ -375,19 +375,19 @@ test('visual inventory for bait picker', async ({ page }, info) => {
       .getByRole('main')
       .getByRole('button')
       .filter({ hasText: new RegExp(`\\b${name}\\b`) });
-  const baitGroup = sheet.getByRole('group', { name: 'Bait' });
-  const search = sheet.getByLabel('Find or add bait');
+  const field = sheet.getByRole('combobox', { name: 'Bait' });
+  const list = sheet.getByRole('listbox', { name: 'Bait' });
+  const options = list.getByRole('option');
   const saveBait = async (pot: string, bait: string) => {
     await gearRow(pot).click();
-    await sheet.getByRole('button', { name: /^(Add|Other) bait$/ }).click();
-    await search.fill(bait);
-    await sheet.getByRole('option', { name: `Add ${bait}` }).click();
+    await field.fill(bait);
     await sheet.getByRole('button', { name: 'Save' }).click();
     await expect(sheet).toBeHidden();
   };
 
   await gearRow('Pot 1').click();
-  await baitGroup.scrollIntoViewIfNeeded();
+  await expect(field).toHaveValue('');
+  await field.scrollIntoViewIfNeeded();
   await capture('01-bait-blank');
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
@@ -398,25 +398,36 @@ test('visual inventory for bait picker', async ({ page }, info) => {
   await saveBait('Pot 4', 'Mackerel');
 
   await gearRow('Pot 5').click();
-  await expect(baitGroup.getByRole('radio')).toHaveCount(3);
-  await baitGroup.scrollIntoViewIfNeeded();
-  await capture('02-bait-three-chips');
+  await expect(options).toHaveText(['Mackerel', 'Chicken', 'Squid', 'Herring']);
+  await list.scrollIntoViewIfNeeded();
+  await capture('02-bait-recent');
+  await list.getByRole('option', { name: 'Herring' }).tap();
+  await expect(field).toHaveValue('Herring');
+  await expect(field).not.toBeFocused();
+  await field.scrollIntoViewIfNeeded();
+  await capture('03-bait-older-choice');
   await page.keyboard.press('Escape');
+  await page
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Discard changes' })
+    .click();
   await expect(sheet).toBeHidden();
 
   await gearRow('Pot 1').click();
-  await expect(baitGroup.getByRole('radio')).toHaveCount(4);
-  await expect(sheet.getByRole('radio', { name: 'Herring' })).toBeChecked();
-  await baitGroup.scrollIntoViewIfNeeded();
-  await capture('03-bait-fourth-chip');
+  await expect(field).toHaveValue('Herring');
+  await expect(options).toHaveText(['Mackerel', 'Chicken', 'Squid']);
+  await list.scrollIntoViewIfNeeded();
+  await capture('04-bait-current');
 
-  await sheet.getByRole('button', { name: 'Other bait' }).click();
-  await search.scrollIntoViewIfNeeded();
-  await capture('04-bait-open-list');
+  await field.fill('i');
+  await expect(options).toHaveText(['Chicken', 'Squid', 'Herring']);
+  await list.scrollIntoViewIfNeeded();
+  await capture('05-bait-filtered');
 
-  await search.fill('Salmon heads');
-  await search.scrollIntoViewIfNeeded();
-  await capture('05-bait-unmatched-query');
+  await field.fill('Salmon heads');
+  await expect(list).toBeHidden();
+  await field.scrollIntoViewIfNeeded();
+  await capture('06-bait-typed');
   await page.keyboard.press('Escape');
   await page
     .getByRole('alertdialog')
@@ -425,6 +436,6 @@ test('visual inventory for bait picker', async ({ page }, info) => {
   await expect(sheet).toBeHidden();
   keep('indexeddb-after.json', await readTrips(page));
   log(
-    'bait picker blank, three chips, fourth current chip, open list, and unmatched query'
+    'Bait field blank, recent choices, older choice, current value, filtered choices and new text'
   );
 });

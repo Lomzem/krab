@@ -89,9 +89,10 @@
   <AlertDialogContent
     initialFocus={() => keepButton}
     {finalFocus}
-    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card p-5 text-foreground shadow-xl backdrop:bg-scrim/40"
+    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-2xl bg-card p-5 text-foreground shadow-xl backdrop:bg-overlay"
   >
-    <AlertDialogTitle class="text-title font-semibold">{title}</AlertDialogTitle
+    <AlertDialogTitle class="text-title font-bold [overflow-wrap:anywhere]"
+      >{title}</AlertDialogTitle
     >
     {#if children}
       <AlertDialogDescription>
@@ -105,12 +106,12 @@
     <p class={said && 'mt-3 text-base leading-snug font-medium'}>
       {said}
     </p>
-    <div class="mt-4 flex flex-wrap gap-2">
+    <div class="mt-5 flex flex-wrap gap-2">
       <UiButton
         attach={elementRef<HTMLButtonElement>((element) => {
           keepButton = element;
         })}
-        variant="accent-outline"
+        variant="outline"
         class="flex-1 basis-36"
         aria-disabled={busy}
         onclick={keepUnlessBusy}>{keep}</UiButton

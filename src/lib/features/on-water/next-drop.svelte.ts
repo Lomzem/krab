@@ -84,6 +84,17 @@ export class NextDrop {
     this.#save(gearCodeKey(code));
   }
 
+  renameFor(previous: string, key: string) {
+    const draft = this.#drafts.get(previous);
+    const taken = this.#taken.get(previous);
+    this.#drafts.delete(previous);
+    this.#taken.delete(previous);
+    if (draft) this.#drafts.set(key, draft);
+    else this.#drafts.delete(key);
+    this.#persist(key);
+    if (taken) this.#taken.set(key, taken);
+  }
+
   placed(used: CheckedDetails, dropId: string, code?: string) {
     const key = code === undefined ? GENERIC : gearCodeKey(code);
     if (this.#drafts.get(key) !== used) return;

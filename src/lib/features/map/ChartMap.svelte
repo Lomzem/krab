@@ -111,6 +111,7 @@
   let statusNote = $state<HTMLParagraphElement>();
   const statusCover = $derived(status ? statusNote : undefined);
   const noticeText = $derived.by(() => {
+    if (!online && availability === 'unexplained') return OUTAGE_NOTICE.offline;
     if (availability !== 'available') return OUTAGE_NOTICE[availability];
     return loadingStyle ? 'Loading map' : null;
   });

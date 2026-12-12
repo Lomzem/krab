@@ -1,13 +1,14 @@
 <script lang="ts">
+  import { Button } from '@ui-sdk/svelte/button';
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
   import { tick, untrack } from 'svelte';
   import { KIND_NAMES, KINDS, type Kind } from '#lib/features/trip/index.js';
-  import { FOCUS } from '#lib/shared/control-states.js';
+  import { FOCUS, FOCUS_INSET } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
-  import UiSeparator from '#lib/shared/ui/UiSeparator.svelte';
+  import Icon from '#lib/shared/Icon.svelte';
   import Confirm from './Confirm.svelte';
-  import { PROBLEM } from './controls';
+  import { KIND_CHOICE, PROBLEM } from './controls';
   import GearIcon from './GearIcon.svelte';
   import type { Notice } from './on-water.svelte';
   import type {
@@ -39,16 +40,25 @@
     notice: Notice | null;
   } = $props();
 
+  const ICON_COLOR = {
+    'in-water': 'text-action',
+    ready: 'text-primary-ink',
+    available: 'text-muted-foreground'
+  };
+
   let kind = $state<Kind>('pot');
   let draftCode = $state('');
+  let editing = $state.raw<{ index: number; draft: string } | null>(null);
   let problem = $state<Exclude<AddRosterOutcome, 'added'> | null>(null);
   let confirming = $state.raw<RosterGear | null>(null);
   let confirmOpener: HTMLElement | null = null;
+  let list: HTMLUListElement;
 
   $effect.pre(() => {
     if (!open) return;
     untrack(() => {
       draftCode = '';
+      editing = null;
       problem = null;
       confirming = null;
       confirmOpener = null;
@@ -59,156 +69,217 @@
   const inWater = $derived(
     slots.some(({ item, state }) => item === confirming && state === 'in-water')
   );
+  const target = $derived(editing && slots[editing.index]);
 
-  const focusName = () => {
-    const input = document.getElementById('roster-name');
-    if (input instanceof HTMLElement) input.focus({ preventScroll: true });
+  const rowAction = (index: number) =>
+    document.getElementById(`roster-action-${String(index)}`);
+
+  const rename = async (index: number, event: MouseEvent) => {
+    editing = { index, draft: draftCode };
+    draftCode = slots[index].item.code;
+    problem = null;
+    await tick();
+    const field = document.getElementById('roster-name');
+    if (event.detail === 0 && field instanceof HTMLInputElement) {
+      field.focus();
+      field.select();
+    } else field?.scrollIntoView({ block: 'nearest' });
+  };
+
+  const finishRename = async () => {
+    if (!editing) return;
+    const { index, draft } = editing;
+    draftCode = draft;
+    editing = null;
+    problem = null;
+    await tick();
+    rowAction(index)?.focus();
   };
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (target) {
+      if (target.state === 'in-water') return;
+      const outcome = target.rename(draftCode);
+      if (outcome === 'renamed') await finishRename();
+      else problem = outcome;
+      return;
+    }
     const outcome = roster.add(draftCode, kind);
-    if (outcome === 'added') draftCode = '';
-    problem = outcome === 'added' ? null : outcome;
+    if (outcome !== 'added') {
+      problem = outcome;
+      return;
+    }
+    draftCode = '';
+    problem = null;
     await tick();
-    focusName();
+    list.scrollTop = list.scrollHeight;
   };
 
-  const remove = async (item: RosterGear) => {
+  const remove = (item: RosterGear) => {
+    const index = slots.findIndex((slot) => slot.item === item);
+    confirmOpener =
+      rowAction(index + 1) ??
+      rowAction(index - 1) ??
+      document.getElementById('roster-add');
     confirming = null;
-    confirmOpener = null;
     roster.remove(item.code);
-    await tick();
-    focusName();
   };
 
-  const confirmReturnFocus = () =>
-    confirmOpener?.isConnected
-      ? confirmOpener
-      : (document.getElementById('roster-name') ?? undefined);
+  const close = () => {
+    if (confirming) confirming = null;
+    else if (editing) void finishRename();
+    else onclose();
+  };
 </script>
 
 {#snippet warning()}<p>Still in the water</p>{/snippet}
 
 <Sheet
   {open}
-  onclose={() => {
-    if (confirming) {
-      confirming = null;
-      return;
-    }
-    onclose();
-  }}
+  onclose={close}
   onbackdrop={() => {
-    if (!confirming) onclose();
+    if (!confirming) close();
   }}
   {returnFocus}
   {notice}
 >
   {#snippet title()}My gear{/snippet}
 
-  <div class="flex min-h-[55dvh] flex-col gap-4">
-    <form class="grid gap-3" onsubmit={submit} novalidate>
-      <div class="grid gap-2">
-        <span
-          id="roster-kind-label"
-          class="text-sm font-medium text-muted-foreground">Gear type</span
-        >
+  <div
+    class="mx-auto flex h-[clamp(22rem,58dvh,34rem)] max-w-xl flex-col gap-2"
+  >
+    <form
+      class="grid flex-none gap-3 rounded-xl bg-muted p-3"
+      onsubmit={submit}
+      novalidate
+    >
+      {#if target}
+        <div class="flex items-center justify-between gap-2">
+          <p
+            class="min-w-0 text-control font-semibold [overflow-wrap:anywhere]"
+          >
+            Rename {target.item.code}
+          </p>
+          <UiButton
+            type="button"
+            size="compact"
+            onclick={() => void finishRename()}>Cancel</UiButton
+          >
+        </div>
+      {:else}
         <RadioGroup
-          class="grid min-h-12 grid-cols-2 gap-1 rounded-control border border-border bg-muted p-0.5"
-          aria-labelledby="roster-kind-label"
+          class="grid grid-cols-2 gap-1"
+          aria-label="Gear type"
           name="roster-kind"
           bind:value={() => kind, (next) => (kind = next as Kind)}
         >
           {#each KINDS as option (option)}
             <Radio
               value={option}
-              class="flex min-h-11 cursor-pointer touch-manipulation items-center justify-center gap-1.5 rounded-md px-2 text-base font-medium text-muted-foreground data-checked:bg-primary data-checked:text-primary-foreground data-checked:shadow-xs {FOCUS}"
+              class="{KIND_CHOICE} min-h-11 gap-2 rounded-control px-2 text-base {FOCUS}"
             >
-              <GearIcon kind={option} size={18} />
+              <GearIcon kind={option} size={20} />
               {KIND_NAMES[option]}
             </Radio>
           {/each}
         </RadioGroup>
-      </div>
+      {/if}
 
       <div class="grid gap-2">
-        <label
-          class="text-sm font-medium text-muted-foreground"
-          for="roster-name">Gear name</label
+        <label class="text-sm font-semibold" for="roster-name"
+          >{editing ? 'New name' : 'Gear name'}</label
         >
-        <div class="flex items-stretch gap-2">
+        <div class="flex flex-wrap gap-2">
           <UiInput
             id="roster-name"
-            class="min-w-0 flex-1"
+            class="flex-1 basis-28 text-control"
             bind:value={draftCode}
             oninput={() => {
-              if (problem) problem = null;
+              problem = null;
             }}
             autocomplete="off"
-            enterkeyhint="done"
+            autocorrect="off"
+            spellcheck={false}
+            enterkeyhint={editing ? 'done' : 'next'}
             aria-invalid={errorText ? 'true' : undefined}
             aria-describedby={errorText ? 'roster-name-error' : undefined}
           />
-          <UiButton type="submit" variant="action" class="flex-none px-5"
-            >Add</UiButton
+          <UiButton
+            id="roster-add"
+            type="submit"
+            variant="primary"
+            class="flex-none px-5"
+            onmousedown={(event: MouseEvent) => {
+              if (document.activeElement?.id === 'roster-name')
+                event.preventDefault();
+            }}>{editing ? 'Save' : 'Add'}</UiButton
           >
         </div>
         {#if errorText}
-          <p id="roster-name-error" role="alert" class={PROBLEM}>
-            {errorText}
-          </p>
+          <p id="roster-name-error" role="alert" class={PROBLEM}>{errorText}</p>
         {/if}
       </div>
     </form>
 
-    {#if slots.length > 0}
-      <UiSeparator />
-      <ul
-        aria-label="My gear"
-        class="overflow-hidden rounded-xl border border-border bg-card"
-      >
-        {#each slots as { item, state } (item.code)}
-          {@const active = state === 'in-water'}
-          <li
-            class="flex min-h-14 items-center gap-3 border-b border-border px-3 py-2 last:border-b-0"
-          >
-            <span
-              class={[
-                'grid size-9 flex-none place-items-center rounded-control border border-border',
-                active
-                  ? 'bg-card text-action'
-                  : 'bg-secondary text-muted-foreground'
-              ]}
-            >
-              <GearIcon kind={item.kind} size={18} />
+    <ul
+      bind:this={list}
+      inert={editing !== null}
+      aria-label="My gear"
+      class="min-h-32 flex-1 overflow-y-auto"
+    >
+      {#each slots as { item, state }, index (item.code)}
+        {@const active = state === 'in-water'}
+        {@const actionId = 'roster-action-' + String(index)}
+        <li
+          class="flex flex-wrap items-center gap-2 border-b border-border py-3 last:border-b-0"
+        >
+          <div class="flex min-w-0 flex-1 basis-32 items-center gap-2">
+            <span class={ICON_COLOR[state]}>
+              <GearIcon kind={item.kind} size={22} />
             </span>
-            <div class="min-w-0 flex-1">
-              <p
-                class="text-control leading-snug font-semibold [overflow-wrap:anywhere]"
-              >
-                {item.code}
-              </p>
+            <div class="min-w-0 [overflow-wrap:anywhere]">
+              <p class="text-control font-bold tracking-tight">{item.code}</p>
               <p class="text-sm text-muted-foreground">
-                {active ? 'In the water' : KIND_NAMES[item.kind]}
+                {KIND_NAMES[item.kind]} ·
+                {#if state === 'ready'}
+                  <span class="font-semibold text-primary-ink">Ready</span>
+                {:else}
+                  {active ? 'In water' : 'Available'}
+                {/if}
               </p>
             </div>
-            <UiButton
-              variant="destructive-ghost"
-              size="compact"
-              class="flex-none"
+          </div>
+          <div
+            class="ml-auto flex items-center gap-1"
+            class:invisible={editing !== null}
+          >
+            {#if !active}
+              <Button
+                id={actionId}
+                class="min-h-11 touch-manipulation rounded-control px-2 text-base font-semibold hover:bg-muted active:bg-secondary {FOCUS_INSET}"
+                aria-label="Rename {item.code}"
+                onclick={(event) => void rename(index, event)}>Rename</Button
+              >
+            {/if}
+            <Button
+              id={active ? actionId : undefined}
+              class="grid size-11 touch-manipulation place-items-center rounded-control text-muted-foreground hover:bg-muted active:bg-secondary {FOCUS_INSET}"
               aria-label="Remove {item.code}"
-              onclick={(event: MouseEvent) => {
+              aria-haspopup="dialog"
+              onclick={(event) => {
                 if (event.currentTarget instanceof HTMLElement) {
                   confirmOpener = event.currentTarget;
                   confirming = item;
                 }
-              }}>Remove</UiButton
+              }}
             >
-          </li>
-        {/each}
-      </ul>
-    {/if}
+              <Icon name="trash" size={20} />
+            </Button>
+          </div>
+        </li>
+      {/each}
+    </ul>
   </div>
 
   <Confirm
@@ -221,8 +292,8 @@
       confirming = null;
     }}
     ongo={() => {
-      if (confirming) void remove(confirming);
+      if (confirming) remove(confirming);
     }}
-    returnFocus={open ? confirmReturnFocus : 'none'}
+    returnFocus={open ? () => confirmOpener : 'none'}
   />
 </Sheet>

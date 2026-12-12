@@ -75,9 +75,12 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
   await expect(countOf(page, 'Dungeness kept')).toContainText(
     'Dungeness kept: not recorded'
   );
+  await expect(step('Done')).toBeVisible();
   await expectAccessibleInBothThemes(page);
 
   await step('One more Dungeness kept').click();
+  await expect(step('Done')).toHaveCount(0);
+  await expect(step('Save catch')).toBeVisible();
   await page.keyboard.press('Escape');
   await page
     .getByRole('alertdialog')
@@ -111,7 +114,7 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
   await expect(countOf(page, 'Rock released')).toContainText(
     'Rock released: 0'
   );
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
   await expect(collectedRow(page, 'Pot 1')).toBeFocused();
   await expect
@@ -152,7 +155,7 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
   await expect(countOf(page, 'Rock kept')).toContainText('Rock kept: 3');
 
   await step('Clear catch').click();
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
   await page.reload();
   await gearTab(page).click();
@@ -187,7 +190,7 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
   await expect(countOf(page, 'Rock released')).toContainText(
     'Rock released: 0'
   );
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(collectedRow(page, 'Pot 1')).toContainText('Nothing caught');
   await expect
     .poll(collections)
@@ -199,6 +202,7 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
 }) => {
   const sheet = page.getByRole('dialog');
   const dropAgain = sheet.getByRole('button', { name: 'Drop pot again here' });
+  const details = sheet.getByRole('button', { name: 'Details' });
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
@@ -208,29 +212,30 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
   await gearTab(page).click();
 
   await inWaterRow(page, 'Pot 1').click();
-  await sheet.getByRole('button', { name: 'Add bait' }).click();
-  await sheet.getByLabel('Find or add bait').fill('herring');
-  await sheet.getByRole('option', { name: 'Add herring' }).click();
-  await expect(sheet.getByRole('radio', { name: 'herring' })).toBeChecked();
+  const bait = sheet.getByRole('combobox', { name: 'Bait' });
+  await bait.fill('herring');
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
-  await sheet.getByRole('button', { name: 'Other bait' }).click();
-  const search = sheet.getByLabel('Find or add bait');
-  await search.fill('squid');
-  await dropAgain.click();
-  await expect(search).toBeFocused();
-  await expect(search).toHaveAccessibleDescription('Choose or add bait');
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  await expect(details).toContainText('herring');
+  await details.click();
+  await expect(bait).toHaveValue('herring');
+  await bait.fill('squid');
+  await expect(
+    sheet.getByRole('button', { name: 'Save', exact: true })
+  ).toBeVisible();
   expect(await storedBaits(page)).toEqual(['']);
-  await sheet.getByRole('button', { name: 'Other bait' }).click();
-  await expect(search).toBeHidden();
   await dropAgain.click();
   await expect(sheet).toBeHidden();
-  expect(await storedBaits(page)).toEqual(['herring', 'herring']);
+  expect(await storedBaits(page)).toEqual(['squid', 'squid']);
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 
   await expect(collectedRow(page, 'Pot 1')).toContainText('1 Dungeness kept');
   await collectedRow(page, 'Pot 1').click();
-  await expect(sheet.getByRole('radio', { name: 'herring' })).toBeChecked();
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  await expect(details).toContainText('squid');
+  await details.click();
+  await expect(bait).toHaveValue('squid');
   await expect(dropAgain).toHaveCount(0);
   await expect(sheet.getByRole('button', { name: 'Undo collect' })).toHaveCount(
     0
@@ -241,7 +246,7 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
   await page.keyboard.press('Escape');
 
   await inWaterRow(page, 'Pot 1').click();
-  await expect(sheet.getByRole('radio', { name: 'herring' })).toBeChecked();
+  await expect(bait).toHaveValue('squid');
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await sheet.getByRole('button', { name: 'Nothing caught' }).click();
   await sheet.getByRole('button', { name: 'Undo collect' }).click();
@@ -271,7 +276,7 @@ test('Undo collect on gear with a saved catch asks first and Keep catch keeps it
 
   await collectPot(page);
   await sheet.getByRole('button', { name: 'Nothing caught' }).click();
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
   await collectedRow(page, 'Pot 1').click();
 
@@ -433,13 +438,45 @@ test('rapid taps on Kept and Released count every tap once, and neither those ta
   }
 });
 
+test('an invalid kept count leaves its guidance and both catch actions in view', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await collectPot(page);
+  const sheet = page.getByRole('dialog');
+  const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
+  const save = sheet.getByRole('button', { name: 'Save catch' });
+  const undo = sheet.getByRole('button', { name: 'Undo collect' });
+  const guidance = sheet.getByText('Whole number for Dungeness kept');
+  const check = async (value: string) => {
+    await kept.fill(value);
+    await kept.blur();
+    for (const target of [guidance, undo, save])
+      await expect(target).toBeInViewport({ ratio: 1 });
+  };
+
+  await expect(undo).toBeInViewport({ ratio: 1 });
+  await sheet
+    .getByRole('button', { name: 'One more Dungeness kept' })
+    .click({ scroll: 'none' });
+  await check('7x');
+  await save.click();
+  await expect(kept).toBeFocused();
+  await kept.fill('4');
+  await expect(guidance).toBeHidden();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
+  await check('2.5');
+});
+
 test('Kept and Released take typed whole counts beside the steppers; a blank or fractional count refuses Save and Drop again at its field and leaves the stored catch alone', async ({
   page
 }) => {
   const sheet = page.getByRole('dialog');
   const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
   const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
-  const save = sheet.getByRole('button', { name: 'Save' });
+  const save = sheet.getByRole('button', { name: 'Save catch', exact: true });
   await collectPot(page);
   await sheet.getByRole('button', { name: 'Released', exact: true }).click();
 
@@ -589,7 +626,7 @@ test('a whole-number catch refused because another tab put its gear back in the 
   await expect(toastOf(other)).toContainText('Pot 1 back in the water');
   await other.close();
 
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet.getByRole('alert')).toHaveText(
     "Couldn't save, gear in water"
   );
@@ -605,7 +642,7 @@ test('leaving a fractional or one-sided count names the fix at once without stor
   const sheet = page.getByRole('dialog');
   const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
   const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
-  const save = sheet.getByRole('button', { name: 'Save' });
+  const save = sheet.getByRole('button', { name: 'Save catch', exact: true });
   const reopen = async () => {
     await page.reload();
     await gearTab(page).click();
@@ -781,7 +818,7 @@ test('Up and Down Arrow in a count step it like One more and One fewer, leaving 
   await expect(released).not.toHaveAttribute('aria-invalid');
   await expect(released).toHaveAccessibleDescription('');
 
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
   await expect(collectedRow(page, 'Pot 1')).toContainText(
     '1 Dungeness released'
@@ -812,6 +849,7 @@ test('the open sheet shows what Collect and End trip did, including a failed wri
   await failStorage(page, null);
   await collect.click();
   await expect(sheet.getByText('Pot 1 collected')).toBeVisible();
+  await expect(sheet.getByText('Collected', { exact: true })).toBeInViewport();
   await expect(sheet.getByText("Couldn't collect")).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();

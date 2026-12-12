@@ -203,22 +203,52 @@ it('keeps edits and blocks overlapping label changes, then lets a failed change 
   expect(session.problem).toBeNull();
 });
 
-it('refuses a Save while the bait search has unchosen text and sends nothing to the trip', () => {
+it('retains typed bait on invalid depth and saves it directly after correction', () => {
   const { session, commands } = sessionWith();
   session.show(origin('d1'));
   const draft = session.draft;
   assert(draft);
-  draft.baitSearch.query = 'squid';
+  draft.details.bait = '  squid   strips ';
   draft.details.depth = 'deep';
 
   session.save();
   session.dropAgain();
 
   expect(commands.save).not.toHaveBeenCalled();
-  expect(session.refusal?.invalid).toEqual(['bait', 'depth']);
-  expect(draft.baitSearch.refused).toBe(true);
+  expect(session.refusal?.invalid).toEqual(['depth']);
   expect(session.busy).toBe(false);
   expect(session.open).toBe(true);
+  draft.details.depth = '7';
+  session.save();
+  expect(vi.mocked(commands.save).mock.calls[0]?.[1].details).toMatchObject({
+    bait: 'squid strips',
+    depthFt: 7
+  });
+});
+
+it('keeps the original bait on an equivalent edit and a subsequent change to another field', () => {
+  const trip = {
+    ...TRIP,
+    drops: TRIP.drops.map((drop) => ({
+      ...drop,
+      bait: drop.id === 'd1' ? 'Fish heads' : 'fish  HEADS'
+    }))
+  };
+  const { session, commands } = sessionWith({ trips: () => [trip] });
+  session.show(origin('d2'));
+  const draft = session.draft;
+  assert(draft);
+  expect(session.dirty).toBe(false);
+  draft.details.bait = 'Squid';
+  expect(session.dirty).toBe(true);
+  draft.details.bait = 'Fish heads';
+  expect(session.dirty).toBe(false);
+  draft.details.notes = 'Red float';
+  session.save();
+  expect(vi.mocked(commands.save).mock.calls[0]?.[1].details).toMatchObject({
+    bait: 'fish  HEADS',
+    notes: 'Red float'
+  });
 });
 
 const ZEROS: CatchDraft = {

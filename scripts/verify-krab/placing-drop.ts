@@ -10,7 +10,7 @@ test('placing a drop from Map survives reload', async ({
 }, info) => {
   expectDoctorReceipt(info);
   const { log, capture, keep } = recorder(page, info, 'placing-drop', 'Map');
-  await page.goto('/licenses/atkinson-hyperlegible-next-OFL.txt');
+  await page.goto('/licenses/inter-OFL.txt');
   await expect(readTrips(page)).rejects.toThrow('Cannot read Krab IndexedDB');
   expect(
     await page.evaluate(() => indexedDB.databases()),

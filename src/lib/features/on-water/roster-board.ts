@@ -11,17 +11,24 @@ export type RosterGear = {
   readonly kind: Kind;
 };
 
+type Rename = (rawCode: string) => 'empty' | 'duplicate' | 'renamed';
+
 export type BoardSlot = { readonly item: RosterGear } & (
   | { readonly state: 'in-water'; readonly row: GearRow }
-  | { readonly state: 'ready'; readonly summary: string }
-  | { readonly state: 'available' }
+  | {
+      readonly state: 'ready';
+      readonly summary: string;
+      readonly rename: Rename;
+    }
+  | { readonly state: 'available'; readonly rename: Rename }
 );
 
 export const buildGearBoard = (
   items: ReadonlyMap<string, RosterGear>,
   preferred: string,
   gear: ActiveGear | null,
-  next: NextDrop
+  next: NextDrop,
+  renameItem: (item: RosterGear, code: string) => ReturnType<Rename>
 ) => {
   const inWater = new Map<string, GearRow>();
   const extraInWater: GearRow[] = [];
@@ -34,10 +41,16 @@ export const buildGearBoard = (
   const slots = Array.from(items, ([key, item]): BoardSlot => {
     const row = inWater.get(key);
     if (row) return { state: 'in-water', item, row };
+    const rename: Rename = (code) => renameItem(item, code);
     if (next.isReadyFor(item.code)) {
-      return { state: 'ready', item, summary: next.summaryFor(item.code) };
+      return {
+        state: 'ready',
+        item,
+        rename,
+        summary: next.summaryFor(item.code)
+      };
     }
-    return { state: 'available', item };
+    return { state: 'available', item, rename };
   });
   const available = slots.filter((slot) => slot.state !== 'in-water');
   const preferredItem = items.get(preferred);

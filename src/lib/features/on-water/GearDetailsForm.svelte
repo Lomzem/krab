@@ -1,7 +1,9 @@
 <script lang="ts">
   import { elementRef } from '#lib/shared/element-ref.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
-  import UiSeparator from '#lib/shared/ui/UiSeparator.svelte';
+  import { Button } from '@ui-sdk/svelte/button';
+  import Icon from '#lib/shared/Icon.svelte';
+  import { FOCUS, PRESS } from '#lib/shared/control-states.js';
   import { tick, untrack, type Snippet } from 'svelte';
   import {
     canChangeKind,
@@ -19,7 +21,6 @@
   import KindField from './KindField.svelte';
 
   const fieldId = (field: InvalidField) => {
-    if (field === 'bait') return 'bait-search';
     return field === 'depth' ? 'depth' : `${field}-count`;
   };
 
@@ -52,9 +53,22 @@
   const busy = $derived(session.busy);
   const refused = $derived(session.refusal?.invalid ?? []);
   const catchRefused = $derived(
-    refused.some((field) => field !== 'bait' && field !== 'depth') ||
-      session.problem === 'catch'
+    refused.some((field) => field !== 'depth') || session.problem === 'catch'
   );
+  const soaked = $derived(
+    collectedAt === null ? null : timeInWater(drop, collectedAt)
+  );
+  const detailsCue = $derived(
+    [
+      draft.details.depth.trim() && `${draft.details.depth.trim()} ft`,
+      draft.details.bait,
+      subject.gear.code ? '' : draft.details.label
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  );
+  let detailsOpen = $state(false);
+  const detailsShown = $derived(collectedAt === null || detailsOpen);
   let wasCollected = untrack(() => drop.collectedAt !== null);
   let collectButton = $state<HTMLButtonElement>();
   let catchHeading = $state<HTMLHeadingElement>();
@@ -71,15 +85,14 @@
   $effect(() => {
     const first = session.refusal?.invalid.at(0);
     if (!first) return;
+    if (first === 'depth') detailsOpen = true;
     void tick().then(() => {
       const input = document.getElementById(`${idPrefix}-${fieldId(first)}`);
       input?.focus({ preventScroll: true });
-      if (first !== 'bait') {
-        const hint = first === 'depth' ? 'depth-field' : 'catch-note';
-        document
-          .getElementById(`${idPrefix}-${hint}`)
-          ?.scrollIntoView({ block: first === 'depth' ? 'end' : 'nearest' });
-      }
+      const hint = first === 'depth' ? 'depth-field' : 'catch-note';
+      document
+        .getElementById(`${idPrefix}-${hint}`)
+        ?.scrollIntoView({ block: first === 'depth' ? 'end' : 'nearest' });
       input?.scrollIntoView({ block: 'nearest' });
     });
   });
@@ -90,27 +103,30 @@
   };
 </script>
 
-<form id={formId} class="grid grid-cols-1 gap-4" onsubmit={submit} novalidate>
+<form id={formId} class="grid grid-cols-1 gap-6" onsubmit={submit} novalidate>
   {#if collectedAt === null && subject.trip.endedAt !== null}
-    <p class="text-base font-medium">Uncollected</p>
-    {#if session.from === 'list' && drop.position}
-      <UiButton
-        variant="outline"
-        class="w-full"
-        aria-disabled={busy}
-        onclick={() => {
-          session.showOnMap();
-        }}>Show on map</UiButton
-      >
-    {/if}
+    <div class="grid gap-3">
+      <p class="text-title font-semibold">Uncollected</p>
+      {#if session.from === 'list' && drop.position}
+        <UiButton
+          size="compact"
+          class="justify-self-start"
+          aria-disabled={busy}
+          onclick={() => {
+            session.showOnMap();
+          }}>Show on map</UiButton
+        >
+      {/if}
+    </div>
   {:else if collectedAt === null}
     <div class="grid gap-3">
       <div
-        class="flex min-h-18 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary px-4 py-3"
+        class="flex min-h-20 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-secondary px-4 py-3"
       >
         <p>
           <span aria-hidden="true"
-            ><span class="block text-title font-bold tabular-nums"
+            ><span
+              class="block text-display font-bold tracking-tight tabular-nums"
               >{inWater.short}</span
             >
             <span class="block text-sm text-muted-foreground">in the water</span
@@ -120,21 +136,21 @@
         </p>
         {@render direction?.(drop)}
       </div>
+      <UiButton
+        variant="action"
+        attach={elementRef<HTMLButtonElement>((element) => {
+          collectButton = element;
+        })}
+        class="min-h-14 w-full text-title"
+        aria-disabled={busy}
+        onclick={() => {
+          session.collect();
+        }}>Collect</UiButton
+      >
       <div class="flex flex-wrap gap-2">
         <UiButton
-          variant="action"
-          attach={elementRef<HTMLButtonElement>((element) => {
-            collectButton = element;
-          })}
-          class="flex-[1.35_1_8rem]"
-          aria-disabled={busy}
-          onclick={() => {
-            session.collect();
-          }}>Collect</UiButton
-        >
-        <UiButton
-          variant="outline"
-          class="flex-[1_0_auto]"
+          size="compact"
+          class="flex-[1_1_8rem]"
           aria-disabled={busy}
           onclick={() => {
             session.move();
@@ -142,8 +158,8 @@
         >
         {#if session.from === 'list' && drop.position}
           <UiButton
-            variant="outline"
-            class="flex-[1_0_auto]"
+            size="compact"
+            class="flex-[1_1_8rem]"
             aria-disabled={busy}
             onclick={() => {
               session.showOnMap();
@@ -153,58 +169,105 @@
       </div>
     </div>
   {:else}
-    <CatchField
-      value={draft.catchOf(drop)}
-      {idPrefix}
-      invalid={catchRefused}
-      bind:heading={catchHeading}
-      onchange={(next: CatchDraft | null) => {
-        draft.typeCatch(drop, next);
-      }}
-    />
-    {#if canDropAgain(subject.trip, drop) && roster.canRepeat(subject.gear)}
-      <UiButton
-        variant="accent-outline"
-        class="w-full [overflow-wrap:anywhere]"
-        aria-disabled={busy || session.saving}
+    <div class="grid gap-5">
+      <p class="flex items-center gap-2.5">
+        <span
+          class="grid size-7 flex-none place-items-center rounded-full bg-accent text-accent-foreground"
+          ><Icon name="check" size={18} /></span
+        >
+        <span class="text-control font-semibold">Collected</span>
+        {#if soaked}
+          <span class="ml-auto text-base text-muted-foreground tabular-nums"
+            >Soaked <span aria-hidden="true">{soaked.short}</span><span
+              class="sr-only">{soaked.spoken}</span
+            ></span
+          >
+        {/if}
+      </p>
+      <CatchField
+        value={draft.catchOf(drop)}
+        {idPrefix}
+        invalid={catchRefused}
+        bind:heading={catchHeading}
+        onchange={(next: CatchDraft | null) => {
+          draft.typeCatch(drop, next);
+        }}
+      />
+      {#if canDropAgain(subject.trip, drop) && roster.canRepeat(subject.gear)}
+        <UiButton
+          variant="accent-outline"
+          class="w-full [overflow-wrap:anywhere]"
+          aria-disabled={busy || session.saving}
+          onclick={() => {
+            session.dropAgain();
+          }}
+        >
+          Drop {subject.gear.code ?? KIND_NAMES[stored].toLowerCase()} again
+          {denied ? 'without position' : 'here'}
+        </UiButton>
+      {/if}
+      {#if session.from === 'list' && drop.position}
+        <UiButton
+          size="compact"
+          class="w-full"
+          aria-disabled={busy}
+          onclick={() => {
+            session.showOnMap();
+          }}>Show on map</UiButton
+        >
+      {/if}
+    </div>
+  {/if}
+  <div class="grid gap-4">
+    {#if collectedAt === null}
+      <h3 class="text-base font-semibold text-muted-foreground">Details</h3>
+    {:else}
+      <Button
+        class="-mx-2 flex min-h-12 min-w-0 touch-manipulation items-center gap-3 rounded-control px-2 text-left {FOCUS} {PRESS} active:bg-muted"
+        aria-expanded={detailsShown}
+        aria-controls="{idPrefix}-details"
         onclick={() => {
-          session.dropAgain();
+          detailsOpen = !detailsOpen;
         }}
       >
-        Drop {subject.gear.code ?? KIND_NAMES[stored].toLowerCase()} again
-        {denied ? 'without position' : 'here'}
-      </UiButton>
+        <span class="text-base font-semibold text-muted-foreground"
+          >Details</span
+        >
+        <span class="min-w-0 flex-1 truncate text-base text-muted-foreground"
+          >{detailsShown ? '' : detailsCue}</span
+        >
+        <Icon
+          name="forward"
+          size={18}
+          class={[
+            'text-muted-foreground transition-transform',
+            detailsShown && 'rotate-90'
+          ]}
+        />
+      </Button>
     {/if}
-    {#if session.from === 'list' && drop.position}
-      <UiButton
-        variant="outline"
-        class="w-full"
-        aria-disabled={busy}
-        onclick={() => {
-          session.showOnMap();
-        }}>Show on map</UiButton
-      >
+    {#if detailsShown}
+      <div id="{idPrefix}-details" class="grid gap-4">
+        <ChangeLabel {session} roster={roster.items} />
+        {#snippet kindField()}
+          <KindField
+            bind:kind={draft.kind}
+            {stored}
+            locked={!canChangeKind(subject.trip, drop.gearId)}
+            {idPrefix}
+          />
+        {/snippet}
+        <DetailsFields
+          gear={subject.gear.code ? undefined : kindField}
+          hideLabel={!!subject.gear.code}
+          bind:draft={draft.details}
+          {baits}
+          {idPrefix}
+          onescape={() => {
+            session.dismiss();
+          }}
+        />
+      </div>
     {/if}
-  {/if}
-  <UiSeparator />
-  <ChangeLabel {session} roster={roster.items} />
-  {#snippet kindField()}
-    <KindField
-      bind:kind={draft.kind}
-      {stored}
-      locked={!canChangeKind(subject.trip, drop.gearId)}
-      {idPrefix}
-    />
-  {/snippet}
-  <DetailsFields
-    gear={subject.gear.code ? undefined : kindField}
-    hideLabel={!!subject.gear.code}
-    bind:draft={draft.details}
-    bind:baitSearch={draft.baitSearch}
-    {baits}
-    {idPrefix}
-    onescape={() => {
-      session.dismiss();
-    }}
-  />
+  </div>
 </form>

@@ -160,7 +160,11 @@ test('map tiles and a Street style the browser cannot load while it is online sa
   await expectAccessibleInBothThemes(page);
 
   providers.hold();
-  await reconnect(context);
+  await context.setOffline(true);
+  await expect(offline(page)).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await expect(mapControl(page, 'Retry map')).toHaveCount(0);
+  await context.setOffline(false);
   await expect.poll(() => providers.held()).toBeGreaterThan(0);
   await expect(notice).toBeVisible();
   const firstAttempt = providers.held();
@@ -1705,7 +1709,7 @@ test('a group led by collected gear says how many are in the water and collected
     await group.click();
     await sheet.getByRole('button', { name: new RegExp(`^${name},`) }).click();
     await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
-    await sheet.getByRole('button', { name: 'Save' }).click();
+    await sheet.getByRole('button', { name: 'Done' }).click();
     await expect(sheet).toHaveCount(0);
   };
   await holdFixes(page);
@@ -1720,7 +1724,7 @@ test('a group led by collected gear says how many are in the water and collected
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await gearRow(page, 'Pot 2').click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Done' }).click();
   await expect(sheet).toHaveCount(0);
   await gearRow(page, 'Pot 2').click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();

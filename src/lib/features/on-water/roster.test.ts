@@ -170,3 +170,51 @@ it('persists coded next-drop preparation across reload and restores it on Undo u
   expect(water.next.isReadyFor('Big red')).toBe(false);
   expect(new NextDrop().isReadyFor('Big red')).toBe(false);
 });
+
+it('renames in place without changing history, taking a deployed name or moving selection', async () => {
+  phoneStorage();
+  const water = await onWater();
+  const roster = water.roster;
+  roster.add('South', 'pot');
+  roster.add('East', 'net');
+  roster.add('West', 'net');
+  await water.drop('net', 'East');
+  const first = water.trip?.drops[0];
+  assert(first);
+  await water.collect(first.id);
+  await water.drop('pot', 'South');
+  const trip = water.trip;
+  assert(trip);
+  const gear = activeGear(trip, null, Date.now(), 'all');
+  const details = { label: '', bait: 'Fish', depthFt: 30, notes: 'ledge' };
+  roster.prepare(roster.items[1]).onsave(details);
+  roster.select('West');
+  const [south, east] = roster.board(gear).slots;
+  assert(south.state === 'in-water' && east.state === 'ready');
+  expect(east.rename('  ')).toBe('empty');
+  expect(east.rename('  wEST ')).toBe('duplicate');
+  expect(east.rename(' eAST ')).toBe('renamed');
+  expect(roster.items[1].code).toBe('eAST');
+  expect(new NextDrop().detailsFor('East')).toEqual(details);
+  roster.remove('South');
+  const [available] = roster.board(gear).slots;
+  assert(available.state === 'ready');
+  expect(available.rename(' south ')).toBe('duplicate');
+  expect(available.rename(' __proto__ ')).toBe('renamed');
+  const next = new NextDrop();
+  const restored = new GearRoster(next);
+  expect(restored.items).toEqual([
+    { code: '__proto__', kind: 'net' },
+    { code: 'West', kind: 'net' }
+  ]);
+  expect(restored.board(gear).selected?.code).toBe('West');
+  const selected = restored.board(gear).slots[1];
+  assert(selected.state === 'available');
+  expect(selected.rename('West buoy')).toBe('renamed');
+  expect(new GearRoster(new NextDrop()).board(gear).selected?.code).toBe(
+    'West buoy'
+  );
+  expect(next.isReadyFor('East')).toBe(false);
+  expect(next.detailsFor('__proto__')).toEqual(details);
+  expect(water.trip.gear.map(({ code }) => code)).toEqual(['East', 'South']);
+});

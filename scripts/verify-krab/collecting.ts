@@ -58,10 +58,11 @@ test('collecting a pot records its catch, survives reload, and drops it again', 
   await expect(
     sheet.getByRole('button', { name: 'Undo collect' })
   ).toBeVisible();
+  await expect(sheet.getByRole('button', { name: 'Done' })).toBeVisible();
   expect(await latest()).toMatchObject({ catch: null });
   expect((await latest())?.collectedAt).toEqual(expect.any(Number));
   log(
-    'tap Collect; sheet morphs to Catch with focus on its heading; toast Pot 1 collected; stored collectedAt set, catch null'
+    'tap Collect; sheet shows Collected and Catch with focus on its heading, footer Done; toast Pot 1 collected; stored collectedAt set, catch null'
   );
   await capture('03-collected');
 
@@ -73,7 +74,7 @@ test('collecting a pot records its catch, survives reload, and drops it again', 
   await step('One more Dungeness released').click();
   await step('One more Rock kept').click();
   expect(await latest()).toMatchObject({ catch: null });
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
   expect(await latest()).toMatchObject({
     catch: {
@@ -89,7 +90,7 @@ test('collecting a pot records its catch, survives reload, and drops it again', 
   const saved = await readTrips(page);
   keep('indexeddb-catch-saved.json', saved);
   log(
-    'step Dungeness kept to 2, Dungeness released to 1 and Rock kept to 1 (store unchanged until Save); Save stores the catch by species; Collected row reads 2 Dungeness kept, 1 Dungeness released, 1 Rock kept'
+    'step Dungeness kept to 2, Dungeness released to 1 and Rock kept to 1 (store unchanged until Save catch); Save catch stores the catch by species; Collected row reads 2 Dungeness kept, 1 Dungeness released, 1 Rock kept'
   );
   await capture('04-catch-saved');
 
