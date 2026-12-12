@@ -2,6 +2,7 @@ import {
   dayOf,
   findDrop,
   gearName,
+  labelChoice,
   type Day,
   type Drop,
   type DropEdit,
@@ -37,6 +38,9 @@ export type SheetOrigin = {
   returnFocus: () => HTMLElement | null;
 };
 
+export type LabelRoster = readonly { code: string; kind: Kind }[];
+export type LabelChoice = { code: string; swapId: string | null };
+
 type SheetCommands = {
   trips: () => readonly Trip[];
   save: (
@@ -44,7 +48,13 @@ type SheetCommands = {
     edit: DropEdit,
     kind: Kind | null
   ) => Promise<SaveProblem | null>;
+  reassign: (
+    dropId: string,
+    code: string,
+    swapId: string | null
+  ) => Promise<SaveProblem | null>;
   collect: (dropId: string) => Promise<unknown>;
+  move: (dropId: string) => Promise<boolean>;
   remove: (dropId: string) => Promise<boolean>;
   undoCollect: (dropId: string, name: string) => Promise<unknown>;
   saving: (dropId: string) => boolean;
@@ -62,7 +72,7 @@ export type Refusal = { invalid: readonly InvalidField[] };
 
 type Operation = {
   origin: SheetOrigin;
-  kind: 'save' | 'other';
+  action: 'save' | 'other' | LabelChoice;
   pending: boolean;
   problem: SaveProblem | null;
 };
@@ -174,6 +184,13 @@ export class GearSheetSession {
     return this.#subject;
   }
 
+  get title() {
+    const operation = this.#current;
+    if (operation?.pending && typeof operation.action === 'object')
+      return { name: operation.action.code, saving: true };
+    return { name: this.#subject?.name ?? '', saving: false };
+  }
+
   get open() {
     return this.#subject !== null;
   }
@@ -223,7 +240,7 @@ export class GearSheetSession {
   }
 
   show(origin: SheetOrigin) {
-    this.#origin = origin;
+    this.#origin = { ...origin };
     this.#returnFocus = origin.returnFocus;
     this.#restart();
   }
@@ -242,7 +259,7 @@ export class GearSheetSession {
       this.#asking = null;
       return 'kept';
     }
-    if (!this.dirty || (this.busy && this.#current?.kind === 'save')) {
+    if (!this.dirty || (this.busy && this.#current?.action === 'save')) {
       exit();
       return 'left';
     }
@@ -273,6 +290,36 @@ export class GearSheetSession {
     this.#asking = null;
     if (shown?.loss === 'draft') this.#startDraft();
     shown?.exit();
+  }
+
+  labelChoices(roster: LabelRoster): LabelChoice[] {
+    const subject = this.#subject;
+    if (!subject) return [];
+    return roster.flatMap(({ code, kind }) => {
+      if (kind !== subject.gear.kind) return [];
+      return labelChoice(subject, code) ?? [];
+    });
+  }
+
+  labelLocked(swapId: string | null = null) {
+    return (
+      this.busy ||
+      this.dirty ||
+      this.saving ||
+      (swapId !== null && this.#commands.saving(swapId))
+    );
+  }
+
+  reassign(choice: LabelChoice) {
+    const { code, swapId } = choice;
+    const subject = this.#subject;
+    if (!subject?.gear.code || this.labelLocked(swapId)) return;
+    void this.#operate(
+      choice,
+      () => this.#commands.reassign(subject.drop.id, code, swapId),
+      (problem) => problem,
+      this.#reportLost(subject.name)
+    );
   }
 
   save() {
@@ -315,6 +362,21 @@ export class GearSheetSession {
       () => this.#commands.collect(subject.drop.id),
       () => null
     );
+  }
+
+  move() {
+    const subject = this.#subject;
+    if (!subject || this.busy) return;
+    this.leave(() => {
+      void this.#operate(
+        'other',
+        () => this.#commands.move(subject.drop.id),
+        (moved) => {
+          if (moved) this.close();
+          return null;
+        }
+      );
+    });
   }
 
   deleteDrop() {
@@ -388,14 +450,19 @@ export class GearSheetSession {
   }
 
   async #operate<A>(
-    kind: Operation['kind'],
+    action: Operation['action'],
     work: () => Promise<A>,
     settle: (result: A) => SaveProblem | null,
     closed: (outcome: { result: A } | null) => void = () => {}
   ) {
     const origin = this.#origin;
     if (!origin || this.busy) return;
-    const operation: Operation = { origin, kind, pending: true, problem: null };
+    const operation: Operation = {
+      origin,
+      action,
+      pending: true,
+      problem: null
+    };
     this.#operation = operation;
     this.#refusal = null;
     const outcome = await work().then(

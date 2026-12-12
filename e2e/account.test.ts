@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
+import type { Manifest } from 'vite';
 import { expectAccessibleInBothThemes } from './accessibility';
 import { expect, test } from './fixtures';
 
@@ -9,27 +11,60 @@ const CHROME_RING = {
   dark: 'rgb(127, 176, 255)'
 } as const;
 
-const SHELL_RING = {
-  light: 'rgb(255, 255, 255)',
-  dark: 'rgb(240, 239, 234)'
-} as const;
-
 const accountButton = (page: Page) =>
   page.getByRole('banner').getByRole('button', { name: /^Account/ });
 
-const keyboardRing = async (page: Page, control: Locator) => {
-  await control.focus();
-  await page.keyboard.press('Shift+Tab');
-  await page.keyboard.press('Tab');
-  await expect(control).toBeFocused();
-  return control.evaluate((focused) => {
-    const style = getComputedStyle(focused);
-    return {
-      width: style.outlineWidth,
-      offset: style.outlineOffset,
-      color: style.outlineColor
-    };
+const luminance = (color: string) => {
+  expect(color).toMatch(/^rgb\(\d+, \d+, \d+\)$/);
+  const [r = 0, g = 0, b = 0] = (color.match(/\d+/g) ?? []).map((channel) => {
+    const value = Number(channel) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+
+const expectKeyboardRing = async (
+  page: Page,
+  control: Locator,
+  offset: string
+) => {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await control.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(control).toBeFocused();
+    const { background, ...ring } = await control.evaluate((focused) => {
+      const style = getComputedStyle(focused);
+      let surface =
+        parseFloat(style.outlineOffset) < 0 ? focused : focused.parentElement;
+      while (
+        surface &&
+        getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)'
+      )
+        surface = surface.parentElement;
+      return {
+        background: surface ? getComputedStyle(surface).backgroundColor : '',
+        width: style.outlineWidth,
+        offset: style.outlineOffset,
+        color: style.outlineColor,
+        style: style.outlineStyle,
+        shadow: style.boxShadow
+      };
+    });
+    expect(ring).toEqual({
+      width: '3px',
+      offset,
+      color: CHROME_RING[colorScheme],
+      style: 'solid',
+      shadow: 'none'
+    });
+    const ink = luminance(ring.color);
+    const fill = luminance(background);
+    expect(
+      (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05)
+    ).toBeGreaterThanOrEqual(3);
+  }
 };
 
 const boxOf = async (control: Locator) => {
@@ -38,14 +73,28 @@ const boxOf = async (control: Locator) => {
   return box ?? { x: 0, y: 0, width: 0, height: 0 };
 };
 
-test('a phone nobody signed in on makes no Clerk or Convex request through a drop, a reload and the Account sheet', async ({
+test('a phone nobody signed in on makes no Clerk or Convex request and loads no Clerk JS through a drop, a reload and the Account sheet', async ({
+  context,
   page
 }) => {
+  const manifest = JSON.parse(
+    readFileSync('.svelte-kit/output/client/.vite/manifest.json', 'utf8')
+  ) as Manifest;
+  const clerkFiles = Object.values(manifest)
+    .filter(({ src }) => src?.includes('@clerk/clerk-js/'))
+    .map(({ file }) => `/${file}`);
+  expect(clerkFiles).not.toHaveLength(0);
   const cloudRequests: string[] = [];
-  page.on('request', (request) => {
-    if (CLOUD.test(new URL(request.url()).hostname)) {
-      cloudRequests.push(request.url());
+  await context.route(
+    (url) => CLOUD.test(url.hostname) || clerkFiles.includes(url.pathname),
+    (route) => {
+      cloudRequests.push(route.request().url());
+      return route.abort();
     }
+  );
+  await context.routeWebSocket(CLOUD, (socket) => {
+    cloudRequests.push(socket.url());
+    return socket.close();
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
@@ -58,7 +107,13 @@ test('a phone nobody signed in on makes no Clerk or Convex request through a dro
 
   await accountButton(page).click();
   const sheet = page.getByRole('dialog', { name: 'Account' });
-  await expect(sheet.getByText('Cloud sync unavailable')).toBeVisible();
+  const configured =
+    process.env.PUBLIC_CLERK_PUBLISHABLE_KEY && process.env.PUBLIC_CONVEX_URL;
+  await expect(
+    configured
+      ? sheet.getByRole('button', { name: 'Send code' })
+      : sheet.getByText('Cloud sync unavailable')
+  ).toBeVisible();
   await sheet.getByRole('button', { name: 'Close' }).click();
 
   await expect(sheet).toBeHidden();
@@ -89,14 +144,7 @@ test('the Account button sits in the tab row without changing its height, and it
   expect(headerBox.height - tabBox.height).toBeLessThanOrEqual(1);
   expect(mapTop).toBe(headerBox.y + headerBox.height);
 
-  for (const colorScheme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme });
-    expect(await keyboardRing(page, account)).toEqual({
-      width: '3px',
-      offset: '-6px',
-      color: SHELL_RING[colorScheme]
-    });
-  }
+  await expectKeyboardRing(page, account, '-6px');
 
   await account.click();
   const sheet = page.getByRole('dialog', { name: 'Account' });
@@ -105,13 +153,6 @@ test('the Account button sits in the tab row without changing its height, and it
   const closeBox = await boxOf(close);
   expect(closeBox.width).toBeGreaterThanOrEqual(44);
   expect(closeBox.height).toBeGreaterThanOrEqual(44);
-  for (const colorScheme of ['light', 'dark'] as const) {
-    await page.emulateMedia({ colorScheme });
-    expect(await keyboardRing(page, close)).toEqual({
-      width: '3px',
-      offset: '3px',
-      color: CHROME_RING[colorScheme]
-    });
-  }
+  await expectKeyboardRing(page, close, '3px');
   await expectAccessibleInBothThemes(page);
 });

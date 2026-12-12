@@ -99,6 +99,42 @@ const pushItem = v.object({
 
 type PushItem = Infer<typeof pushItem>;
 
+const keptFrom = (
+  stored: TripDocument | undefined,
+  incoming: TripDocument
+): TripDocument => {
+  if (!stored) return incoming;
+  const codes = new Map(
+    stored.gear.flatMap((gear) =>
+      gear.code === undefined ? [] : [[gear.id, gear.code] as const]
+    )
+  );
+  const moved = new Map(
+    stored.drops.flatMap((drop) =>
+      drop.moves === undefined ? [] : [[drop.id, drop] as const]
+    )
+  );
+  return {
+    ...incoming,
+    gear: incoming.gear.map((gear) => {
+      const code = codes.get(gear.id);
+      return code === undefined ? gear : { ...gear, code };
+    }),
+    drops: incoming.drops.map((drop) => {
+      const placed = moved.get(drop.id);
+      return placed
+        ? {
+            ...drop,
+            placedAt: placed.placedAt,
+            position: placed.position,
+            noPosition: placed.noPosition,
+            moves: placed.moves
+          }
+        : drop;
+    })
+  };
+};
+
 const isWellFormed = (item: PushItem) =>
   item.deleted ? item.payload === null : item.payload?.id === item.tripId;
 
@@ -133,8 +169,12 @@ export const pull = query({
 });
 
 export const pushBatch = mutation({
-  args: { batchId: v.string(), items: v.array(pushItem) },
-  handler: async (ctx, { batchId, items }) => {
+  args: {
+    batchId: v.string(),
+    items: v.array(pushItem),
+    protocol: v.optional(v.literal(2))
+  },
+  handler: async (ctx, { batchId, items, protocol }) => {
     const userId = await userIdOf(ctx);
     if (userId === null) return UNAUTHENTICATED;
     const receipt = await ctx.db
@@ -166,13 +206,17 @@ export const pushBatch = mutation({
         continue;
       }
       latest += 1;
+      const payload =
+        item.payload && protocol === undefined
+          ? keptFrom(row?.payload, item.payload)
+          : item.payload;
       const document = {
         userId,
         tripId: item.tripId,
         serverRevision: latest,
         deleted: item.deleted,
         updatedAt: now,
-        ...(item.payload ? { payload: item.payload } : {})
+        ...(payload ? { payload } : {})
       };
       if (row) await ctx.db.replace('trips', row._id, document);
       else await ctx.db.insert('trips', document);

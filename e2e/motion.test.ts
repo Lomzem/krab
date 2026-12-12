@@ -2,36 +2,71 @@ import type { Page } from '@playwright/test';
 import { expect, test, toastOf } from './fixtures';
 import { animationsSettled } from './settled';
 
-type Recorded = Window & { transitionRuns: string[]; sheetTops: number[] };
+type Recorded = Window & {
+  toastFrames: { top: number; opacity: number; moving: boolean }[];
+  sheetTops: number[];
+};
 
 const recordMotion = (page: Page) =>
   page.addInitScript(() => {
     const recorded = window as unknown as Recorded;
-    recorded.transitionRuns = [];
+    recorded.toastFrames = [];
     recorded.sheetTops = [];
-    document.addEventListener('transitionrun', (event) => {
-      if (!(event.target instanceof Element)) return;
-      const owner =
-        event.target.getAttribute('role') ??
-        event.target.getAttribute('data-slot') ??
-        event.target.localName;
-      recorded.transitionRuns.push(`${owner} ${event.propertyName}`);
-    });
-    const sample = () => {
-      const sheet = document.querySelector('[role="dialog"]');
-      if (sheet)
-        recorded.sheetTops.push(Math.round(sheet.getBoundingClientRect().top));
-      requestAnimationFrame(sample);
+    const sample = (element: Element, moving: boolean) => {
+      const top = element.getBoundingClientRect().top;
+      if (element.matches('[role="dialog"]')) {
+        recorded.sheetTops.push(Math.round(top));
+        return;
+      }
+      const opacity = Number(getComputedStyle(element).opacity);
+      if (opacity > 0 || moving)
+        recorded.toastFrames.push({ top, opacity, moving });
     };
-    requestAnimationFrame(sample);
+    const sampled = new WeakSet<Element>();
+    const sampleMidpoint = (target: Element, animations: Animation[]) => {
+      const times = animations.map(({ currentTime, startTime }) => ({
+        currentTime,
+        startTime
+      }));
+      for (const animation of animations)
+        animation.currentTime =
+          Number(animation.effect?.getComputedTiming().endTime) / 2;
+      sample(target, true);
+      animations.forEach((animation, i) => {
+        const { currentTime, startTime } = times[i];
+        if (startTime !== null) animation.startTime = startTime;
+        else animation.currentTime = currentTime;
+      });
+    };
+    const observe = () => {
+      const target =
+        document.querySelector('[role="dialog"]') ??
+        document.querySelector('[aria-label="Messages"] li');
+      if (!target?.checkVisibility()) return;
+      const animations = target
+        .getAnimations({ subtree: true })
+        .filter(
+          (animation) =>
+            animation.timeline === document.timeline &&
+            animation.playState === 'running' &&
+            Number.isFinite(animation.effect?.getComputedTiming().endTime)
+        );
+      sample(target, animations.length > 0);
+      if (!animations.length || sampled.has(target)) return;
+      sampled.add(target);
+      sampleMidpoint(target, animations);
+    };
+    new MutationObserver(observe).observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true
+    });
+    const frame = () => {
+      observe();
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
   });
-
-const toastRuns = (page: Page) =>
-  page.evaluate(() =>
-    (window as unknown as Recorded).transitionRuns.filter((run) =>
-      run.startsWith('toast ')
-    )
-  );
 
 function sheetMoving() {
   const sheet = document.querySelector('[role="dialog"]');
@@ -67,29 +102,49 @@ const shownAfterDone = async () => {
   return sheet?.checkVisibility() ?? false;
 };
 
-const dropAndOpenFilter = async (page: Page) => {
+const drop = async (page: Page) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await expect(page.getByText('Finding position')).toBeHidden();
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
+};
+
+const toastEntry = async (page: Page) => {
+  await recordMotion(page);
+  await drop(page);
+  await animationsSettled(page);
+  await expect(toastOf(page)).toHaveCSS('opacity', '1');
+  return toastOf(page).evaluate(async (toast) => {
+    await new Promise(requestAnimationFrame);
+    return {
+      top: toast.getBoundingClientRect().top,
+      frames: (window as unknown as Recorded).toastFrames
+    };
+  });
+};
+
+const openFilter = async (page: Page) => {
   const mapArea = page.getByRole('region', { name: 'Map', exact: true });
   await mapArea.getByRole('button', { name: /^Filter/ }).click();
   await expect(
     page.getByRole('dialog').getByRole('heading', { name: 'Map filter' })
   ).toBeVisible();
+  await expect(page.getByRole('dialog')).toBeInViewport();
 };
 
 test('the Drop toast rises as it fades in and the Filter sheet slides up', async ({
   page
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await recordMotion(page);
-  await dropAndOpenFilter(page);
+  const { top, frames } = await toastEntry(page);
+  expect(
+    frames.some(
+      (frame) => frame.top > top && frame.opacity > 0 && frame.opacity < 1
+    )
+  ).toBe(true);
 
-  await expect
-    .poll(() => toastRuns(page))
-    .toEqual(expect.arrayContaining(['toast translate', 'toast opacity']));
+  await openFilter(page);
   await sheetAtRest(page);
   const rest = await restingTop(page);
   const tops = await sheetTops(page);
@@ -102,7 +157,8 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const)
     page
   }) => {
     await page.emulateMedia({ reducedMotion });
-    await dropAndOpenFilter(page);
+    await drop(page);
+    await openFilter(page);
     await animationsSettled(page);
     await sheetAtRest(page);
 
@@ -115,11 +171,13 @@ test('under reduced motion the Drop toast and the Filter sheet appear at once', 
   page
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await recordMotion(page);
-  await dropAndOpenFilter(page);
-  await sheetAtRest(page);
+  const { top, frames } = await toastEntry(page);
+  expect(frames.length).toBeGreaterThan(0);
+  for (const frame of frames)
+    expect(frame).toEqual({ top, opacity: 1, moving: false });
 
-  expect(await toastRuns(page)).toEqual([]);
+  await openFilter(page);
+  await sheetAtRest(page);
   const rest = await restingTop(page);
   expect(new Set(await sheetTops(page))).toEqual(new Set([rest]));
 });

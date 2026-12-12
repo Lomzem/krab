@@ -72,7 +72,7 @@ const watched = () => {
 };
 
 const shownBy = (compass: Compass) => {
-  let delivered: CompassState = { kind: 'off' };
+  let delivered: CompassState | undefined;
   compass.subscribe((state) => {
     delivered = state;
   });
@@ -213,14 +213,18 @@ test.each([
       now: () => JAN_2025
     });
     const shown = shownBy(compass);
+    compass.start();
+    expect(shown()).toEqual({ kind: 'off' });
     compass.toggle();
     expect(world.asked).toBe(1);
     await settle();
+    expect(world.asked).toBe(1);
     expect(remembered).toBe(true);
+    expect(shown()).toEqual({ kind: 'starting' });
     orient(headingDeg);
     const state = shown();
-    expect(state.kind).toBe('usable');
-    if (state.kind !== 'usable') return;
+    expect(state?.kind).toBe('usable');
+    if (state?.kind !== 'usable') return;
     expect(state.trueHeadingDeg).toBeCloseTo(expected, 2);
     compass.stop();
   }

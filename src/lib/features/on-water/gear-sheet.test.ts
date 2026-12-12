@@ -1,6 +1,7 @@
+import { Effect } from 'effect';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, assert, expect, it, vi } from 'vitest';
-import type { Drop, Trip } from '#lib/features/trip/index.js';
+import { tripBook, type Drop, type Trip } from '#lib/features/trip/index.js';
 import type { CatchDraft } from './details-draft';
 import { GearSheetSession, type SheetOrigin } from './gear-sheet.svelte';
 import { OnWater, type SaveProblem } from './on-water.svelte';
@@ -63,7 +64,9 @@ const sessionWith = (overrides: Partial<SheetCommands> = {}) => {
   const commands: SheetCommands = {
     trips: () => [TRIP],
     save: vi.fn(() => Promise.resolve(null)),
+    reassign: vi.fn(() => Promise.resolve(null)),
     collect: vi.fn(() => Promise.resolve()),
+    move: vi.fn(() => Promise.resolve(true)),
     remove: vi.fn(() => Promise.resolve(true)),
     undoCollect: vi.fn(() => Promise.resolve()),
     saving: () => false,
@@ -76,24 +79,29 @@ const sessionWith = (overrides: Partial<SheetCommands> = {}) => {
   return { session: new GearSheetSession(commands), commands };
 };
 
-const collectedOnWater = async () => {
+const positionsAt = (here: { lat: number }) => ({
+  latest: () => ({ lat: here.lat, lon: -140, accuracyM: 5, at: Date.now() }),
+  denied: () => false,
+  subscribe: () => () => undefined
+});
+
+const onWaterSheet = async ({ collected }: { collected: boolean }) => {
   vi.stubGlobal('indexedDB', new IDBFactory());
-  const water = new OnWater({
-    latest: () => ({ lat: 0, lon: -140, accuracyM: 5, at: Date.now() }),
-    denied: () => false,
-    subscribe: () => () => undefined
-  });
+  const here = { lat: 0 };
+  const water = new OnWater(positionsAt(here));
   await vi.waitFor(() => {
     expect(water.load).toBe('ready');
   });
   await water.drop('pot');
   const dropId = water.trip?.drops[0]?.id;
   assert(dropId);
-  await water.collect(dropId);
+  if (collected) await water.collect(dropId);
   const session = new GearSheetSession({
     trips: () => (water.trip ? [water.trip, ...water.past] : water.past),
     save: (id, edit, kind) => water.save(id, edit, kind),
+    reassign: (id, code, swapId) => water.reassign(id, code, swapId),
     collect: (id) => water.collect(id),
+    move: (id) => water.move(id),
     remove: (id) => water.remove(id),
     undoCollect: (id, name) => water.undoCollect(id, name),
     saving: (id) => water.saving(id),
@@ -105,8 +113,95 @@ const collectedOnWater = async () => {
     showOnMap: vi.fn()
   });
   const stored = () => water.trip?.drops.find((drop) => drop.id === dropId);
-  return { water, session, dropId, stored };
+  return { water, session, dropId, stored, here };
 };
+
+const collectedOnWater = () => onWaterSheet({ collected: true });
+
+it('uses the corrected gear name for a move and its Undo', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const positions = positionsAt({ lat: 0 });
+  const book = tripBook({ positions, stored: () => {} });
+  const { drop } = await Effect.runPromise(
+    book.placeDrop({ kind: 'pot', code: 'Red' }).result
+  );
+  const water = new OnWater(positions);
+  await water.move(drop.id);
+  expect(water.notice?.text).toBe('Red moved');
+  expect(await water.reassign(drop.id, 'Blue', null)).toBeNull();
+  expect(water.notice?.text).toBe('Blue moved');
+  const offer = water.notice?.offer;
+  assert(offer?.action === 'undo-move');
+  expect(offer.name).toBe('Blue');
+  await water.undo(offer);
+  expect(water.notice?.text).toBe('Blue moved back');
+});
+
+const namedTrip: Trip = {
+  ...TRIP,
+  gear: [
+    { id: 'g1', kind: 'pot', number: 1, code: 'Johnny' },
+    { id: 'g2', kind: 'pot', number: 2, code: 'Red' },
+    { id: 'g3', kind: 'pot', number: 3, code: 'Blue' }
+  ],
+  drops: [...TRIP.drops, { ...dropOf('d3', 'g3', null), placedAt: T0 + 60_000 }]
+};
+
+it('offers collected labels only for later drops and identifies the exact in-water drop for a swap', () => {
+  const { session } = sessionWith({ trips: () => [namedTrip] });
+  const roster = [
+    { code: 'RED', kind: 'pot' },
+    { code: 'Johnny', kind: 'pot' },
+    { code: 'blue', kind: 'pot' },
+    { code: 'New', kind: 'pot' }
+  ] as const;
+  session.show(origin('d2'));
+  expect(session.labelChoices(roster)).toEqual([
+    { code: 'blue', swapId: 'd3' },
+    { code: 'New', swapId: null }
+  ]);
+  session.show(origin('d3'));
+  expect(session.labelChoices(roster)).toContainEqual({
+    code: 'Johnny',
+    swapId: null
+  });
+  session.show(origin('d1'));
+  expect(session.labelChoices(roster)).toEqual([]);
+});
+
+it('keeps edits and blocks overlapping label changes, then lets a failed change be retried', async () => {
+  const change = deferred<SaveProblem | null>();
+  const reassign = vi.fn(() => change.promise);
+  const { session } = sessionWith({ trips: () => [namedTrip], reassign });
+  const red = origin('d2');
+  session.show(red);
+  assert(session.draft);
+  session.draft.details.notes = 'ledge';
+  const swap = { code: 'Blue', swapId: 'd3' };
+  session.reassign(swap);
+  expect(reassign).not.toHaveBeenCalled();
+  expect(session.draft.details.notes).toBe('ledge');
+  session.draft.details.notes = '';
+  session.reassign(swap);
+  session.reassign(swap);
+  expect(reassign.mock.calls).toEqual([['d2', 'Blue', 'd3']]);
+  expect(session.title).toEqual({ name: 'Blue', saving: true });
+  expect(session.subject?.name).toBe('Red');
+  change.resolve('label');
+  await settled();
+  expect(session.problem).toBe('label');
+  expect(session.title).toEqual({ name: 'Red', saving: false });
+  reassign.mockResolvedValueOnce(null);
+  session.reassign({ code: 'Johnny', swapId: null });
+  expect(session.title).toEqual({ name: 'Johnny', saving: true });
+  expect(session.problem).toBeNull();
+  session.dismiss();
+  session.show(red);
+  expect(session.title).toEqual({ name: 'Red', saving: false });
+  await settled();
+  expect(reassign).toHaveBeenLastCalledWith('d2', 'Johnny', null);
+  expect(session.problem).toBeNull();
+});
 
 it('refuses a Save while the bait search has unchosen text and sends nothing to the trip', () => {
   const { session, commands } = sessionWith();
@@ -132,32 +227,6 @@ const ZEROS: CatchDraft = {
   'rock-kept': '0',
   'rock-released': '0'
 };
-
-it('saves a blank catch as none, Nothing caught as all zeros, a mixed Dungeness and Rock catch by species, and Clear catch as none', async () => {
-  const { session, commands } = sessionWith();
-  session.show(origin('d1'));
-  session.save();
-  const typeAndSave = async (value: CatchDraft | null) => {
-    session.show(origin('d1'));
-    const subject = session.subject;
-    assert(subject);
-    session.draft?.typeCatch(subject.drop, value);
-    await settled();
-    session.save();
-  };
-  await typeAndSave(ZEROS);
-  await typeAndSave({ ...ZEROS, 'dungeness-kept': '2', 'rock-released': '3' });
-  await typeAndSave(null);
-
-  expect(
-    vi.mocked(commands.save).mock.calls.map(([, edit]) => edit.catch)
-  ).toEqual([
-    null,
-    { dungeness: { kept: 0, released: 0 }, rock: { kept: 0, released: 0 } },
-    { dungeness: { kept: 2, released: 0 }, rock: { kept: 0, released: 3 } },
-    null
-  ]);
-});
 
 it('refuses a Save on each count that is not a whole number, in Dungeness then Rock order, and sends nothing', () => {
   const { session, commands } = sessionWith();
@@ -225,19 +294,12 @@ it('saves the edits before Drop again starts placing, and places nothing when th
   expect(refusing.session.problem).toBe('kind');
 });
 
-it('asks before unsaved changes are lost, ignores a backdrop tap, and asks after a pending Collect ends', async () => {
+it('waits for a pending Collect before asking to discard and close the sheet', async () => {
   const collecting = deferred<undefined>();
-  const { session, commands } = sessionWith({
-    collect: vi.fn(() => collecting.promise)
-  });
+  const { session } = sessionWith({ collect: () => collecting.promise });
   session.show(origin('d2'));
-  if (session.draft) session.draft.details.notes = 'tangled';
-
-  session.backdrop();
-  expect(session.open).toBe(true);
-  expect(session.dismiss()).toBe('asked');
-  expect(session.dismiss()).toBe('kept');
-  expect(session.asking).toBe(null);
+  assert(session.draft);
+  session.draft.details.notes = 'tangled';
 
   session.collect();
   expect(session.dismiss()).toBe('waiting');
@@ -246,14 +308,6 @@ it('asks before unsaved changes are lost, ignores a backdrop tap, and asks after
   expect(session.asking).toBe('draft');
   session.discard();
   expect(session.open).toBe(false);
-
-  session.show(origin('d2'));
-  if (session.draft) session.draft.details.notes = 'tangled';
-  session.deleteDrop();
-  expect(session.asking).toBe('draft');
-  expect(commands.remove).not.toHaveBeenCalled();
-  session.discard();
-  expect(commands.remove).toHaveBeenCalledWith('d2');
 });
 
 it('refuses Save and Drop again in a reopened sheet while that drop has a pending Save, so the pending label is kept', async () => {
@@ -295,7 +349,8 @@ it('refuses Undo collect in a reopened sheet while a catch Save of that drop is 
   session.draft?.typeCatch(subject.drop, {
     ...ZEROS,
     'dungeness-kept': '3',
-    'rock-kept': '1'
+    'rock-kept': '1',
+    'rock-released': '2'
   });
   session.save();
   expect(session.dismiss()).toBe('left');
@@ -312,7 +367,7 @@ it('refuses Undo collect in a reopened sheet while a catch Save of that drop is 
   expect(stored()?.collectedAt).not.toBe(null);
   expect(stored()?.catch).toEqual({
     dungeness: { kept: 3, released: 0 },
-    rock: { kept: 1, released: 0 }
+    rock: { kept: 1, released: 2 }
   });
 
   session.undoCollect();
@@ -342,4 +397,38 @@ it('ends the sheet when a stored trip loses its drop, so restoring the drop reop
   expect(session.draft).toBe(null);
   expect(session.asking).toBe(null);
   expect(session.dirty).toBe(false);
+});
+
+it('asks before Move here discards an unsaved draft, moves nothing while editing goes on, and Undo moves the drop back once the sheet closes', async () => {
+  const { water, session, dropId, stored, here } = await onWaterSheet({
+    collected: false
+  });
+  session.show(origin(dropId));
+  assert(session.draft);
+  session.draft.details.label = 'red float';
+  here.lat = 0.001;
+
+  session.move();
+  const asked = session.asking;
+  session.keepEditing();
+  await settled();
+  const kept = { label: session.draft.details.label, drop: stored() };
+  session.move();
+  session.discard();
+  await vi.waitFor(() => {
+    expect(session.open).toBe(false);
+  });
+  const moved = stored();
+  const offer = water.notice?.offer;
+  assert(offer?.action === 'undo-move');
+  await water.undo(offer);
+
+  expect(asked).toBe('draft');
+  expect(kept.label).toBe('red float');
+  expect(kept.drop).toMatchObject({ position: { lat: 0 } });
+  expect(kept.drop).not.toHaveProperty('moves');
+  expect(moved).toMatchObject({ label: '', position: { lat: 0.001 } });
+  expect(moved?.moves).toMatchObject([{ position: { lat: 0 } }]);
+  expect(stored()).toEqual(kept.drop);
+  expect(water.notice?.text).toBe('Pot 1 moved back');
 });

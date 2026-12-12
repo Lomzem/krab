@@ -3,7 +3,6 @@
   import { FOCUS } from '#lib/shared/control-states.js';
   import { KIND_NAMES, KINDS, type Kind } from '#lib/features/trip/index.js';
   import GearIcon from './GearIcon.svelte';
-  import SelectedCheck from './SelectedCheck.svelte';
 
   let {
     kind = $bindable('pot'),
@@ -32,7 +31,7 @@
     class="text-sm font-medium text-muted-foreground">Gear</span
   >
   <RadioGroup
-    class="grid grid-cols-2 gap-2"
+    class="grid min-h-12 grid-cols-2 gap-1 rounded-control border border-border bg-muted p-0.5"
     aria-labelledby="{idPrefix}-kind-label"
     aria-describedby={hint ? `${idPrefix}-kind-hint` : undefined}
     name="{idPrefix}-kind"
@@ -42,11 +41,10 @@
       <Radio
         value={option}
         disabled={locked && option !== stored}
-        class="flex min-h-12 cursor-pointer touch-manipulation items-center justify-center gap-2 rounded-control border border-input text-base font-medium data-checked:border-primary-ink data-checked:bg-accent data-checked:text-accent-foreground {FOCUS} data-disabled:cursor-not-allowed data-disabled:border-border data-disabled:text-muted-foreground"
+        class="flex min-h-11 cursor-pointer touch-manipulation items-center justify-center gap-1.5 rounded-md px-2 text-base font-medium text-muted-foreground data-checked:bg-primary data-checked:text-primary-foreground {FOCUS} data-disabled:cursor-not-allowed data-disabled:opacity-50"
       >
-        <GearIcon kind={option} />
+        <GearIcon kind={option} size={18} />
         {KIND_NAMES[option]}
-        <SelectedCheck shown={kind === option} />
       </Radio>
     {/each}
   </RadioGroup>

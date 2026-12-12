@@ -67,7 +67,15 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await sheet.getByLabel('Depth').fill('-4');
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet.getByLabel('Depth')).toBeFocused();
+  for (const feet of ['70', '140']) {
+    const preset = sheet.getByRole('button', { name: `${feet} ft` });
+    await preset.tap();
+    await expect(sheet.getByLabel('Depth')).toHaveValue(feet);
+    await expect(preset).toHaveAttribute('aria-pressed', 'true');
+    await expect(sheet.getByLabel('Depth')).not.toHaveAttribute('aria-invalid');
+  }
   await sheet.getByLabel('Depth').fill(PREPARED.Depth);
+  await sheet.getByRole('button', { name: 'Add notes' }).click();
   await sheet.getByLabel('Notes').fill(PREPARED.Notes);
   await expectAccessibleInBothThemes(page);
   await sheet.getByRole('button', { name: 'Save' }).click();
@@ -107,12 +115,13 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
 
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
   await nextDrop(page).click();
+  await sheet.getByRole('button', { name: 'Add notes' }).click();
   for (const field of ['Label', 'Depth', 'Notes'] as const)
     await expect(sheet.getByLabel(field)).toHaveValue('');
   await expect(sheet.getByRole('radio', { name: PREPARED.Bait })).toBeVisible();
 });
 
-test('Undo on a drop that used a prepared next drop brings it back, unless a newer one was prepared, and Clear and Discard changes leave none', async ({
+test('Undo restores the prepared drop unless replaced, Discard changes keeps the saved preparation and Clear removes it', async ({
   page
 }) => {
   const sheet = sheetOf(page);

@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { chipBoxes, pinItems } from './pin-chip';
 import { groupChip, spokenItem, type HereItem } from './gear-here';
 
 const DAY_1 = { number: 1, text: 'Day 1' };
@@ -12,7 +13,7 @@ const pot = (
   id: `pot-${String(number)}`,
   kind: 'pot',
   layer: 'past',
-  number,
+  mark: number,
   day,
   uncollected,
   name: `Pot ${String(number)}`,
@@ -106,4 +107,42 @@ it('carries the saved label into each item', () => {
       details: ['12 min in the water']
     })
   ).toBe('Pot 2, 12 min in the water');
+});
+
+it('keeps the full gear name and the separate drop label when similar names share a pin', () => {
+  const items = ['Johnny East Offshore', 'Johnny West Offshore'].map(
+    (name, index) => ({
+      ...pot(index + 1, null),
+      name,
+      mark: name,
+      label: 'Yellow buoy'
+    })
+  );
+  const [east, west] = pinItems(items);
+  expect(groupChip(west, [east, west]).label).toBe(
+    'Johnny West Offshore +1 more here'
+  );
+  expect(spokenItem(east)).toBe('Johnny East Offshore, Yellow buoy');
+  expect(east.mark).not.toEqual(west.mark);
+  expect(east.mark).toContain('East');
+  expect(west.mark).toContain('West');
+});
+
+it('keeps short names and ad hoc numbers intact and fits long names inside a bounded tap area', () => {
+  const base = pot(7, null);
+  const [legacy, named, long] = pinItems([
+    base,
+    { ...base, mark: 'Charlie' },
+    { ...base, mark: '🌊'.repeat(100) }
+  ]);
+  expect(legacy.mark).toBe(7);
+  expect(named.mark).toBe('Charlie');
+  expect(long.mark).toMatch(/^🌊+…🌊+$/u);
+  const numbered = chipBoxes(legacy, null).alone;
+  expect(numbered.left + numbered.right).toBeGreaterThanOrEqual(44);
+  expect(numbered.up + numbered.down).toBeGreaterThanOrEqual(44);
+  const wide = chipBoxes(long, null);
+  expect(wide.alone.right).toBeGreaterThan(numbered.right);
+  expect(wide.leading(10).right).toBeGreaterThan(wide.alone.right);
+  expect(wide.leading(10).right).toBeLessThan(110);
 });

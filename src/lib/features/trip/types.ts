@@ -21,6 +21,7 @@ export type Located = typeof Located.Type;
 
 const Gear = Schema.Struct({
   id: Schema.String,
+  code: Schema.optionalKey(Schema.String),
   kind: Kind,
   number: Schema.Int
 });
@@ -45,6 +46,20 @@ const Collection = Schema.Union([
   Schema.Struct({ collectedAt: Schema.Finite, catch: Schema.NullOr(Catch) })
 ]);
 
+const [Placed, Unplaced] = Located.members;
+
+const placementFields = {
+  placedAt: Schema.Finite,
+  bait: Schema.optionalKey(Schema.String),
+  depthFt: Schema.optionalKey(Schema.NullOr(Schema.Finite))
+};
+
+const Placement = Schema.Union([
+  Schema.Struct({ ...placementFields, ...Placed.fields }),
+  Schema.Struct({ ...placementFields, ...Unplaced.fields })
+]);
+export type Placement = typeof Placement.Type;
+
 const dropLocated = <const Fields extends Schema.Struct.Fields>(
   located: Fields
 ) =>
@@ -58,12 +73,11 @@ const dropLocated = <const Fields extends Schema.Struct.Fields>(
         label: Schema.String,
         bait: Schema.String,
         depthFt: Schema.NullOr(Schema.Finite),
-        notes: Schema.String
+        notes: Schema.String,
+        moves: Schema.optionalKey(Schema.Array(Placement))
       })
     )
   );
-
-const [Placed, Unplaced] = Located.members;
 
 const Drop = Schema.Union([
   dropLocated(Placed.fields),
@@ -99,10 +113,17 @@ export type Trips = { active: Trip | null; past: readonly Trip[] };
 export type TripDeps = {
   clock: Clock;
   positions: PositionSource;
-  idb: IDBFactory;
+};
+
+export type TripOptions = {
+  positions: PositionSource;
+  clock?: Clock;
+  idb?: IDBFactory;
   stored: (trips: Trips) => void;
   queued?: (pending: number) => void;
 };
+
+export type Move = { dropId: string; placedAt: number; moves: number };
 
 export type DropDetails = Pick<Drop, 'label' | 'bait' | 'depthFt' | 'notes'>;
 

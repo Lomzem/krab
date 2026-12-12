@@ -3,9 +3,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import {
   ACCURACY_SOURCE,
   baseStyle,
-  noBaseStyle,
   SEA_LAYER,
   streetPaint,
+  type Accuracy,
   type Theme
 } from './base-style';
 
@@ -131,18 +131,40 @@ it('falls back to a plain sea with the accuracy overlay when Street does not ans
     'fetch',
     vi.fn(() => Promise.resolve(new Response(null, { status: 503 })))
   );
-  const accuracy = { type: 'FeatureCollection' as const, features: [] };
+  const ring: [number, number][] = [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [0, 0]
+  ];
+  const accuracy: Accuracy = {
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { rough: true },
+        geometry: { type: 'Polygon', coordinates: [ring] }
+      }
+    ]
+  };
   const { style, outage } = await baseStyle(
-    accuracy,
+    structuredClone(accuracy),
     'dark',
     new AbortController().signal
   );
   expect(outage).toBe('not-answering');
-  expect(style).toEqual(noBaseStyle(accuracy, 'dark'));
-  expect(style.layers.map(({ id }) => id)).toEqual([
-    SEA_LAYER,
-    'krab-accuracy-fill',
-    'krab-accuracy-edge'
+  expect(style.version).toBe(8);
+  expect(style.sources).toEqual({
+    [ACCURACY_SOURCE]: { type: 'geojson', data: accuracy }
+  });
+  expect(style.layers).toMatchObject([
+    {
+      id: SEA_LAYER,
+      type: 'background',
+      paint: { 'background-color': '#162926' }
+    },
+    { id: 'krab-accuracy-fill', type: 'fill', source: ACCURACY_SOURCE },
+    { id: 'krab-accuracy-edge', type: 'line', source: ACCURACY_SOURCE }
   ]);
   expect(streetPaint(style.layers, 'light')).toEqual([]);
 });

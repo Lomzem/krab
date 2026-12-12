@@ -17,7 +17,7 @@
   } from './gear-here';
   import GroupPin from './GroupPin.svelte';
   import PinChip from './PinChip.svelte';
-  import { chipBoxes, LAYER_PRIORITY } from './pin-chip';
+  import { chipBoxes, LAYER_PRIORITY, pinItems } from './pin-chip';
 
   type ReturnFocus = () => HTMLElement | null;
 
@@ -58,9 +58,10 @@
     canvas: () => HTMLElement | null;
   }>();
 
-  const byId = $derived(new Map(items.map((item) => [item.id, item])));
+  const pins = $derived(pinItems(items));
+  const byId = $derived(new Map(pins.map((item) => [item.id, item])));
   const places = $derived(
-    items.map((item): MapPlace => ({
+    pins.map((item): MapPlace => ({
       id: item.id,
       at: item.at,
       priority: LAYER_PRIORITY[item.layer],
@@ -141,16 +142,18 @@
       onactivate={activate}
     >
       {#snippet face(spot: Spot, selected: boolean)}
-        {#if spot.ids.length === 1}
-          {#each itemsOf([spot.lead]) as item (item.id)}
-            <PinChip face={item} {selected} />
-          {/each}
-        {:else}
-          {@const chip = chipOf(spot)}
-          {#if chip}
-            <GroupPin {chip} {selected} />
+        <span class="grid w-11 grid-cols-1 place-items-center">
+          {#if spot.ids.length === 1}
+            {#each itemsOf([spot.lead]) as item (item.id)}
+              <PinChip face={item} {selected} />
+            {/each}
+          {:else}
+            {@const chip = chipOf(spot)}
+            {#if chip}
+              <GroupPin {chip} {selected} />
+            {/if}
           {/if}
-        {/if}
+        </span>
       {/snippet}
       {#snippet beside(spot: Spot)}
         {@const time =

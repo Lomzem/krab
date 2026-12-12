@@ -40,3 +40,15 @@ export class TripNotFound extends Data.TaggedError('TripNotFound')<{
 export class TripNotEnded extends Data.TaggedError('TripNotEnded')<{
   readonly tripId: string;
 }> {}
+
+export class NotInWater extends Data.TaggedError('NotInWater')<{
+  readonly dropId: string;
+}> {}
+
+export class NoFreshFix extends Data.TaggedError('NoFreshFix')<{
+  readonly reason: 'denied' | 'finding';
+}> {}
+
+export class MovedSince extends Data.TaggedError('MovedSince')<{
+  readonly dropId: string;
+}> {}

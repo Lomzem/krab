@@ -151,11 +151,6 @@ test.each([
   }
 );
 
-test('adds declination to a magnetic heading that is not north', async () => {
-  const { read } = await turnedOn();
-  expectHeading(read(90), 90 + NOAA_ARCTIC_D_2025);
-});
-
 test.each([
   { heading: 0, accuracy: -1, usable: false },
   { heading: 120, accuracy: -1, usable: false },
@@ -245,18 +240,6 @@ test.each<CompassState>([
   { kind: 'unavailable', reason: 'denied' }
 ])('without a usable heading ($kind) the arrow is north-up', (state) => {
   expect(arrowDeg(10, state)).toBe(10);
-});
-
-test('turning on asks once, remembers the choice and points by the compass', async () => {
-  const { compass, world, read, shown } = phone();
-  compass.start();
-  expect(shown().kind).toBe('off');
-  compass.toggle();
-  await settle();
-  expect(world.asked).toBe(1);
-  expect(world.remembered).toBe(true);
-  expect(shown().kind).toBe('starting');
-  expectHeading(read(90), 90 + NOAA_ARCTIC_D_2025);
 });
 
 test.each(

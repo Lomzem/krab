@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { Button } from '@ui-sdk/svelte/button';
-  import { ACTION_BUTTON } from './controls';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
   let { onallow }: { onallow: () => void } = $props();
 </script>
 
@@ -14,8 +13,9 @@
   >
     Mark and find gear
   </h2>
-  <Button
-    class="min-h-16 grow basis-40 compact:min-h-14 {ACTION_BUTTON}"
-    onclick={onallow}>Turn on location</Button
+  <UiButton
+    variant="action"
+    class="min-h-16 grow basis-40 rounded-xl compact:min-h-14"
+    onclick={onallow}>Turn on location</UiButton
   >
 </section>

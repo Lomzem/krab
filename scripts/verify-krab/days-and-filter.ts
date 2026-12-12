@@ -1,6 +1,8 @@
 #!/usr/bin/env bun
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './recipe';
+import { expectAccessibleInBothThemes } from '../../e2e/accessibility';
+import { chooseDays } from '../../e2e/day-choices';
 import { toastOf } from '../../e2e/fixtures';
 import { readTrips, recorder } from './evidence';
 import { MADE_UP_SEA } from '../../playwright.config';
@@ -40,8 +42,17 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
   const sheet = page.getByRole('dialog');
   const alsoShow = sheet.getByRole('group', { name: 'Also show' });
   const days = sheet.getByRole('radiogroup', { name: 'Days on this trip' });
+  const filterButton = mapArea.getByRole('button', { name: /^Filter/ });
+  const collectedGear = alsoShow.getByRole('checkbox', {
+    name: 'Collected gear',
+    exact: true
+  });
+  const showTime = alsoShow.getByRole('checkbox', {
+    name: 'Time in the water',
+    exact: true
+  });
   const openFilter = async () => {
-    await mapArea.getByRole('button', { name: /^Filter/ }).click();
+    await filterButton.click();
     await expect(
       sheet.getByRole('heading', { name: 'Map filter' })
     ).toBeVisible();
@@ -60,6 +71,9 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
   await dropPotAt(page, 0, 'Pot 1');
   log('New York 23:40; made-up mid-ocean fix; Pot 1 dropped');
 
+  await expect(filterButton).toHaveAccessibleName(
+    'Filter, showing gear in the water, collected gear, time in the water'
+  );
   await openFilter();
   await expect(alsoShow).toBeVisible();
   await expect(days).toHaveCount(0);
@@ -72,68 +86,106 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
   log('clock past local midnight (00:10); Pot 2 dropped a little north');
 
   await tab('Gear').click();
-  await expect(
-    page.getByRole('region', { name: 'Day 1' }).getByRole('button')
-  ).toHaveText([/Pot 1/]);
-  await expect(
-    page.getByRole('region', { name: 'Day 2' }).getByRole('button')
-  ).toHaveText([/Pot 2/]);
+  const day1 = page.getByRole('region', { name: 'Day 1' });
+  const day2 = page.getByRole('region', { name: 'Day 2' });
+  await expect(day1.getByRole('button')).toHaveText([/Pot 1/]);
+  await expect(day2.getByRole('button')).toHaveText([/Pot 2/]);
+
   log('Gear list: Day 1 holds Pot 1, Day 2 holds Pot 2');
   await capture('02-gear-by-day');
 
   await tab('Map').click();
-  await expect(pin(/^Pot 1, Day 1,/)).toBeVisible();
-  await expect(pin(/^Pot 2, Day 2,/)).toBeVisible();
+  for (const [name, day] of [
+    [/^Pot 1, Day 1,/, 'Day 1'],
+    [/^Pot 2, Day 2,/, 'Day 2']
+  ] as const) {
+    await expect(pin(name)).toBeVisible();
+    await expect(pin(name)).toContainText(day, { useInnerText: true });
+  }
   log('Map: pins named Pot 1, Day 1 and Pot 2, Day 2');
   await capture('03-map-two-days');
 
+  const filterFill = () =>
+    filterButton.evaluate((button) => getComputedStyle(button).backgroundColor);
+  const nearest = (name: string) =>
+    page.getByRole('button', { name: new RegExp(`^Nearest gear: ${name}\\b`) });
+  await page.clock.fastForward(10_000);
+  await expect(toastOf(page)).toBeHidden();
+  await deliverFix(page, MADE_UP_SEA);
+  await expect(nearest('Pot 1')).toBeVisible();
+  await expect(
+    mapArea.getByRole('button', { name: 'Show all gear', exact: true })
+  ).toBeVisible();
+  const unfilteredFill = await filterFill();
   await openFilter();
+  await expectAccessibleInBothThemes(page);
+  await page.emulateMedia({ colorScheme: 'light' });
+  for (const toggle of [
+    collectedGear,
+    showTime,
+    days.getByRole('radio', { name: 'Today', exact: true }),
+    days.getByRole('radio', { name: 'Earlier days', exact: true }),
+    days.getByRole('radio', { name: 'All', exact: true })
+  ]) {
+    const box = await toggle.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+  }
   await expect(days.getByRole('radio', { name: 'All' })).toBeChecked();
   log('multi-day: Days on this trip shows, All chosen');
   await capture('04-filter-sheet');
-  await days.getByRole('radio', { name: 'Today' }).check();
+  await chooseDays(days, 'Today');
   await closeFilter();
   await expect(pin(/^Pot 1,/)).toHaveCount(0);
   await expect(pin(/^Pot 2,/)).toBeVisible();
-  log('Today: Pot 1 pin gone, Pot 2 stays');
+  expect(await filterFill(), 'the Filter button shows it hides gear').not.toBe(
+    unfilteredFill
+  );
+  await expect(
+    mapArea.getByRole('button', { name: 'Fit shown gear', exact: true })
+  ).toBeVisible();
+  await expect(nearest('Pot 2')).toBeVisible();
+
+  log('Today hides Pot 1 and changes nearest gear from Pot 1 to Pot 2');
   await capture('05-today-only');
 
-  await tab('Gear').click();
-  await page
-    .getByRole('region', { name: 'Day 1' })
-    .getByRole('button', { name: /Pot 1/ })
-    .click();
-  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
-  await expect(toastOf(page)).toContainText('Pot 1 collected');
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
+  const collect = async (day: Locator, name: string) => {
+    await tab('Gear').click();
+    await day.getByRole('button', { name }).click();
+    await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+    await expect(toastOf(page)).toContainText(`${name} collected`);
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+  };
+  await collect(day1, 'Pot 1');
   log('Gear list still lists Day 1 under Today; Pot 1 collected from it');
 
   await tab('Map').click();
   await openFilter();
-  await alsoShow.getByRole('checkbox', { name: 'Collected gear' }).uncheck();
+  await collectedGear.uncheck();
   await closeFilter();
   log('Collected gear turned off; days still Today');
 
   await tab('Gear').click();
-  await page
-    .getByRole('region', { name: 'Collected', exact: true })
-    .getByRole('button', { name: /Pot 1/ })
-    .click();
+  const collectedList = page.getByRole('region', {
+    name: 'Collected',
+    exact: true
+  });
+  await collectedList.getByRole('button', { name: /Pot 1/ }).click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
   const collected = pin(/^Pot 1, Day 1, collected/);
+  await expect(sheet).toBeHidden();
+  await expect(collected).toBeVisible();
   await expect(collected).toBeFocused();
   await expect(pin(/^Pot 2, Day 2,/)).toBeVisible();
   log('Show on map: collected Pot 1 dashed pin focused beside Pot 2');
   await capture('06-show-on-map-collected');
 
   await openFilter();
-  await expect(
-    alsoShow.getByRole('checkbox', { name: 'Collected gear' })
-  ).toBeChecked();
+  await expect(collectedGear).toBeChecked();
   await expect(days.getByRole('radio', { name: 'All' })).toBeChecked();
   log('filter after Show on map: Collected gear on, All days');
-  await alsoShow.getByRole('checkbox', { name: 'Collected gear' }).uncheck();
+  await collectedGear.uncheck();
   await closeFilter();
   await expect(pin(/^Pot 1,/)).toHaveCount(0);
   await expect(pin(/^Pot 2, Day 2,/)).toBeVisible();
@@ -142,7 +194,7 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
   );
   await capture('07-collected-off');
   await openFilter();
-  await alsoShow.getByRole('checkbox', { name: 'Collected gear' }).check();
+  await collectedGear.check();
   await closeFilter();
   await expect(collected).toBeVisible();
   log('Collected gear back on: collected Pot 1 pin back');
@@ -152,7 +204,7 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
   const timeLabel = mapArea.getByText('59 min', { exact: true });
   await expect(timeLabel).toBeVisible();
   await openFilter();
-  await alsoShow.getByRole('checkbox', { name: 'Time in the water' }).uncheck();
+  await showTime.uncheck();
   await capture('08-filter-time-off');
   await closeFilter();
   await expect(timeLabel).toHaveCount(0);
@@ -161,14 +213,38 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
     'Time in the water off: the 59m label under Pot 2 is gone, the pin stays'
   );
   await capture('09-no-time-labels');
+  await openFilter();
+  await showTime.check();
+  await closeFilter();
+  await expect(timeLabel).toHaveCount(1);
+  await expect(pin(/^Pot 2, Day 2,/)).toBeVisible();
+  await openFilter();
+  await showTime.uncheck();
+  await closeFilter();
   await page.clock.resume();
 
   await page.reload();
   await openFilter();
-  await expect(
-    alsoShow.getByRole('checkbox', { name: 'Time in the water' })
-  ).toBeChecked();
-  log('reload: the filter is back to its defaults, nothing stored');
+  await expect(showTime).toBeChecked();
+  log(
+    'Time in the water restores the label, then reload resets the unchecked choice'
+  );
+
+  await closeFilter();
+  await collect(day2, 'Pot 2');
+  await expect(collectedList.getByRole('heading', { level: 3 })).toHaveText([
+    'Day 1',
+    'Day 2'
+  ]);
+  for (const [day, name] of [
+    ['Collected Day 1', /Pot 1/],
+    ['Collected Day 2', /Pot 2/]
+  ] as const) {
+    await expect(
+      collectedList.getByRole('region', { name: day }).getByRole('button')
+    ).toHaveText([name]);
+  }
+  log('collect Pot 2 and check the collected rows under Day 1 and Day 2');
 
   keep('indexeddb-after.json', await readTrips(page));
   keep('requests.json', requested);

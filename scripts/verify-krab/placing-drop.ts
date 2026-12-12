@@ -1,13 +1,14 @@
 #!/usr/bin/env bun
 import { expect, test } from './recipe';
 import { toastOf } from '../../e2e/fixtures';
-import { readTrips, recorder } from './evidence';
+import { expectDoctorReceipt, readTrips, recorder } from './evidence';
 import { MADE_UP_SEA } from '../../playwright.config';
 
 test('placing a drop from Map survives reload', async ({
   page,
   context
 }, info) => {
+  expectDoctorReceipt(info);
   const { log, capture, keep } = recorder(page, info, 'placing-drop', 'Map');
   await page.goto('/licenses/atkinson-hyperlegible-next-OFL.txt');
   await expect(readTrips(page)).rejects.toThrow('Cannot read Krab IndexedDB');

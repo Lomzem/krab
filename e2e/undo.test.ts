@@ -585,6 +585,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
 
   await collectInSheet(page, 'Pot 2');
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('-1');
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(
@@ -661,6 +662,7 @@ test("a Collect Undo cannot clear a catch whose Save is still storing, even from
 
   await collectInSheet(page, 'Pot 1');
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await holdStorage(page);
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
@@ -732,6 +734,7 @@ test('a catch Save that fails to store keeps its Collect Undo for the remaining 
 
   await collectInSheet(page, 'Pot 1');
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await page.clock.runFor(2000);
   await failStorage(page, 'writes');
@@ -817,6 +820,7 @@ test('a catch Save that stops on an unexpected storage error says so in the shee
 
   await collectInSheet(page, 'Pot 1');
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
   await failStorage(page, 'defect');
   await save.click();
@@ -1028,6 +1032,7 @@ test('a failed save offers Retry and Dismiss until one is chosen, and Retry save
 test('a drop that stops on an unexpected storage error offers Retry with Drop usable again, a Retry that stops the same way says so again, and Retry saves the drop once storage works', async ({
   page
 }) => {
+  const drop = page.getByRole('button', { name: 'Drop pot' });
   const failedSave = toastOf(page).filter({
     hasText: "Couldn't save the drop"
   });
@@ -1047,12 +1052,9 @@ test('a drop that stops on an unexpected storage error offers Retry with Drop us
   await injectStorageFaults(page);
   await openWithPausedClock(page);
   await failStorage(page, 'defect');
-  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await drop.click();
   await shownAfterStorageSettles(failedSave);
-  await expect(
-    page.getByRole('button', { name: 'Drop pot' }),
-    'A drop that ended without storing must leave Drop usable.'
-  ).toBeVisible();
+  await drop.click({ trial: true });
 
   await retry.click();
   await shownAfterStorageSettles(failedSave);

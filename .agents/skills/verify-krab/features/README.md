@@ -1,29 +1,16 @@
-# Krab verification map
+# Verification map
 
-Read this index before driving the app. These files are the maintained user-journey source for the verification skill.
+Use the [runner](../SKILL.md) for retained evidence. Follow the assertions in each linked file. A recipe log alone proves no outcome.
 
-## Baseline preconditions
-
-- Run the parent skill from the repo root with a clean build, Docker and the pinned image available.
-- Each entry point uses a fresh iPhone 17 WebKit browser context, empty site data and only made-up mid-ocean geolocation.
-- Require doctor success before driving. Never reuse a user's app instance or profile.
-
-## Driving conventions
-
-Use accessible roles and names. Pair every action with its observable outcome and evidence. Capture action logs, screenshots, ARIA snapshots and read-only persisted state. Evidence survives cleanup under the evidence root: by default the gitignored `.scratch/on-water-workflow/verify-evidence/` in this checkout, outside `test-results/verify-krab-lock`. Report a blocked or skipped path with its missing precondition; another path does not verify it.
-
-## Features
-
-- [Placing a drop](placing-drop.md): fully driven from Map, including restoration, plus a drop with location denied and its Turn on location steps.
-- [Drop details](drop-details.md): draft discard through Unsaved changes, refused depth, Save and reload, kind switch, Delete drop and Undo driven by `drop-details.ts`; the kind-locked refusal, restore order and an already-gone delete stay with the e2e and trip tests.
-- [Finding gear](finding-gear.md): Map tab, gear sheets from the map, Show on map, the Street map and its credits driven by `finding-gear.ts`. The folding credits and the scrollable map credits Popover are proven by the credits tests in `e2e/chart-map.test.ts`.
-- [Days and the Map filter](days-and-map-filter.md): overnight grouping, day markers, the Map filter and Show on map restoring hidden gear, driven by `days-and-filter.ts`.
-- [Collecting](collecting.md): collect, catch, reload, drop again and undo collect fully driven by `collecting.ts`.
-- [Compass](compass.md): chip hidden without an iPhone compass, and with a denying stub its 44 px target, denied path and no re-ask, driven by `compass.ts`; working-compass checks are manual on an iPhone.
-- [Ending a trip](ending-trip.md): End trip with its confirmation, the stored end and the Past trips layer on the Map, driven by `end-and-past-trips.ts`.
-- [Past trips](past-trips.md): list, trip detail with its map and gear sheets, reload and Delete trip, driven by `end-and-past-trips.ts`.
-- Screen tabs: Map, Gear and Past trips are manual tabs; arrow keys move focus and Enter or Space opens a tab. Proven by "the screen tabs take one Tab stop…" in `e2e/chart-map.test.ts`. The Gear list keeps its scroll position while Map and Past trips are visited, by tap or by keyboard, proven by "the Gear list keeps where I scrolled it…" in `e2e/undo.test.ts`; that test does not check scroll on the other tabs.
-- Dock messages: the Messages toast takes F6 and its Undo, Retry and Dismiss buttons as its only Tab stops, and is inert while a sheet or confirmation is open. Proven by "the Undo toast is out of reach behind a gear sheet…" in `e2e/undo.test.ts`.
-- [Offline and wake lock](offline-and-wake-lock.md): offline open, next-launch update and optional wake lock driven by the e2e recipes; physical-device coverage follows the [device checklist](device-checks.md).
-
-Exact selectors, clocks, assertions and artifact filenames belong to the linked executable recipes. Feature files describe intent, coverage and constraints when extending those recipes.
+- **Drop and restore** · [Map and denial](../../../../scripts/verify-krab/placing-drop.ts), [one tap](../../../../e2e/drop-and-restore.test.ts), [Next drop and Undo](../../../../e2e/prepare-drop.test.ts), [position problems](../../../../e2e/position-problems.test.ts).
+- **Named gear** · [Prepare, drop, collect and remove gear](../../../../e2e/roster.test.ts), [change and swap labels without moving drops](../../../../scripts/verify-krab/named-gear.ts).
+- **Gear sheet** · [Edit, save and delete](../../../../scripts/verify-krab/drop-details.ts), [Move here and Undo](../../../../e2e/move-drop.test.ts), [discard and pending Save](../../../../e2e/gear-sheet.test.ts), [bait](../../../../e2e/bait.test.ts).
+- **Collect and drop again** · [Kept and released by species](../../../../scripts/verify-krab/collecting.ts), [catch entry and conflicts](../../../../e2e/collect-and-catch.test.ts).
+- **Find gear** · [Street and Show on map](../../../../scripts/verify-krab/finding-gear.ts), [pins, credits, outage retries and request privacy](../../../../e2e/chart-map.test.ts).
+- **Days and filters** · [Overnight trip](../../../../scripts/verify-krab/days-and-filter.ts) checks only Time in the water on reload. See [filter tests](../../../../e2e/days-and-filter.test.ts).
+- **Compass** · [Unsupported and denied](../../../../scripts/verify-krab/compass.ts), [permission UI](../../../../e2e/compass.test.ts), [north-up without a heading](../../../../src/lib/features/compass/heading.ts), [sensor lifecycle](../../../../src/lib/features/compass/sensor.test.ts).
+- **End trip and Past trips** · [Confirmation, restore and delete](../../../../scripts/verify-krab/end-and-past-trips.ts), [grouped pins, past days and offline CSV export](../../../../e2e/end-and-past-trips.test.ts).
+- **Recovery** · [Storage failures](../../../../e2e/storage-problems.test.ts), [Undo, Retry and Dismiss](../../../../e2e/undo.test.ts), [trip transactions](../../../../src/lib/features/trip/trip.test.ts).
+- **Account** · [Unconfigured build](../../../../e2e/account.test.ts), [sync, retries and tombstones](../../../../src/lib/features/cloud-sync/sync.test.ts). Live sign-in requires [configured services](../../../../OPERATIONS.md) and a test account.
+- **Offline and screen on** · [Two-build update](../../../../e2e/offline-and-update.test.ts), [worker recovery](../../../../src/service-worker/worker.test.ts), [simulated wake lock](../../../../e2e/wake-lock.test.ts). Check actual screen behavior on an [iPhone](device-checks.md).
+- **UI** · [Visual inventory](../../../../scripts/verify-krab/visual-states.ts), [supplemental checks](../../../../scripts/verify-krab/ui-review.ts), [motion](../../../../e2e/motion.test.ts).

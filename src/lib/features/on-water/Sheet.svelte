@@ -85,7 +85,7 @@
   <DialogContent
     aria-describedby={describedBy}
     {finalFocus}
-    class="flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-card text-foreground shadow-xl [--sheet-backdrop:color-mix(in_oklab,var(--color-scrim)_40%,transparent)]"
+    class="flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-border bg-card text-foreground shadow-xl [--sheet-backdrop:color-mix(in_oklab,var(--color-scrim)_40%,transparent)]"
     onpointerdown={presses.note}
     onkeydown={presses.forget}
   >
@@ -123,7 +123,7 @@
     </p>
     {#if footer}
       <div
-        class="relative flex flex-wrap gap-2 bg-card px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-4px_12px_-8px_var(--color-scrim)]"
+        class="relative flex flex-wrap gap-2 border-t border-border bg-card px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
       >
         {@render footer()}
       </div>

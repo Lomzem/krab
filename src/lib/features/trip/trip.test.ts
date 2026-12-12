@@ -1,5 +1,10 @@
 import { Effect, Result } from 'effect';
-import { IDBDatabase, IDBFactory, IDBTransaction } from 'fake-indexeddb';
+import {
+  IDBDatabase,
+  IDBFactory,
+  IDBObjectStore,
+  IDBTransaction
+} from 'fake-indexeddb';
 import { afterEach, assert, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   activeGear,
@@ -463,6 +468,7 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   report({ lat: 0.01, lon: -140, accuracyM: 4, at: state.now });
   const first = await run(failure.retry);
   const unrelated = await place(book, 'pot');
+  const net = await place(book, 'net');
   const again = await run(failure.retry);
   const concurrent = await run(
     Effect.all([failure.retry, failure.retry], { concurrency: 'unbounded' })
@@ -482,8 +488,9 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
     [first.drop.id, 'Pot 1']
   ]);
   expect(unrelated.name).toBe('Pot 2');
-  expect(reopened?.drops).toEqual([first.drop, unrelated.drop]);
-  expect(reopened?.gear.map((gear) => gear.number)).toEqual([1, 2]);
+  expect(reopened).toEqual(net.trip);
+  expect(reopened?.drops).toEqual([first.drop, unrelated.drop, net.drop]);
+  expect(reopened?.gear.map((gear) => gear.number)).toEqual([1, 2, 1]);
   expect(next.name).toBe('Pot 3');
 });
 
@@ -699,6 +706,9 @@ it('upgrades version 1 catches without guessing species and backs up the origina
   const { outbox } = await run(book.sync.readSyncState());
   expect(outbox.map((item) => item.trip)).toEqual([upgraded, upgradedPast]);
 
+  const details = { ...NO_DETAILS.details, label: 'blue' };
+  const recorded = { ...crabs(0, 0, 1), unspecified: drop.catch };
+  await run(book.saveDrop(drop.id, { details, catch: recorded }, null));
   const next = await place(book, 'net');
   await run(book.collect(next.drop.id));
   await run(
@@ -709,9 +719,9 @@ it('upgrades version 1 catches without guessing species and backs up the origina
     (row) => row.id === trip.id
   );
   expect(pastTripSummaries(past)[0].catchTotal).toBe(
-    '3 Dungeness kept, 2 unspecified kept, 1 unspecified released'
+    '3 Dungeness kept, 1 Rock kept, 2 unspecified kept, 1 unspecified released'
   );
-  expect(past[0].drops[0]).toEqual(upgraded.drops[0]);
+  expect(past[0].drops[0]).toEqual({ ...drop, ...details, catch: recorded });
 });
 
 it.each([
@@ -854,23 +864,6 @@ it('removes the trip with its only drop, so the next drop starts a new trip', as
   expect(afterUndo).toBeNull();
   expect(next.trip.id).not.toBe(only.trip.id);
   expect(next.name).toBe('Pot 1');
-});
-
-it('restores the active trip from the same database', async () => {
-  const { state, open } = harness();
-  state.fix = { ...SEA, accuracyM: 5, at: T0 };
-  const before = await open();
-  const pot = await place(before, 'pot');
-  const net = await place(before, 'net');
-
-  const after = await open();
-  const restored = await run(activeIn(after));
-
-  expect(restored).toEqual(net.trip);
-  expect(restored?.drops.map((drop) => drop.id)).toEqual([
-    pot.drop.id,
-    net.drop.id
-  ]);
 });
 
 it('sorts by great-circle distance with bearing, compass point and distance text', async () => {
@@ -1198,6 +1191,152 @@ it('restores deleted gear among the other gear by the time it was first dropped'
   expect(trip.gear.map(gearName)).toEqual(['Net 1', 'Pot 2']);
 });
 
+const fixAt = (setup: Harness, north: number) => {
+  setup.report({
+    lat: SEA.lat + north,
+    lon: SEA.lon,
+    accuracyM: 7,
+    at: setup.state.now
+  });
+};
+
+it('moves gear in the water to a fresh fix after the other drops, keeping its earlier time and position, and Undo puts it back exactly once', async () => {
+  const setup = harness();
+  const book = await setup.open();
+  const pot = await place(book, 'pot');
+  setup.advance(60_000);
+  fixAt(setup, -0.001);
+  const net = await place(book, 'net');
+  const before = await run(activeIn(book));
+  setup.advance(60_000);
+  fixAt(setup, 0.001);
+
+  const moved = await run(book.moveDrop(pot.drop.id));
+  const after = await run(activeIn(book));
+  const back = await run(book.undoMove(moved.move));
+  const again = await run(Effect.flip(book.undoMove(moved.move)));
+
+  expect(moved.name).toBe('Pot 1');
+  expect(after?.drops.map((drop) => drop.id)).toEqual([
+    net.drop.id,
+    pot.drop.id
+  ]);
+  expect(after?.drops[1]).toMatchObject({
+    placedAt: T0 + 120_000,
+    position: { lat: 0.001, lon: SEA.lon, accuracyM: 7 },
+    noPosition: null,
+    moves: [
+      {
+        placedAt: T0,
+        position: { ...SEA, accuracyM: 5 },
+        noPosition: null
+      }
+    ]
+  });
+  expect(after?.gear).toEqual(before?.gear);
+  expect(back.name).toBe('Pot 1');
+  expect(again._tag).toBe('MovedSince');
+  expect(await run(activeIn(book))).toEqual(before);
+});
+
+it('keeps a drop saved without a position as an earlier placement when it moves to a fix', async () => {
+  const setup = withoutLocation();
+  const book = await setup.open();
+  const pot = await place(book, 'pot');
+  setup.state.denied = false;
+  setup.advance(60_000);
+  fixAt(setup, 0.002);
+
+  const moved = await run(book.moveDrop(pot.drop.id));
+
+  expect(moved.trip.drops).toMatchObject([
+    {
+      placedAt: T0 + 60_000,
+      position: { lat: 0.002 },
+      moves: [{ placedAt: T0, position: null, noPosition: 'denied' }]
+    }
+  ]);
+});
+
+it.each<[string, 'denied' | 'finding', (setup: Harness) => void]>([
+  [
+    'a fix just over 5 s old',
+    'finding',
+    (setup) => {
+      setup.report({ ...SEA, lat: 0.003, accuracyM: 5, at: setup.state.now });
+      setup.advance(5001);
+    }
+  ],
+  [
+    'denied location, even over a fresh fix',
+    'denied',
+    (setup) => {
+      setup.report({ ...SEA, lat: 0.003, accuracyM: 5, at: setup.state.now });
+      setup.deny();
+    }
+  ]
+])(
+  'refuses to move on %s and keeps the earlier time and position',
+  async (_, reason, lose) => {
+    const setup = harness();
+    const book = await setup.open();
+    const pot = await place(book, 'pot');
+    const before = await run(activeIn(book));
+    setup.advance(60_000);
+    lose(setup);
+
+    const refusal = await run(Effect.flip(book.moveDrop(pot.drop.id)));
+
+    expect(refusal).toMatchObject({ _tag: 'NoFreshFix', reason });
+    expect(await run(activeIn(book))).toEqual(before);
+  }
+);
+
+it('undoes only the latest move, refuses an Undo once the gear moved again or was collected, and never moves collected gear', async () => {
+  const setup = harness();
+  const book = await setup.open();
+  const pot = await place(book, 'pot');
+  setup.advance(60_000);
+  fixAt(setup, 0.001);
+  const first = await run(book.moveDrop(pot.drop.id));
+  const afterFirst = await run(activeIn(book));
+  setup.advance(60_000);
+  fixAt(setup, 0.002);
+  const second = await run(book.moveDrop(pot.drop.id));
+
+  const stale = await run(Effect.flip(book.undoMove(first.move)));
+  await run(book.undoMove(second.move));
+  const undone = await run(activeIn(book));
+  await run(book.collect(pot.drop.id));
+  const collected = await run(activeIn(book));
+  const afterCollect = await run(Effect.flip(book.undoMove(first.move)));
+  const moveCollected = await run(Effect.flip(book.moveDrop(pot.drop.id)));
+
+  expect(stale._tag).toBe('MovedSince');
+  expect(undone).toEqual(afterFirst);
+  expect(afterCollect._tag).toBe('MovedSince');
+  expect(moveCollected._tag).toBe('NotInWater');
+  expect(await run(activeIn(book))).toEqual(collected);
+});
+
+it('restores deleted moved gear among the other gear by the time it was first dropped, and its drop by the time it was moved', async () => {
+  const setup = harness();
+  const book = await setup.open();
+  const pot = await place(book, 'pot');
+  setup.advance(60_000);
+  fixAt(setup, -0.001);
+  const net = await place(book, 'net');
+  setup.advance(60_000);
+  fixAt(setup, 0.001);
+  await run(book.moveDrop(pot.drop.id));
+
+  const deleted = await run(book.deleteDrop(pot.drop.id));
+  const { trip } = await run(book.restoreDrop(deleted.deletion));
+
+  expect(trip.gear.map(gearName)).toEqual(['Pot 1', 'Net 1']);
+  expect(trip.drops.map((drop) => drop.id)).toEqual([net.drop.id, pot.drop.id]);
+});
+
 type Restoring = { book: TripBook; advance: (ms: number) => void };
 
 it.each<[string, (setup: Restoring) => Promise<Deletion>]>([
@@ -1225,6 +1364,20 @@ it.each<[string, (setup: Restoring) => Promise<Deletion>]>([
       advance(60_000);
       const later = await dropAgain(book, first.drop.id);
       await run(book.collect(later.drop.id));
+      return deletion;
+    }
+  ],
+  [
+    'a net with the same name was dropped and collected later',
+    async ({ book, advance }) => {
+      await place(book, 'pot');
+      const pot = await coded(book, 'Red');
+      const { deletion } = await run(book.deleteDrop(pot.drop.id));
+      advance(60_000);
+      const net = await run(
+        book.placeDrop({ kind: 'net', code: ' red ' }).result
+      );
+      await run(book.collect(net.drop.id));
       return deletion;
     }
   ],
@@ -1826,6 +1979,201 @@ it('selects every drop of a one-day trip whatever day is chosen, even when that 
 const flip = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.runPromise(Effect.flip(effect));
 
+const coded = (book: TripBook, code: string) =>
+  run(book.placeDrop({ kind: 'pot', code }).result);
+
+it('reuses one gear per code across soaks without treating a personal label as a code', async () => {
+  const { open } = withoutLocation();
+  const book = await open();
+  const details = prepared({ ...NO_DETAILS.details, label: 'A1' });
+  const personal = await run(book.placeDrop({ kind: 'pot', details }).result);
+  const first = await coded(book, ' A1 ');
+  await run(book.collect(first.drop.id));
+  const second = await coded(await open(), 'a1');
+  const undo = await flip(book.undoCollect(first.drop.id));
+
+  expect(personal.name).toBe('Pot 1');
+  expect(first.name).toBe('A1');
+  expect(first.drop.label).toBe('');
+  expect(second.drop.gearId).toBe(first.drop.gearId);
+  expect(second.trip.gear.map(gearName)).toEqual(['Pot 1', 'A1']);
+  expect(undo._tag).toBe('DroppedAgain');
+  expect(await run(activeIn(book))).toEqual(second.trip);
+  await run(book.endTrip(first.trip.id));
+  expect((await coded(book, 'A1')).drop.gearId).not.toBe(first.drop.gearId);
+});
+
+it('keeps each kind when a collected pot name is reused for a net', async () => {
+  const { open, advance } = withoutLocation();
+  const book = await open();
+  const pot = await coded(book, 'Juniper');
+  await run(book.collect(pot.drop.id));
+  advance(1000);
+  const net = await run(
+    book.placeDrop({ kind: 'net', code: 'juniper' }).result
+  );
+  expect(net.trip.gear).toMatchObject([
+    { id: pot.drop.gearId, kind: 'pot' },
+    { id: net.drop.gearId, kind: 'net' }
+  ]);
+  const { deletion } = await run(book.deleteDrop(pot.drop.id));
+  await run(book.restoreDrop(deletion));
+  const { trip } = await run(book.collect(net.drop.id));
+  expect(trip.drops.map((drop) => canUndoCollect(trip, drop))).toEqual([
+    false,
+    true
+  ]);
+  expect(trip.drops.map((drop) => canDropAgain(trip, drop))).toEqual([
+    false,
+    true
+  ]);
+  expect((await flip(book.undoCollect(pot.drop.id)))._tag).toBe('DroppedAgain');
+  expect((await flip(book.placeDrop({ again: pot.drop.id }).result))._tag).toBe(
+    'CannotDropAgain'
+  );
+  expect(await run(activeIn(await open()))).toEqual(trip);
+  const other = await run(
+    book.placeDrop({ kind: 'net', code: 'Clover' }).result
+  );
+  await run(book.reassign(other.drop.id, ' Juniper ', null));
+  expect(
+    (await run(activeIn(await open())))?.drops.map((drop) => drop.gearId)
+  ).toEqual([pot.drop.gearId, net.drop.gearId, net.drop.gearId]);
+  const blocked = await flip(
+    book.placeDrop({ kind: 'pot', code: 'Juniper' }).result
+  );
+  expect(blocked._tag).toBe('CannotDropAgain');
+});
+
+it('rejects a stale Retry, a second placement and a restore after another tab deploys the same code', async () => {
+  const { open } = withoutLocation();
+  const book = await open();
+  await place(book, 'net');
+  const first = await coded(book, 'A1');
+  const { deletion } = await run(book.deleteDrop(first.drop.id));
+  abortNextTransaction();
+  const failed = await flip(book.placeDrop({ kind: 'pot', code: 'A1' }).result);
+  assert(failed._tag === 'DropNotSaved');
+  const deployed = await coded(await open(), ' a1 ');
+
+  expect((await flip(failed.retry))._tag).toBe('CannotDropAgain');
+  const again = book.placeDrop({ kind: 'net', code: 'A1' });
+  expect((await flip(again.result))._tag).toBe('CannotDropAgain');
+  expect((await flip(book.restoreDrop(deletion)))._tag).toBe('DroppedAgain');
+  expect(await run(activeIn(book))).toEqual(deployed.trip);
+});
+
+it('corrects an open code to new and free gear without renaming past soaks or leaving unused gear', async () => {
+  const { open } = withoutLocation();
+  const book = await open();
+  const first = await run(book.placeDrop({ kind: 'net', code: 'A1' }).result);
+  const history = await run(book.collect(first.drop.id));
+  const second = await dropAgain(book, first.drop.id);
+  const changed = await run(book.reassign(second.drop.id, ' B2 ', null));
+
+  expect(changed.name).toBe('B2');
+  expect(changed.trip.gear).toEqual([
+    ...history.trip.gear,
+    expect.objectContaining({ kind: 'net', code: 'B2' })
+  ]);
+  expect(changed.trip.drops).toEqual([
+    ...history.trip.drops,
+    { ...second.drop, gearId: changed.trip.gear[1].id }
+  ]);
+  await run(book.reassign(second.drop.id, ' a1 ', null));
+  const restored = await run(activeIn(await open()));
+  expect(restored?.gear).toEqual(first.trip.gear);
+  expect(restored?.drops).toEqual(second.trip.drops);
+});
+
+it('refuses overlapping corrections and both swap directions from the original placement, even after a move', async () => {
+  const setup = harness();
+  const book = await setup.open();
+  const red = await coded(book, 'Red');
+  setup.advance(1000);
+  const blue = await coded(book, 'Blue');
+  setup.advance(1000);
+  await run(book.collect(blue.drop.id));
+  setup.advance(1000);
+  fixAt(setup, 0.001);
+  await run(book.moveDrop(red.drop.id));
+  const refused = async (from: string, to: string, swap: string | null) => {
+    const result = await flip(book.reassign(from, to, swap));
+    expect(result._tag).toBe('DroppedAgain');
+  };
+  await refused(red.drop.id, 'blue', null);
+  const again = await coded(book, 'Blue');
+  await refused(red.drop.id, 'Blue', again.drop.id);
+  await refused(again.drop.id, 'Red', red.drop.id);
+  await run(book.collect(red.drop.id));
+  await run(book.undoCollect(red.drop.id));
+  expect(await run(activeIn(await setup.open()))).toEqual(again.trip);
+});
+
+it('swaps only the two confirmed gear IDs in one write and rejects a stale confirmation', async () => {
+  const { open, advance } = harness();
+  const book = await open();
+  const prior = await coded(book, 'A1');
+  const history = await run(book.collect(prior.drop.id));
+  const a = await coded(book, 'A1');
+  advance(1000);
+  const details = prepared({
+    label: 'red',
+    bait: 'squid',
+    depthFt: 20,
+    notes: 'reef'
+  });
+  const b = await run(
+    book.placeDrop({ kind: 'pot', code: 'B2', details }).result
+  );
+  const before = await run(book.sync.readSyncState());
+  const swap = book.reassign(a.drop.id, ' b2 ', b.drop.id);
+  expect((await flip(book.reassign(a.drop.id, 'B2', null)))._tag).toBe(
+    'DroppedAgain'
+  );
+  expect((await flip(book.reassign(a.drop.id, 'B2', prior.drop.id)))._tag).toBe(
+    'DroppedAgain'
+  );
+  abortNextTransaction();
+  expect((await flip(swap))._tag).toBe('StorageFailed');
+  expect(await run(book.sync.readSyncState())).toEqual(before);
+  const { trip } = await run(swap);
+  expect(trip.gear).toEqual(b.trip.gear);
+  expect(trip.drops).toEqual([
+    ...history.trip.drops,
+    { ...a.drop, gearId: b.drop.gearId },
+    { ...b.drop, gearId: a.drop.gearId }
+  ]);
+  expect((await run(book.sync.readSyncState())).outbox[0].trip).toEqual(trip);
+  const stale = book.reassign(b.drop.id, 'B2', a.drop.id);
+  const collected = await run((await open()).collect(a.drop.id));
+  expect((await flip(stale))._tag).toBe('DroppedAgain');
+  expect(await run(activeIn(book))).toEqual(collected.trip);
+});
+
+it('rejects corrections for personal, collected and past drops and a blank code', async () => {
+  const book = await withoutLocation().open();
+  const personal = await place(book, 'pot');
+  const a = await coded(book, 'A1');
+  expect((await flip(book.reassign(personal.drop.id, 'B2', null)))._tag).toBe(
+    'DroppedAgain'
+  );
+  expect((await flip(book.reassign(a.drop.id, '  ', null)))._tag).toBe(
+    'DroppedAgain'
+  );
+  const collected = await run(book.collect(a.drop.id));
+  expect((await flip(book.reassign(a.drop.id, 'B2', null)))._tag).toBe(
+    'DroppedAgain'
+  );
+  expect(await run(activeIn(book))).toEqual(collected.trip);
+  const b = await coded(book, 'B2');
+  const ended = await run(book.endTrip(b.trip.id));
+  expect((await flip(book.reassign(b.drop.id, 'C3', null)))._tag).toBe(
+    'DropNotFound'
+  );
+  expect(await run(pastIn(book))).toEqual([ended]);
+});
+
 it('ends the trip once, keeping its gear in the water as uncollected drops, and the next drop starts a new trip at Pot 1 and Net 1', async () => {
   const { open, advance } = withoutLocation();
   const book = await open();
@@ -2194,14 +2542,6 @@ it('adds start times only to past trips that share a date text, with singular an
   ]);
 });
 
-const outboxOf = (book: TripBook) =>
-  Effect.map(book.sync.readSyncState(), (state) =>
-    state.outbox.map((entry) => ({
-      tripId: entry.tripId,
-      deleted: entry.trip === null
-    }))
-  );
-
 it('upgrades a version 1 database with its stored trips kept, and starts its sync outbox empty', async () => {
   const { idb, open } = harness();
   const db = await request(() => {
@@ -2234,26 +2574,47 @@ it('upgrades a version 1 database with its stored trips kept, and starts its syn
   });
 });
 
-it('queues each committed trip write and delete for sync in its own transaction, and a write that fails queues nothing', async () => {
+const abortNextSyncWrite = () => {
+  const spy = vi.spyOn(IDBObjectStore.prototype, 'put');
+  spy.mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+    spy.mockRestore();
+    const write = this.put(...args);
+    if (this.name !== 'sync') abortNextSyncWrite();
+    else
+      write.addEventListener('success', () => {
+        this.transaction.abort();
+      });
+    return write;
+  });
+};
+
+it('queues each committed trip write and delete for sync and rolls both back on failure', async () => {
   const { open } = harness();
   const book = await open();
   const placed = await place(book, 'pot');
-  const queued = await run(outboxOf(book));
+  const tripId = placed.trip.id;
+  const queued = await run(book.sync.readSyncState());
+  expect(queued.outbox).toMatchObject([{ tripId, trip: placed.trip }]);
 
-  abortNextTransaction();
+  abortNextSyncWrite();
   const failed = await run(Effect.flip(book.placeDrop({ kind: 'net' }).result));
-  const afterFailure = await run(outboxOf(book));
-  await run(book.undoDrop(placed.drop.id));
-
-  expect(queued).toEqual([{ tripId: placed.trip.id, deleted: false }]);
   expect(failed._tag).toBe('DropNotSaved');
-  expect(afterFailure).toEqual(queued);
-  expect(await run(outboxOf(book))).toEqual([
-    { tripId: placed.trip.id, deleted: true }
-  ]);
+  expect(await run(book.sync.readSyncState())).toEqual(queued);
+
+  abortNextSyncWrite();
+  const undo = book.undoDrop(placed.drop.id);
+  expect((await run(Effect.flip(undo)))._tag).toBe('StorageFailed');
+  expect(await run(book.sync.readSyncState())).toEqual(queued);
+  expect(await run(activeIn(book))).toEqual(placed.trip);
+
+  await run(undo);
+  const { outbox } = await run(book.sync.readSyncState());
+  expect(outbox).toMatchObject([{ tripId, trip: null }]);
+  expect(outbox[0].generation).toBeGreaterThan(queued.outbox[0].generation);
+  expect(await run(activeIn(book))).toBeNull();
 });
 
-it('acknowledges a pushed trip only while it is unchanged since the push, so a later edit stays queued', async () => {
+it('acknowledges a pushed trip only while it is unchanged since the push, so a later edit stays queued through its own echo', async () => {
   const { open } = harness();
   const book = await open();
   const placed = await place(book, 'pot');
@@ -2265,6 +2626,13 @@ it('acknowledges a pushed trip only while it is unchanged since the push, so a l
     book.sync.ackSyncBatch([
       { tripId: sent.tripId, generation: sent.generation, serverRevision: 7 }
     ])
+  );
+  await run(
+    book.sync.applyRemoteSync({
+      changes: [{ tripId: sent.tripId, serverRevision: 7, trip: placed.trip }],
+      cursor: 7,
+      merge: (_, remote) => remote
+    })
   );
   const [edited] = (await run(book.sync.readSyncState())).outbox;
   assert(edited);
@@ -2286,59 +2654,59 @@ it('acknowledges a pushed trip only while it is unchanged since the push, so a l
   expect((await run(book.sync.readSyncState())).outbox).toEqual([]);
 });
 
-it('applies remote trips, a tombstone and the cursor in one write shown as the newest snapshot, skips its own echo, and merges into a queued local trip', async () => {
-  const shown: Trip[][] = [];
-  const { open } = harness((trips) => {
-    shown.push(trips.active ? [trips.active, ...trips.past] : [...trips.past]);
-  });
+it('applies remote trips, a tombstone and the cursor in one write and shows only the committed merge', async () => {
+  const shown = vi.fn();
+  const { open } = harness(shown);
   const book = await open();
-  const local = await place(book, 'pot');
-  const remoteTrip = (id: string, endedAt: number | null): Trip => ({
-    id,
+  const { trip } = await place(book, 'pot');
+  const gone: Trip = {
+    id: 'gone',
     startedAt: T0 - 86_400_000,
-    endedAt,
+    endedAt: T0,
     gear: [],
     drops: [],
     next: { pot: 1, net: 1 }
-  });
+  };
   await run(
     book.sync.applyRemoteSync({
-      changes: [
-        { tripId: 'gone', serverRevision: 1, trip: remoteTrip('gone', T0) }
-      ],
+      changes: [{ tripId: gone.id, serverRevision: 1, trip: gone }],
       cursor: 1,
       merge: (mine) => mine
     })
   );
-  const merges: string[] = [];
+  const before = await run(book.sync.readSyncState());
+  const past = { ...gone, id: 'past' };
+  const ended = { ...trip, endedAt: T0 + 5 };
+  const merge = vi.fn((mine: Trip, theirs: Trip) => ({
+    ...mine,
+    endedAt: theirs.endedAt
+  }));
+  const apply = book.sync.applyRemoteSync({
+    changes: [
+      { tripId: gone.id, serverRevision: 2, trip: null },
+      { tripId: past.id, serverRevision: 3, trip: past },
+      { tripId: trip.id, serverRevision: 4, trip: ended }
+    ],
+    cursor: 4,
+    merge
+  });
 
-  await run(
-    book.sync.applyRemoteSync({
-      changes: [
-        { tripId: 'gone', serverRevision: 1, trip: remoteTrip('gone', T0 + 1) },
-        { tripId: 'gone', serverRevision: 2, trip: null },
-        { tripId: 'past', serverRevision: 3, trip: remoteTrip('past', T0) },
-        {
-          tripId: local.trip.id,
-          serverRevision: 4,
-          trip: { ...local.trip, endedAt: T0 + 5 }
-        }
-      ],
-      cursor: 4,
-      merge: (mine, theirs) => {
-        merges.push(`${mine.id}:${String(theirs.endedAt)}`);
-        return { ...mine, endedAt: theirs.endedAt };
-      }
-    })
-  );
-  const state = await run(book.sync.readSyncState());
+  shown.mockClear();
+  abortNextSyncWrite();
+  expect((await run(Effect.flip(apply)))._tag).toBe('StorageFailed');
+  expect(shown).not.toHaveBeenCalled();
+  expect(await run(book.trips())).toEqual({ active: trip, past: [gone] });
+  expect(await run(book.sync.readSyncState())).toEqual(before);
 
-  expect(merges).toEqual([`${local.trip.id}:${String(T0 + 5)}`]);
-  expect(shown.at(-1)?.map((trip) => trip.id)).toEqual([local.trip.id, 'past']);
-  expect(state.cursor).toBe(4);
-  expect(state.outbox).toEqual([]);
-  expect(await run(pastIn(book))).toEqual([
-    { ...local.trip, endedAt: T0 + 5 },
-    remoteTrip('past', T0)
-  ]);
+  shown.mockClear();
+  merge.mockClear();
+  await run(apply);
+  const committed = { active: null, past: [ended, past] };
+  expect(shown.mock.calls).toEqual([[committed]]);
+  expect(merge.mock.calls).toEqual([[trip, ended]]);
+  expect(await run(book.sync.readSyncState())).toMatchObject({
+    cursor: 4,
+    outbox: []
+  });
+  expect(await run(book.trips())).toEqual(committed);
 });

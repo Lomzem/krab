@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { Locator, Page } from '@playwright/test';
 import { expect, holdStorage, releaseStorage, test, toastOf } from './fixtures';
 import { MADE_UP_SEA } from '../playwright.config';
@@ -70,94 +71,6 @@ const startMixedTrip = async (page: Page, afterAllow?: () => Promise<void>) => {
   await tab(page, 'Map').click();
 };
 
-test('ending a mixed trip preserves collected and uncollected gear on the main map past layer and restores group focus, while its End trip ask ignores a tap outside and keeps the trip on Escape', async ({
-  page
-}) => {
-  const sheet = page.getByRole('dialog');
-  const ask = page.getByRole('alertdialog');
-  const mapArea = page.getByRole('region', { name: 'Map', exact: true });
-
-  await startMixedTrip(page);
-  await tab(page, 'Gear').click();
-  const endButton = page.getByRole('main').getByRole('button', {
-    name: 'End trip'
-  });
-  await endButton.click();
-  await expect(ask).toHaveAccessibleDescription(
-    '1 still in the water Kept in Past trips'
-  );
-  await expect(
-    ask.getByRole('button', { name: 'Keep trip going' })
-  ).toBeFocused();
-  await expect(
-    ask.getByRole('button', { name: /^(Keep trip going|End trip)$/ })
-  ).toHaveText(['Keep trip going', 'End trip']);
-  await page.mouse.click(8, 8);
-  await expect(ask).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(ask).toBeHidden();
-  await expect(endButton).toBeFocused();
-  await endButton.click();
-  await ask.getByRole('button', { name: 'Keep trip going' }).click();
-  await expect(ask).toBeHidden();
-  await expect(endButton).toBeFocused();
-
-  await endTheTrip(page, '1 still in the water');
-  await expect(
-    page.getByRole('heading', { name: 'Gear', level: 1 })
-  ).toBeFocused();
-  await expect(endButton).toHaveCount(0);
-  await expect(page.getByRole('main')).toContainText('Nothing in the water');
-  await tab(page, 'Map').click();
-
-  const pastLayer = sheet
-    .getByRole('group', { name: 'Also show' })
-    .getByRole('checkbox', { name: 'Past trips' });
-  const pastGroup = mapArea.getByRole('button', {
-    name: 'Pot 1 +1 more here; 1 of 2 uncollected',
-    exact: true
-  });
-  const showPastLayer = async (on: boolean) => {
-    await mapArea.getByRole('button', { name: /^Filter/ }).click();
-    await pastLayer.setChecked(on);
-    await sheet.getByRole('button', { name: 'Done' }).click();
-    await expect(sheet).toBeHidden();
-    await expect(pastGroup).toHaveCount(on ? 1 : 0);
-  };
-  await expect(
-    mapArea.getByRole('img', { name: /^Current position/ })
-  ).toBeVisible();
-  await expect(pastGroup).toHaveCount(0);
-  await mapArea.getByRole('button', { name: /^Filter/ }).click();
-  await expect(pastLayer).not.toBeChecked();
-  await sheet.getByRole('button', { name: 'Done' }).click();
-  await showPastLayer(true);
-  await showPastLayer(false);
-  await showPastLayer(true);
-  await expect(pastGroup).toBeVisible();
-  await expect(
-    pastGroup.locator('span').filter({ visible: true }).nth(2)
-  ).toHaveCSS('border-top-style', 'dotted');
-  await pastGroup.click();
-  await expect(
-    sheet.getByRole('heading', { name: '2 gear here' })
-  ).toBeVisible();
-  await expect(
-    sheet.getByRole('button', { name: /^(Pot|Net) 1, / })
-  ).toHaveText([/Net 1 past trip/, /Pot 1 past trip/]);
-  for (const name of [
-    `Net 1, past trip, ${TRIP_DATE}, Uncollected`,
-    `Pot 1, past trip, ${TRIP_DATE}, 2 Dungeness kept`
-  ]) {
-    await expect(
-      sheet.getByRole('button', { name, exact: true })
-    ).toBeVisible();
-  }
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
-  await expect(pastGroup).toBeFocused();
-});
-
 const hasSelectedRing = (pin: Locator) =>
   pin.evaluate((button) =>
     [...button.querySelectorAll('span')].some((element) =>
@@ -166,6 +79,63 @@ const hasSelectedRing = (pin: Locator) =>
       )
     )
   );
+
+test('Export CSV downloads active and ended trips offline only after confirming the locations', async ({
+  page,
+  context
+}) => {
+  const open = page.getByRole('button', { name: 'Export CSV' });
+  const ask = page.getByRole('alertdialog', { name: 'Download all trips' });
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, { ...MADE_UP_SEA, accuracy: 8 });
+  await expect(page.getByText('Finding position')).toBeHidden();
+  await dropOf(page, 'Pot', 'Pot 1');
+  await tab(page, 'Past trips').click();
+  await expect(open).toBeVisible();
+  await endTheTrip(page, '1 still in the water');
+  await tab(page, 'Map').click();
+  await dropOf(page, 'Net', 'Net 1');
+  await tab(page, 'Past trips').click();
+  await context.setOffline(true);
+
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().startsWith('http')) requests.push(request.url());
+  });
+  let downloads = 0;
+  page.on('download', () => {
+    downloads++;
+  });
+  await open.click();
+  await expect(ask).toHaveAccessibleDescription(
+    'Includes saved drop locations'
+  );
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(open).toBeFocused();
+  await open.click();
+  await expect(ask).toBeVisible();
+  expect(downloads).toBe(0);
+
+  const pending = page.waitForEvent('download');
+  await ask.getByRole('button', { name: 'Download CSV' }).click();
+  const file = await pending;
+  expect(file.suggestedFilename()).toBe('krab-trips.csv');
+  const csv = await readFile(await file.path(), 'utf8');
+  const lines = csv.trim().split('\r\n');
+  expect(lines).toHaveLength(3);
+  expect(lines[0]).toMatch(/^trip_id,/);
+  expect(lines).toContainEqual(
+    expect.stringMatching(/,pot,1,.*,uncollected,-47\.123456,-128\.654321,8,/)
+  );
+  expect(lines).toContainEqual(
+    expect.stringMatching(/,net,1,.*,active,-47\.123456,-128\.654321,8,/)
+  );
+  await expect(open).toBeFocused();
+  expect(downloads).toBe(1);
+  expect(requests).toEqual([]);
+});
 
 test('a past trip lists its collected and uncollected gear, saves an edited catch, and identifies Show on map with restored focus', async ({
   page

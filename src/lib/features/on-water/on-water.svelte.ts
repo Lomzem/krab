@@ -1,51 +1,40 @@
 import { Effect, Exit, Result } from 'effect';
 import {
   findDrop,
+  gearName,
+  roughness,
   tripBook,
-  type AnotherTripActive,
-  type CannotDropAgain,
-  type CheckedDetails,
-  type Clock,
   type Deletion,
   type DropAttempt,
-  type DropCancelled,
   type DropEdit,
-  type DropNotFound,
-  type DroppedAgain,
   type DropNotSaved,
   type DropPhase,
   type DropTarget,
-  type InvalidCatch,
-  type InvalidDepth,
   type Kind,
-  type KindLocked,
-  type NotCollected,
+  type Move,
   type PlacedDrop,
   type PositionSource,
-  type StorageFailed,
   type Trips,
   type TripBook,
   type TripSync
 } from '#lib/features/trip/index.js';
 import { NextDrop } from './next-drop.svelte';
+import { GearRoster } from './roster.svelte';
 
-type DropFailure = DropCancelled | DropNotSaved | CannotDropAgain;
-
-export type Retry = Effect.Effect<
-  PlacedDrop,
-  Exclude<DropFailure, DropCancelled>
->;
+type DropFailure = Effect.Error<DropAttempt['result']>;
+type Retry = DropNotSaved['retry'];
 
 export type Offer =
   | { action: 'none' }
   | { action: 'undo-drop'; dropId: string; name: string }
   | { action: 'restore'; deletion: Deletion; name: string }
   | { action: 'undo-collect'; dropId: string; name: string }
+  | { action: 'undo-move'; move: Move; name: string }
   | { action: 'retry'; retry: Retry };
 
 export type Undo = Extract<
   Offer,
-  { action: 'undo-drop' | 'restore' | 'undo-collect' }
+  { action: 'undo-drop' | 'restore' | 'undo-collect' | 'undo-move' }
 >;
 
 type UndoCollect = Extract<Offer, { action: 'undo-collect' }>;
@@ -59,7 +48,11 @@ export type PendingDrop = {
   waited: boolean;
 };
 
-type Unsaved = { key: number; retry: Retry; used: CheckedDetails | null };
+type Unsaved = {
+  key: number;
+  retry: Retry;
+  target: DropTarget;
+};
 
 const unsavedText = (count: number) =>
   count === 1
@@ -69,6 +62,7 @@ const unsavedText = (count: number) =>
 export type Load = 'opening' | 'ready' | 'failed';
 
 export type SaveProblem =
+  | 'label'
   | 'depth'
   | 'catch'
   | 'uncollected'
@@ -76,27 +70,17 @@ export type SaveProblem =
   | 'gone'
   | 'storage';
 
-type SaveFailure =
-  | DropNotFound
-  | InvalidDepth
-  | InvalidCatch
-  | NotCollected
-  | KindLocked
-  | StorageFailed;
+type FailureTag<
+  Action extends 'saveDrop' | 'undoCollect' | 'restoreDrop' | 'undoMove'
+> = Effect.Error<ReturnType<TripBook[Action]>>['_tag'];
 
-const PROBLEMS: Record<SaveFailure['_tag'], SaveProblem> = {
+const PROBLEMS: Record<FailureTag<'saveDrop'>, SaveProblem> = {
   InvalidDepth: 'depth',
   InvalidCatch: 'catch',
   NotCollected: 'uncollected',
   KindLocked: 'kind',
   DropNotFound: 'gone',
   StorageFailed: 'storage'
-};
-
-const clock: Clock = {
-  now: () => Date.now(),
-  sleepUntil: (at) =>
-    Effect.suspend(() => Effect.sleep(Math.max(0, at - Date.now())))
 };
 
 const droppedText = (placed: PlacedDrop) => {
@@ -111,7 +95,7 @@ const droppedAgainText = (name: string) =>
   `Couldn't undo, ${name} dropped again`;
 
 const undoCollectFailure = (
-  tag: (DropNotFound | DroppedAgain | StorageFailed)['_tag'],
+  tag: FailureTag<'undoCollect'>,
   undo: UndoCollect
 ): [string, Offer?] => {
   if (tag === 'DroppedAgain') return [droppedAgainText(undo.name)];
@@ -120,7 +104,7 @@ const undoCollectFailure = (
 };
 
 const restoreFailure = (
-  tag: (AnotherTripActive | DroppedAgain | StorageFailed)['_tag'],
+  tag: FailureTag<'restoreDrop'>,
   undo: Extract<Offer, { action: 'restore' }>
 ): [string, Offer?] => {
   if (tag === 'DroppedAgain') return [droppedAgainText(undo.name)];
@@ -130,17 +114,31 @@ const restoreFailure = (
   return ["Couldn't undo", undo];
 };
 
+type MoveFailure = Effect.Error<ReturnType<TripBook['moveDrop']>>;
+
+const moveFailure = (failure: MoveFailure) => {
+  if (failure._tag === 'NoFreshFix') {
+    return failure.reason === 'denied'
+      ? "Couldn't move, location off"
+      : "Couldn't move, no fresh position";
+  }
+  if (failure._tag === 'DropNotFound') return 'That drop is gone';
+  if (failure._tag === 'NotInWater') return "Couldn't move, gear collected";
+  return "Couldn't move";
+};
+
+const undoMoveFailure = (
+  tag: FailureTag<'undoMove'>,
+  undo: Extract<Offer, { action: 'undo-move' }>
+): [string, Offer?] => {
+  if (tag === 'MovedSince') return [`Couldn't undo, ${undo.name} changed`];
+  if (tag === 'DropNotFound') return [`Couldn't undo, ${undo.name} is gone`];
+  return ["Couldn't undo", undo];
+};
+
 const resultOf = <A, E>(
   effect: Effect.Effect<A, E>
 ): Promise<Result.Result<A, E>> => Effect.runPromise(Effect.result(effect));
-
-const askToPersist = () => {
-  if (!('storage' in navigator)) return;
-  void navigator.storage
-    .persisted()
-    .then((persisted) => persisted || navigator.storage.persist())
-    .catch(() => false);
-};
 
 export class OnWater {
   #trips = $state.raw<Trips>({ active: null, past: [] });
@@ -161,19 +159,17 @@ export class OnWater {
   });
   pending = $state.raw<PendingDrop | null>(null);
   readonly next = new NextDrop();
-  #saving = $state.raw<readonly string[]>([]);
+  readonly roster = new GearRoster(this.next);
+  #saving = $state.raw<readonly string[][]>([]);
   readonly #book: TripBook;
   #observers: readonly (() => void)[] = [];
   #queuedObservers: readonly ((pending: number) => void)[] = [];
   #shown = 0;
-  #persistAsked = false;
   #noticeKey = 0;
 
   constructor(positions: PositionSource) {
     this.#book = tripBook({
-      clock,
       positions,
-      idb: indexedDB,
       stored: (trips) => {
         this.#trips = trips;
         this.load = 'ready';
@@ -207,18 +203,25 @@ export class OnWater {
     this.#queuedObservers = [...this.#queuedObservers, observer];
   }
 
-  drop(kind: Kind) {
-    const details = this.next.details;
-    return this.#place({ kind, details }, kind, details);
+  drop(kind: Kind, code?: string) {
+    const details =
+      code === undefined ? this.next.details : this.next.detailsFor(code);
+    return this.#place({ kind, details, code }, kind);
   }
 
   dropAgain(dropId: string) {
     const found = this.trip && findDrop([this.trip], dropId);
-    if (!found) return Promise.resolve(false);
-    return this.#place({ again: dropId }, found.gear.kind, null);
+    if (!found || !this.roster.canRepeat(found.gear))
+      return Promise.resolve(false);
+    const { code, kind } = found.gear;
+    const details =
+      code && this.next.isReadyFor(code)
+        ? this.next.detailsFor(code)
+        : undefined;
+    return this.#place({ again: dropId, code, details }, kind);
   }
 
-  async #place(target: DropTarget, kind: Kind, used: CheckedDetails | null) {
+  async #place(target: DropTarget, kind: Kind) {
     if (this.pending) return false;
     const attempt = this.#book.placeDrop(target);
     const waited = attempt.phase() === 'acquiring';
@@ -230,7 +233,7 @@ export class OnWater {
       unfollow();
       this.pending = null;
     });
-    this.#settle(outcome, used);
+    this.#settle(outcome, target);
     return true;
   }
 
@@ -248,7 +251,7 @@ export class OnWater {
       const again = {
         key: this.#noticeKey,
         retry: outcome.failure.retry,
-        used: entry.used
+        target: entry.target
       };
       this.#unsaved = this.#unsaved.map((unsaved) =>
         unsaved === entry ? again : unsaved
@@ -256,13 +259,10 @@ export class OnWater {
       return;
     }
     this.#unsaved = this.#unsaved.filter((unsaved) => unsaved !== entry);
-    this.#settle(outcome, entry.used);
+    this.#settle(outcome, entry.target);
   }
 
-  #settle(
-    outcome: Result.Result<PlacedDrop, DropFailure>,
-    used: CheckedDetails | null
-  ) {
+  #settle(outcome: Result.Result<PlacedDrop, DropFailure>, target: DropTarget) {
     if (Result.isFailure(outcome)) {
       const failure = outcome.failure;
       if (failure._tag === 'DropCancelled') {
@@ -274,26 +274,27 @@ export class OnWater {
         return;
       }
       this.#noticeKey += 1;
-      const entry = { key: this.#noticeKey, retry: failure.retry, used };
+      const entry = {
+        key: this.#noticeKey,
+        retry: failure.retry,
+        target
+      };
       this.#notice = null;
       this.#unsaved = [...this.#unsaved, entry];
       return;
     }
     const placed = outcome.success;
-    if (used) this.next.placed(used, placed.drop.id);
+    if (target.details)
+      this.next.placed(target.details, placed.drop.id, target.code);
     this.#say(droppedText(placed), {
       action: 'undo-drop',
       dropId: placed.drop.id,
       name: placed.name
     });
-    if (!this.#persistAsked) {
-      this.#persistAsked = true;
-      askToPersist();
-    }
   }
 
   saving(dropId: string) {
-    return this.#saving.includes(dropId);
+    return this.#saving.some((ids) => ids.includes(dropId));
   }
 
   get undoBlocked() {
@@ -304,6 +305,15 @@ export class OnWater {
   async undo(undo: Undo) {
     if (undo.action === 'undo-collect')
       return this.undoCollect(undo.dropId, undo.name);
+    if (undo.action === 'undo-move') {
+      const back = await resultOf(this.#book.undoMove(undo.move));
+      if (Result.isFailure(back)) {
+        this.#say(...undoMoveFailure(back.failure._tag, undo));
+        return true;
+      }
+      this.#say(`${back.success.name} moved back`);
+      return true;
+    }
     if (undo.action === 'undo-drop') {
       const exit = await Effect.runPromiseExit(
         this.#book.undoDrop(undo.dropId)
@@ -325,18 +335,55 @@ export class OnWater {
     return true;
   }
 
+  async reassign(
+    dropId: string,
+    code: string,
+    swapId: string | null
+  ): Promise<SaveProblem | null> {
+    const ids = swapId === null ? [dropId] : [dropId, swapId];
+    const changed = await this.#trackSave(
+      ids,
+      this.#book.reassign(dropId, code, swapId)
+    );
+    if (Result.isFailure(changed)) return 'label';
+    const notice = this.#notice;
+    if (!notice) return null;
+    const { offer } = notice;
+    if (offer.action !== 'undo-drop' && offer.action !== 'undo-move')
+      return null;
+    const id = offer.action === 'undo-drop' ? offer.dropId : offer.move.dropId;
+    if (!ids.includes(id)) return null;
+    const found = findDrop([changed.success.trip], id);
+    if (!found) return null;
+    const name = gearName(found.gear);
+    const text =
+      offer.action === 'undo-move'
+        ? `${name} moved`
+        : droppedText({
+            ...found,
+            name,
+            rough: roughness(found.drop.position)
+          });
+    this.#notice = { ...notice, text, offer: { ...offer, name } };
+    return null;
+  }
+
+  #trackSave<A, E>(ids: string[], effect: Effect.Effect<A, E>) {
+    this.#saving = [...this.#saving, ids];
+    return resultOf(effect).finally(() => {
+      this.#saving = this.#saving.filter((pending) => pending !== ids);
+    });
+  }
+
   async save(
     dropId: string,
     edit: DropEdit,
     kind: Kind | null
   ): Promise<SaveProblem | null> {
-    this.#saving = [...this.#saving, dropId];
-    const saved = await resultOf(
+    const saved = await this.#trackSave(
+      [dropId],
       this.#book.saveDrop(dropId, edit, kind)
-    ).finally(() => {
-      const at = this.#saving.indexOf(dropId);
-      this.#saving = this.#saving.filter((_, index) => index !== at);
-    });
+    );
     if (Result.isFailure(saved)) return PROBLEMS[saved.failure._tag];
     if (saved.success.catchRecorded) this.#retireCollectUndo(dropId);
     return null;
@@ -355,6 +402,17 @@ export class OnWater {
     const { name, changed } = collected.success;
     if (changed)
       this.#say(`${name} collected`, { action: 'undo-collect', dropId, name });
+  }
+
+  async move(dropId: string) {
+    const moved = await resultOf(this.#book.moveDrop(dropId));
+    if (Result.isFailure(moved)) {
+      this.#say(moveFailure(moved.failure));
+      return false;
+    }
+    const { name, move } = moved.success;
+    this.#say(`${name} moved`, { action: 'undo-move', move, name });
+    return true;
   }
 
   async undoCollect(dropId: string, name: string) {

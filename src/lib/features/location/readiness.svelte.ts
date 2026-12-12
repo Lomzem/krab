@@ -26,6 +26,7 @@ export const readiness = (watch: PositionWatch) => {
       clearTimeout(timer);
     };
   });
+  $effect(() => watch.subscribe(recheck));
   $effect(() => watchVisibility(recheck));
 
   return {

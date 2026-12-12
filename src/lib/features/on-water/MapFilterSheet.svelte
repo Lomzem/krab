@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { Button } from '@ui-sdk/svelte/button';
   import { Checkbox } from '@ui-sdk/svelte/checkbox';
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
   import Icon from '#lib/shared/Icon.svelte';
   import type { DaySelection } from '#lib/features/trip/index.js';
   import { FOCUS } from '#lib/shared/control-states.js';
-  import { DAY_CHOICE, SOLID_BUTTON } from './controls';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
+  import { DAY_CHOICE } from './controls';
   import GearIcon from './GearIcon.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import { DEFAULT_MAP_FILTER, type MapFilter } from './map-filter';
@@ -130,7 +130,7 @@
   {/if}
 
   {#snippet footer()}
-    <Button class="flex-1 {SOLID_BUTTON}" onclick={onclose}>Done</Button>
+    <UiButton variant="primary" class="flex-1" onclick={onclose}>Done</UiButton>
   {/snippet}
 </Sheet>
 

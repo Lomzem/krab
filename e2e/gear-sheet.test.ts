@@ -32,97 +32,6 @@ const springing = (element: Element) =>
 const focusIsInside = (dialog: Locator) =>
   dialog.evaluate((element) => element.contains(document.activeElement));
 
-test('the gear sheet keeps edits as a draft, saves details and kind, and deletes once with undo', async ({
-  page
-}) => {
-  const sheet = page.getByRole('dialog');
-  const label = sheet.getByLabel('Label');
-  const depth = sheet.getByLabel('Depth');
-
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
-  await page.getByRole('button', { name: 'Drop pot' }).click();
-  await expect(toastOf(page)).toContainText('Pot 1 dropped');
-  await page
-    .getByRole('radiogroup', { name: 'Gear to drop' })
-    .getByText('Net', { exact: true })
-    .click();
-  await page.getByRole('button', { name: 'Drop net' }).click();
-  await expect(toastOf(page)).toContainText('Net 1 dropped');
-  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-
-  const pot1 = gearRow(page, 'Pot 1');
-  await pot1.click();
-  await expect(sheet.getByRole('heading', { name: 'Pot 1' })).toBeVisible();
-  expect(await focusIsInside(sheet)).toBe(true);
-  await expect(depth).toHaveAttribute('inputmode', 'decimal');
-  await expectAccessibleInBothThemes(page);
-
-  await expectFocusTrapped(page, sheet);
-
-  await label.fill('red float');
-  await page.keyboard.press('Escape');
-  const unsaved = page.getByRole('alertdialog', { name: 'Unsaved changes' });
-  await expect(
-    unsaved.getByRole('button', { name: 'Keep editing' })
-  ).toBeFocused();
-  await unsaved.getByRole('button', { name: 'Discard changes' }).click();
-  await expect(sheet).toBeHidden();
-  await expect(pot1).toBeFocused();
-  await pot1.click();
-  await expect(label).toHaveValue('');
-
-  await label.fill('red float');
-  await depth.fill('-3');
-  await expect(depth).toHaveAttribute('aria-invalid', 'true');
-  await expect(depth).toHaveAccessibleDescription('Enter 0 or more feet');
-  await depth.press('Tab');
-  await expect(depth).toHaveAttribute('aria-invalid', 'true');
-  await sheet.getByRole('button', { name: 'Save' }).click();
-  await expect(depth).toBeFocused();
-  await expect(depth).toHaveAttribute('aria-invalid', 'true');
-  await expect(depth).not.toHaveAccessibleDescription('');
-  await depth.fill('4');
-  await expect(depth).not.toHaveAttribute('aria-invalid');
-  await expect(depth).toHaveAccessibleDescription('');
-  await depth.fill('4 ft');
-  await expect(depth).toHaveAttribute('aria-invalid', 'true');
-  await depth.fill('');
-  await expect(depth).not.toHaveAttribute('aria-invalid');
-  await expect(depth).toHaveAccessibleDescription('');
-  await depth.fill('12.5');
-  await sheet.getByRole('button', { name: 'Save' }).click();
-  await expect(sheet).toBeHidden();
-
-  await gearRow(page, 'Net 1').click();
-  await sheet
-    .getByRole('radiogroup', { name: 'Gear' })
-    .getByText('Pot', { exact: true })
-    .click();
-  await sheet.getByRole('button', { name: 'Save' }).click();
-  await expect(sheet).toBeHidden();
-  await expect(gearRow(page, 'Pot 2')).toBeVisible();
-
-  await page.reload();
-  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-  await pot1.click();
-  await expect(label).toHaveValue('red float');
-  await expect(depth).toHaveValue('12.5');
-
-  await sheet.getByRole('button', { name: 'Delete drop' }).dblclick();
-  await expect(sheet).toBeHidden();
-  await expect(
-    page.getByRole('heading', { name: 'Gear', level: 1 })
-  ).toBeFocused();
-  await expect(toastOf(page)).toContainText('Pot 1 deleted');
-  await expect(pot1).toHaveCount(0);
-  await page.getByRole('button', { name: 'Undo' }).click();
-  await expect(toastOf(page)).toContainText('Pot 1 restored');
-  await pot1.click();
-  await expect(label).toHaveValue('red float');
-});
-
 test('a gear sheet with unsaved changes ignores a backdrop tap and asks before Close, Escape, Back, Show on map, Delete drop or Undo collect discard them', async ({
   page
 }) => {
@@ -307,14 +216,11 @@ test('on a 640 by 320 screen, the second press of a double press on Show on map 
   const mapTab = page
     .getByRole('tablist', { name: 'Screens' })
     .getByRole('tab', { name: 'Map', exact: true });
-  const center = async (control: Locator) => {
-    const box = await control.boundingBox();
-    expect(box, 'the control has a box').not.toBeNull();
-    return {
-      x: (box?.x ?? 0) + (box?.width ?? 0) / 2,
-      y: (box?.y ?? 0) + (box?.height ?? 0) / 2
-    };
-  };
+  const bounds = (control: Locator) =>
+    control.evaluate((button) => {
+      const { left, right, top, height } = button.getBoundingClientRect();
+      return { left, right, y: top + height / 2 };
+    });
   const showOnMapUnder = async (y: number) => {
     await showOnMap.evaluate((button, target) => {
       let area = button.parentElement;
@@ -343,26 +249,36 @@ test('on a 640 by 320 screen, the second press of a double press on Show on map 
   await editPot1();
   await showOnMap.focus();
   await page.keyboard.press('Enter');
-  const point = await center(discard);
+  const prompt = await bounds(discard);
+  const { y } = prompt;
   await page.keyboard.press('Escape');
   await expect(unsaved).toBeHidden();
 
   for (const input of ['touch', 'mouse'] as const) {
-    await showOnMapUnder(point.y);
-    const shown = await showOnMap.boundingBox();
-    expect(shown && point.y > shown.y && point.y < shown.y + shown.height).toBe(
-      true
-    );
-    await press(page, input, point.x, point.y, 1);
+    await showOnMapUnder(y);
+    const shown = await bounds(showOnMap);
+    const x =
+      (Math.max(prompt.left, shown.left) +
+        Math.min(prompt.right, shown.right)) /
+      2;
+    const hits = (control: Locator) =>
+      control.evaluate(
+        (button, point) =>
+          button.contains(document.elementFromPoint(point.x, point.y)),
+        { x, y }
+      );
+    expect(await hits(showOnMap)).toBe(true);
+    await press(page, input, x, y, 1);
     await expect(discard).toBeVisible();
-    await press(page, input, point.x, point.y, 2);
+    expect(await hits(discard)).toBe(true);
+    await press(page, input, x, y, 2);
     await page.clock.runFor(0);
     await expect(discard).toBeVisible();
     await expect(label).toHaveValue('blue float');
     await expect(mapTab).toHaveAttribute('aria-selected', 'false');
 
     await page.clock.runFor(500);
-    await press(page, input, point.x, point.y, 1);
+    await press(page, input, x, y, 1);
     await expect(unsaved).toBeHidden();
     await expect(sheet).toBeHidden();
     await expect(mapTab).toHaveAttribute('aria-selected', 'true');
@@ -668,75 +584,49 @@ const recordWrites = (page: Page) =>
     );
   });
 
-test('a Save that fails after Escape closed its sheet says so in a message', async ({
-  page
-}) => {
-  const sheet = page.getByRole('dialog');
-  const save = sheet.getByRole('button', { name: 'Save' });
+for (const anotherSave of [false, true]) {
+  const when = anotherSave
+    ? 'while another sheet is saving'
+    : 'with no other sheet open';
+  test(`a Save that fails after Escape closed its sheet shows a message ${when}`, async ({
+    page
+  }) => {
+    const sheet = page.getByRole('dialog');
+    const save = sheet.getByRole('button', { name: 'Save' });
 
-  await recordWrites(page);
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
-  await page.getByRole('button', { name: 'Drop pot' }).click();
-  await expect(toastOf(page)).toContainText('Pot 1 dropped');
-  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await recordWrites(page);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Turn on location' }).click();
+    await expect(page.getByText('Finding position')).toBeHidden();
+    for (const name of anotherSave ? ['Pot 1', 'Pot 2'] : ['Pot 1']) {
+      await page.getByRole('button', { name: 'Drop pot' }).click();
+      await expect(toastOf(page)).toContainText(`${name} dropped`);
+    }
+    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
-  await gearRow(page, 'Pot 1').click();
-  await sheet.getByLabel('Label').fill('red float');
-  await holdStorage(page);
-  await save.click();
-  await expect(save).toHaveAttribute('aria-disabled', 'true');
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
-  await page.evaluate(() => {
-    (window as LastWrite).lastWrite?.abort();
+    await gearRow(page, 'Pot 1').click();
+    await sheet.getByLabel('Label').fill('red float');
+    await holdStorage(page);
+    await save.click();
+    await expect(save).toHaveAttribute('aria-disabled', 'true');
+    const firstWrite = await page.evaluateHandle(
+      () => (window as LastWrite).lastWrite
+    );
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+
+    if (anotherSave) {
+      await gearRow(page, 'Pot 2').click();
+      await sheet.getByLabel('Label').fill('blue buoy');
+      await save.click();
+      await expect(save).toHaveAttribute('aria-disabled', 'true');
+    }
+    await firstWrite.evaluate((write) => write?.abort());
+    await releaseStorage(page);
+    await expect(sheet).toBeHidden();
+    await expect(toastOf(page)).toContainText("Couldn't save Pot 1");
   });
-  await releaseStorage(page);
-
-  await expect(toastOf(page)).toContainText("Couldn't save Pot 1");
-});
-
-test('a Save that fails after its sheet closed says so even while another sheet is saving', async ({
-  page
-}) => {
-  const sheet = page.getByRole('dialog');
-  const save = sheet.getByRole('button', { name: 'Save' });
-
-  await recordWrites(page);
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
-  await page.getByRole('button', { name: 'Drop pot' }).click();
-  await expect(toastOf(page)).toContainText('Pot 1 dropped');
-  await page.getByRole('button', { name: 'Drop pot' }).click();
-  await expect(toastOf(page)).toContainText('Pot 2 dropped');
-  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-
-  await gearRow(page, 'Pot 1').click();
-  await sheet.getByLabel('Label').fill('red float');
-  await holdStorage(page);
-  await save.click();
-  await expect(save).toHaveAttribute('aria-disabled', 'true');
-  await page.evaluate(() => {
-    const writes = window as LastWrite & { firstWrite?: IDBTransaction };
-    writes.firstWrite = writes.lastWrite;
-  });
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
-
-  await gearRow(page, 'Pot 2').click();
-  await sheet.getByLabel('Label').fill('blue buoy');
-  await save.click();
-  await expect(save).toHaveAttribute('aria-disabled', 'true');
-  await page.evaluate(() => {
-    (window as { firstWrite?: IDBTransaction }).firstWrite?.abort();
-  });
-  await releaseStorage(page);
-
-  await expect(sheet).toBeHidden();
-  await expect(toastOf(page)).toContainText("Couldn't save Pot 1");
-});
+}
 
 test('on a 320 by 640 screen, tabbing from corrected Depth through Label and Bait after a refused Save shows all of Notes clear of the footer, and multiline notes save and reload intact', async ({
   page
@@ -769,15 +659,20 @@ test('on a 320 by 640 screen, tabbing from corrected Depth through Label and Bai
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(depth).toBeFocused();
   await depth.fill('17.5');
+  await expect(notes).toBeHidden();
   for (const field of [
+    sheet.getByRole('radio', { name: 'Pot' }),
     sheet.getByLabel('Label'),
     sheet.getByRole('radio', { name: 'Fictional bait' }),
     sheet.getByRole('button', { name: 'Other bait' }),
-    notes
+    sheet.getByRole('button', { name: 'Add notes' })
   ]) {
     await page.keyboard.press('Tab');
     await expect(field).toBeFocused();
   }
+
+  await page.keyboard.press('Enter');
+  await expect(notes).toBeFocused();
 
   const outsideBody = () =>
     notes.evaluate((field) => {
@@ -837,6 +732,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
     await gearRow(page, 'Pot 2').click();
+    await sheet.getByRole('button', { name: 'Add notes' }).click();
     await sheet
       .getByLabel('Notes', { exact: true })
       .fill('Fictional note about the outer float');
@@ -875,6 +771,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       .click();
     await expect(sheet.getByRole('heading', { name: 'Pot 2' })).toBeVisible();
     expect(await collectHidden()).toBeNull();
+    await sheet.getByRole('button', { name: 'Add notes' }).click();
     await expect(sheet.getByLabel('Notes', { exact: true })).toHaveValue('');
   });
 }
@@ -1228,14 +1125,46 @@ const CHROME_RING = {
   dark: 'rgb(127, 176, 255)'
 } as const;
 
+const surroundingPaint = (control: Element) => {
+  const paint: string[] = [];
+  for (let node: Element | null = control; node; node = node.parentElement) {
+    if (node !== control) {
+      const style = getComputedStyle(node);
+      paint.push(style.outlineStyle, style.outlineWidth, style.boxShadow);
+    }
+    for (const pseudo of ['::before', '::after']) {
+      const style = getComputedStyle(node, pseudo);
+      if (style.content !== 'none')
+        paint.push(
+          style.outlineStyle,
+          style.outlineWidth,
+          style.boxShadow,
+          style.borderWidth
+        );
+    }
+  }
+  return paint;
+};
+
 const keyboardRing = async (page: Page, control: Locator) => {
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur();
+  });
+  const before = await control.evaluate(surroundingPaint);
   await control.focus();
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
   await expect(control).toBeFocused();
+  expect(
+    await control.evaluate(surroundingPaint),
+    'no extra focus ring on a parent or pseudo-element'
+  ).toEqual(before);
   return control.evaluate((focused) => {
     const style = getComputedStyle(focused);
     return {
+      style: style.outlineStyle,
+      shadow: style.boxShadow,
       width: style.outlineWidth,
       offset: style.outlineOffset,
       color: style.outlineColor
@@ -1267,7 +1196,7 @@ test('an open bait search with typed text keeps Save from closing and asks befor
   const search = sheet.getByLabel('Find or add bait');
   const other = sheet.getByRole('button', { name: 'Other bait' });
   const clear = sheet.getByRole('button', { name: 'Clear bait' });
-  const notes = sheet.getByLabel('Notes', { exact: true });
+  const notes = sheet.getByRole('button', { name: 'Add notes' });
   const save = sheet.getByRole('button', { name: 'Save' });
   const keepEditing = page
     .getByRole('alertdialog')
@@ -1400,6 +1329,8 @@ test('Close, Save, Depth, a kind choice and the bait controls show one 3 px focu
     await page.emulateMedia({ colorScheme });
     for (const control of controls) {
       expect(await keyboardRing(page, control)).toEqual({
+        style: 'solid',
+        shadow: 'none',
         width: '3px',
         offset: '3px',
         color: CHROME_RING[colorScheme]

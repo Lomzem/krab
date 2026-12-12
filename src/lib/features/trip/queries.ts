@@ -8,6 +8,7 @@ import {
 import type { LatLon } from '#lib/shared/lat-lon.js';
 import { bearingDeg, distanceFt, metresToFeet } from './geo';
 import { catchText, totalCatch } from './catch';
+import { isInWater } from './gear';
 import { gearName } from './rules';
 import type { Drop, Gear, Position, Trip } from './types';
 
@@ -161,10 +162,10 @@ const byDistance = (a: GearRow, b: GearRow) =>
   (a.direction?.feet ?? Number.POSITIVE_INFINITY) -
   (b.direction?.feet ?? Number.POSITIVE_INFINITY);
 
-const isInWater = (drop: Drop) => drop.collectedAt === null;
+export const inWaterCount = (trip: Trip) => trip.drops.filter(isInWater).length;
 
 const gearCounts = (trip: Trip) => {
-  const inWater = trip.drops.filter(isInWater).length;
+  const inWater = inWaterCount(trip);
   const collected = trip.drops.length - inWater;
   return {
     collectedCount: collected,
@@ -293,7 +294,7 @@ const dropCount = (trip: Trip) => {
 };
 
 const pastTripCounts = (trip: Trip) => {
-  const uncollected = trip.drops.filter(isInWater).length;
+  const uncollected = inWaterCount(trip);
   const total = dropCount(trip);
   return uncollected === 0
     ? total

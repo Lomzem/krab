@@ -1,7 +1,29 @@
 #!/usr/bin/env bun
-import type { Page, TestInfo } from '@playwright/test';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { expect, type Page, type TestInfo } from '@playwright/test';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import type { Trip } from '../../src/lib/features/trip/index';
+
+export const installClockWithoutSheetSprings = async (
+  page: Page,
+  time?: Date
+) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.clock.install({ time });
+};
+
+export const expectDoctorReceipt = (info: TestInfo) => {
+  const receipt: unknown = JSON.parse(
+    readFileSync(info.outputPath('doctor.json'), 'utf8')
+  );
+  const scratch =
+    process.env['KRAB_VERIFY_SCRATCH'] ?? 'test-results/verify-krab-lock';
+  const pid = readFileSync(`${scratch}/preview-pid`, 'utf8');
+  expect(receipt).toMatchObject({
+    pid,
+    command: readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' '),
+    port: 4173
+  });
+};
 
 export const readTrips = (page: Page) =>
   page.evaluate(

@@ -1,6 +1,7 @@
 import {
   FATES,
   SPECIES,
+  validDepth,
   type Catch,
   type Drop,
   type DropDetails,
@@ -74,7 +75,7 @@ const depthOf = (text: string): { depthFt: number | null } | null => {
   const trimmed = text.trim().replace(',', '.');
   if (trimmed === '') return { depthFt: null };
   const depthFt = Number(trimmed);
-  return Number.isFinite(depthFt) && depthFt >= 0 ? { depthFt } : null;
+  return validDepth(depthFt) ? { depthFt } : null;
 };
 
 export const depthAccepted = (text: string) => depthOf(text) !== null;

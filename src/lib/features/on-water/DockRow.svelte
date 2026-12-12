@@ -20,6 +20,7 @@
     'undo-drop': 8000,
     restore: 8000,
     'undo-collect': 8000,
+    'undo-move': 8000,
     retry: null
   };
   const STEP_MS = 1000;

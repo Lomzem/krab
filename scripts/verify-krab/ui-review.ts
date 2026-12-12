@@ -1,12 +1,16 @@
 #!/usr/bin/env bun
-import type { Locator, Page, Route } from '@playwright/test';
-import { expect, test } from './recipe';
+import type { Locator, Page } from '@playwright/test';
+import { expect, test, testWithFixtureProviders } from './recipe';
 import AxeBuilder from '@axe-core/playwright';
 import { MADE_UP_SEA } from '../../playwright.config';
 import { toastOf } from '../../e2e/fixtures';
 import { gearSpots, markerAt } from '../../e2e/gear-on-map';
 import { deliverFix, holdFixes, letFixAge } from '../../e2e/held-geolocation';
-import { readTrips, recorder } from './evidence';
+import {
+  installClockWithoutSheetSprings,
+  readTrips,
+  recorder
+} from './evidence';
 
 function measureCredits() {
   function channels(value: string) {
@@ -451,7 +455,14 @@ test('supplemental UI review with live maps and accessibility observations', asy
   await settledObservation(() => depth.boundingBox());
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(depth).toBeFocused();
+  await expect(depth).toBeInViewport({ ratio: 0.99 });
+  await expect(sheet.getByText('Enter 0 or more feet')).toBeInViewport({
+    ratio: 0.99
+  });
   await capture('08-css-zoom-validation');
+  const zoomed = await depth.evaluate(inputFit);
+  expect(zoomed.value).toBe('-3');
+  expect(zoomed.scrollWidth).toBeLessThanOrEqual(zoomed.clientWidth);
   await page.keyboard.press('Escape');
   await page.evaluate(() => {
     document.documentElement.style.zoom = '';
@@ -618,99 +629,91 @@ type Rect = { left: number; top: number; right: number; bottom: number };
 const touches = (a: Rect, b: Rect) =>
   a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-test('the newest drop stays drawn and tappable during Undo while the Offline notice shows', async ({
-  page,
-  context,
-  providers
-}, info) => {
-  test.setTimeout(90000);
-  const { capture, keep, log } = recorder(
-    page,
-    info,
-    'ui-review-newest-during-undo',
-    'Map'
-  );
-  await context.grantPermissions(['geolocation']);
-  await holdFixes(page);
-  const size = info.project.name.startsWith('narrow')
-    ? { width: 320, height: 640 }
-    : { width: 402, height: 681 };
-  const map = page.getByRole('region', { name: 'Map', exact: true });
-  const streetStyle = 'https://tiles.openfreemap.org/styles/**';
-  const heldStyles: Route[] = [];
-  await context.route(streetStyle, (route) => {
-    heldStyles.push(route);
-  });
-  await page.setViewportSize(size);
-  await page.clock.install();
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Turn on location' }).click();
-  const finding = page.getByText('Finding position');
-  await deliverFix(page, MADE_UP_SEA);
-  await expect(finding).toBeHidden();
-  await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
-  await expect(toastOf(page)).toContainText('Pot 1 dropped');
-  await expect(map.getByRole('region', { name: 'Map view' })).toBeVisible();
-  await expect.poll(() => heldStyles.length).toBeGreaterThan(0);
-  await context.setOffline(true);
-  providers?.cutOff();
-  for (const route of heldStyles.splice(0))
-    await route.abort('internetdisconnected').catch(() => undefined);
-  await context.unroute(streetStyle);
-  const notice = map.getByRole('status').filter({ hasText: 'Map offline' });
-  await expect(notice).toBeVisible({ timeout: 15000 });
-  await deliverFix(page, {
-    ...MADE_UP_SEA,
-    latitude: MADE_UP_SEA.latitude - 0.02
-  });
-  await expect(finding).toBeHidden();
-  await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
-  await expect(toastOf(page)).toContainText('Pot 2 dropped');
-  const holding = (await gearSpots(map)).find(({ gear }) =>
-    gear.includes('Pot 2')
-  );
-  const newest = markerAt(map, holding?.place ?? '');
-  const during = await settledObservation(() => newest.evaluate(footprintOf));
-  const tag = `${String(size.width)}x${String(size.height)}`;
-  const covers = {
-    toast: await rectOf(toastOf(page)),
-    notice: await rectOf(notice),
-    credits: await rectOf(page.getByRole('button', { name: CREDITS }))
-  };
-  const view = await rectOf(map.getByRole('region', { name: 'Map view' }));
-  await capture(`newest-${tag}-1-during-undo-and-notice`);
-  await expect(toastOf(page)).toContainText('Pot 2 dropped');
-  await page.mouse.move(0, 0);
-  await letFixAge(page);
-  await page.clock.fastForward(8000);
-  await expect(toastOf(page)).toBeHidden();
-  await expect(map.getByRole('img', { name: 'Last position' })).toBeVisible();
-  const expired = await newest.evaluate(footprintOf);
-  await capture(`newest-${tag}-2-after-undo-expires`);
-  keep('newest-during-undo.json', { size, view, covers, during, expired });
-  providers?.serve();
-  await context.setOffline(false);
-  expect(covers.toast).not.toBeNull();
-  expect(covers.notice).not.toBeNull();
-  for (const [name, cover] of Object.entries(covers))
-    if (cover)
-      expect(touches(during, cover), `Pot 2 under ${name}`).toBe(false);
-  expect(view).not.toBeNull();
-  if (view) {
-    expect(during.top).toBeGreaterThanOrEqual(view.top);
-    expect(during.bottom).toBeLessThanOrEqual(view.bottom);
+testWithFixtureProviders(
+  'the newest drop stays drawn and tappable during Undo while the Offline notice shows',
+  async ({ page, context, providers }, info) => {
+    testWithFixtureProviders.setTimeout(90000);
+    const { capture, keep, log } = recorder(
+      page,
+      info,
+      'ui-review-newest-during-undo',
+      'Map'
+    );
+    await context.grantPermissions(['geolocation']);
+    await holdFixes(page);
+    const size = info.project.name.startsWith('narrow')
+      ? { width: 320, height: 640 }
+      : { width: 402, height: 681 };
+    const map = page.getByRole('region', { name: 'Map', exact: true });
+    providers.hold();
+    await page.setViewportSize(size);
+    await page.clock.install();
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Turn on location' }).click();
+    const finding = page.getByText('Finding position');
+    await deliverFix(page, MADE_UP_SEA);
+    await expect(finding).toBeHidden();
+    await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
+    await expect(toastOf(page)).toContainText('Pot 1 dropped');
+    await expect(map.getByRole('region', { name: 'Map view' })).toBeVisible();
+    await expect.poll(() => providers.held()).toBeGreaterThan(0);
+    await context.setOffline(true);
+    providers.cutOff();
+    const notice = map.getByRole('status').filter({ hasText: 'Map offline' });
+    await expect(notice).toBeVisible({ timeout: 15000 });
+    await deliverFix(page, {
+      ...MADE_UP_SEA,
+      latitude: MADE_UP_SEA.latitude - 0.02
+    });
+    await expect(finding).toBeHidden();
+    await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
+    await expect(toastOf(page)).toContainText('Pot 2 dropped');
+    const holding = (await gearSpots(map)).find(({ gear }) =>
+      gear.includes('Pot 2')
+    );
+    const newest = markerAt(map, holding?.place ?? '');
+    const during = await settledObservation(() => newest.evaluate(footprintOf));
+    const tag = `${String(size.width)}x${String(size.height)}`;
+    const covers = {
+      toast: await rectOf(toastOf(page)),
+      notice: await rectOf(notice),
+      credits: await rectOf(page.getByRole('button', { name: CREDITS }))
+    };
+    const view = await rectOf(map.getByRole('region', { name: 'Map view' }));
+    await capture(`newest-${tag}-1-during-undo-and-notice`);
+    await expect(toastOf(page)).toContainText('Pot 2 dropped');
+    await page.mouse.move(0, 0);
+    await letFixAge(page);
+    await page.clock.fastForward(8000);
+    await expect(toastOf(page)).toBeHidden();
+    await expect(map.getByRole('img', { name: 'Last position' })).toBeVisible();
+    const expired = await newest.evaluate(footprintOf);
+    await capture(`newest-${tag}-2-after-undo-expires`);
+    keep('newest-during-undo.json', { size, view, covers, during, expired });
+    providers.serve();
+    await context.setOffline(false);
+    expect(covers.toast).not.toBeNull();
+    expect(covers.notice).not.toBeNull();
+    for (const [name, cover] of Object.entries(covers))
+      if (cover)
+        expect(touches(during, cover), `Pot 2 under ${name}`).toBe(false);
+    expect(view).not.toBeNull();
+    if (view) {
+      expect(during.top).toBeGreaterThanOrEqual(view.top);
+      expect(during.bottom).toBeLessThanOrEqual(view.bottom);
+    }
+    for (const probe of during.probes)
+      expect(
+        probe.mine,
+        `${String(probe.x)},${String(probe.y)} hits ${String(probe.hit)}`
+      ).toBe(true);
+    expect(expired.left).toBe(during.left);
+    expect(expired.top).toBe(during.top);
+    log(
+      `At ${tag}, going offline while the Street style loads shows the Offline notice; Pot 2, dropped south of Pot 1, is captured while its Undo toast shows, its whole marker and time label clear of toast, notice and credits, with the centre and four inset corners of its tap area all hitting it; after the toast expires and the position shows as Last position it has not moved. Kept in newest-during-undo.json`
+    );
   }
-  for (const probe of during.probes)
-    expect(
-      probe.mine,
-      `${String(probe.x)},${String(probe.y)} hits ${String(probe.hit)}`
-    ).toBe(true);
-  expect(expired.left).toBe(during.left);
-  expect(expired.top).toBe(during.top);
-  log(
-    `At ${tag}, going offline while the Street style loads shows the Offline notice; Pot 2, dropped south of Pot 1, is captured while its Undo toast shows, its whole marker and time label clear of toast, notice and credits, with the centre and four inset corners of its tap area all hitting it; after the toast expires and the position shows as Last position it has not moved. Kept in newest-during-undo.json`
-  );
-});
+);
 
 test('a single newest drop and its time label stay clear of Undo as the map credits fold', async ({
   page,
@@ -849,7 +852,7 @@ function rectsOf(elements: Element[]) {
   });
 }
 
-function countFit(input: Element) {
+function inputFit(input: Element) {
   const field = input as HTMLInputElement;
   const { width, height } = field.getBoundingClientRect();
   return {
@@ -884,9 +887,7 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
     latitude: MADE_UP_SEA.latitude + index * 0.0012,
     longitude: MADE_UP_SEA.longitude + index * 0.0004
   });
-  // Playwright's clock moves performance.now ahead of the animation timeline, so a sheet spring timed from it can stall.
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.clock.install();
+  await installClockWithoutSheetSprings(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   for (const [index, name] of names.entries()) {
@@ -1016,10 +1017,11 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   await gearRow('Pot 2').click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet
     .getByRole('button', { name: 'One more Dungeness released' })
     .click();
-  const one = await released.evaluate(countFit);
+  const one = await released.evaluate(inputFit);
   const stepsOf = () =>
     sheet
       .getByRole('button', { name: /^One (more|fewer) Dungeness released$/ })
@@ -1027,7 +1029,7 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   const stepsAtOne = await stepsOf();
   await released.fill('12345');
   await page.keyboard.press('Tab');
-  const five = await released.evaluate(countFit);
+  const five = await released.evaluate(inputFit);
   const stepsAtFive = await stepsOf();
   await capture('catch-1-five-digit-released-blurred');
   await sheet.getByRole('button', { name: 'Save' }).click();
@@ -1039,7 +1041,7 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   const stored = trip.drops.find(({ gearId }) => gearId === pot2?.id)?.catch;
   await gearRow('Pot 2').click();
   await expect(released).toHaveValue('12345');
-  const reopened = await released.evaluate(countFit);
+  const reopened = await released.evaluate(inputFit);
   await capture('catch-2-reopened');
   keep('five-digit-count.json', {
     one,

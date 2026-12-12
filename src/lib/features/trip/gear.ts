@@ -1,0 +1,236 @@
+import { Result } from 'effect';
+import { DroppedAgain } from './failures';
+import type { Deletion, Drop, Gear, Kind, Trip } from './types';
+
+export type FoundDrop = { trip: Trip; drop: Drop; gear: Gear };
+
+export const gearCodeKey = (code: string) => code.trim().toLowerCase();
+
+export const isInWater = (drop: Drop) => drop.collectedAt === null;
+
+const dropsOf = (trip: Trip, gearId: string) =>
+  trip.drops.filter((drop) => drop.gearId === gearId);
+
+const deployed = (trip: Trip, gearId: string) =>
+  trip.drops.find((drop) => drop.gearId === gearId && isInWater(drop));
+
+const namedGear = (trip: Trip, code: string) => {
+  const key = gearCodeKey(code);
+  return trip.gear.filter(
+    (gear) => gear.code && gearCodeKey(gear.code) === key
+  );
+};
+
+const namedIds = (trip: Trip, code: string) =>
+  new Set(namedGear(trip, code).map((gear) => gear.id));
+
+const assignmentForCode = (
+  trip: Trip,
+  code: string | undefined,
+  kind: Kind
+) => {
+  if (!code) return {};
+  const matches = namedGear(trip, code);
+  for (const gear of matches) {
+    const drop = deployed(trip, gear.id);
+    if (drop) return { gear: gear.kind === kind ? gear : undefined, drop };
+  }
+  return { gear: matches.find((gear) => gear.kind === kind) };
+};
+
+const historyOf = (trip: Trip, gearId: string) => {
+  const code = trip.gear.find((gear) => gear.id === gearId)?.code;
+  if (!code) return dropsOf(trip, gearId);
+  const ids = namedIds(trip, code);
+  return trip.drops.filter((drop) => ids.has(drop.gearId));
+};
+
+const inWaterOnlyLast = (trip: Trip, gearId: string) => {
+  const drops = historyOf(trip, gearId);
+  const wet = drops.filter(isInWater);
+  return wet.length === 0 || (wet.length === 1 && drops.at(-1) === wet[0]);
+};
+
+const isLatestCollected = (trip: Trip, drop: Drop) => {
+  if (trip.endedAt !== null || isInWater(drop)) return false;
+  const drops = historyOf(trip, drop.gearId);
+  return drops.at(-1)?.id === drop.id && !drops.some(isInWater);
+};
+
+export const canDropAgain = isLatestCollected;
+
+export const canUndoCollect = isLatestCollected;
+
+type Assignment = { trip: Trip; gear: Gear };
+
+const assign = (
+  trip: Trip,
+  target: { kind: Kind; code?: string; gearId?: string },
+  swapId: string | null
+): Assignment | null => {
+  const { kind, gearId } = target;
+  const code = target.code?.trim();
+  const { gear: existing, drop: other } = assignmentForCode(trip, code, kind);
+  if ((other?.id ?? null) !== swapId || (other && !existing)) return null;
+  if (existing) return { trip, gear: existing };
+  const gear: Gear = {
+    id: gearId ?? crypto.randomUUID(),
+    kind,
+    number: trip.next[kind],
+    ...(code && { code })
+  };
+  return {
+    gear,
+    trip: {
+      ...trip,
+      gear: [...trip.gear, gear],
+      next: { ...trip.next, [kind]: gear.number + 1 }
+    }
+  };
+};
+
+export const gearForPlacement = (
+  trip: Trip,
+  target: { kind: Kind; code?: string; gearId: string }
+) => assign(trip, target, null);
+
+const withDrops = (trip: Trip, drops: readonly Drop[]): Trip => {
+  const used = new Set(drops.map((drop) => drop.gearId));
+  return {
+    ...trip,
+    gear: trip.gear.filter((item) => used.has(item.id)),
+    drops
+  };
+};
+
+export const withoutDrop = (trip: Trip, dropId: string): Trip | null => {
+  const drops = trip.drops.filter((drop) => drop.id !== dropId);
+  return drops.length === 0 ? null : withDrops(trip, drops);
+};
+
+export const reconcileGear = (trip: Trip): Trip => {
+  const gear = new Map(trip.gear.map((item) => [item.id, item]));
+  const next = { ...trip.next };
+  const seen = new Set<string>();
+  const deployedCodes = new Set<string>();
+  const drops = trip.drops.toReversed().map((drop) => {
+    const latest = !seen.has(drop.gearId);
+    seen.add(drop.gearId);
+    const item = gear.get(drop.gearId);
+    if (!item || !isInWater(drop)) return drop;
+    const key = item.code && gearCodeKey(item.code);
+    if (latest && (!key || !deployedCodes.has(key))) {
+      if (key) deployedCodes.add(key);
+      return drop;
+    }
+    const shared = dropsOf(trip, item.id).length > 1;
+    const id = shared ? `${item.id}:${drop.id}` : item.id;
+    const { kind, number } = item;
+    if (!shared) gear.set(id, { id, kind, number });
+    else if (!gear.has(id)) {
+      gear.set(id, { id, kind, number: next[kind] });
+      next[kind] += 1;
+    }
+    return { ...drop, gearId: id, label: drop.label || item.code || '' };
+  });
+  return withDrops(
+    { ...trip, gear: [...gear.values()], next },
+    drops.reverse()
+  );
+};
+
+const overlapsHistory = (trip: Trip, code: string, incoming: Drop) => {
+  const start = firstPlacedAt(incoming);
+  const index = trip.drops.indexOf(incoming);
+  const ids = namedIds(trip, code);
+  return trip.drops.some(
+    (item, i) =>
+      item.collectedAt !== null &&
+      (item.collectedAt > start || i > index) &&
+      ids.has(item.gearId)
+  );
+};
+
+export const labelChoice = (
+  { trip, drop, gear }: FoundDrop,
+  target: string
+) => {
+  const code = target.trim();
+  if (!gear.code || !code || !isInWater(drop) || trip.endedAt !== null)
+    return null;
+  const { gear: existing, drop: other } = assignmentForCode(
+    trip,
+    code,
+    gear.kind
+  );
+  if (other?.id === drop.id || overlapsHistory(trip, code, drop)) return null;
+  if (other && (!existing || overlapsHistory(trip, gear.code, other)))
+    return null;
+  return { code, swapId: other?.id ?? null };
+};
+
+export const reassign = (
+  found: FoundDrop,
+  target: string,
+  swapId: string | null
+): Result.Result<Assignment, DroppedAgain> => {
+  const { trip, drop, gear } = found;
+  const choice = labelChoice(found, target);
+  if (choice?.swapId !== swapId) {
+    return Result.fail(new DroppedAgain({ dropId: drop.id }));
+  }
+  const next = assign(trip, { kind: gear.kind, code: choice.code }, swapId);
+  if (!next) return Result.fail(new DroppedAgain({ dropId: drop.id }));
+  const drops = trip.drops.map((item) => {
+    if (item.id === drop.id) return { ...item, gearId: next.gear.id };
+    if (item.id === swapId) return { ...item, gearId: gear.id };
+    return item;
+  });
+  return Result.succeed({ trip: withDrops(next.trip, drops), gear: next.gear });
+};
+
+const insertBefore = <T>(
+  items: readonly T[],
+  item: T,
+  isLater: (other: T) => boolean
+) => {
+  const index = items.findIndex(isLater);
+  return index < 0
+    ? [...items, item]
+    : [...items.slice(0, index), item, ...items.slice(index)];
+};
+
+export const insertDrop = (drops: readonly Drop[], drop: Drop) =>
+  insertBefore(drops, drop, (other) => other.placedAt > drop.placedAt);
+
+export const firstPlacedAt = (drop: Drop) =>
+  drop.moves?.[0]?.placedAt ?? drop.placedAt;
+
+const firstDroppedAt = (trip: Trip, gearId: string) =>
+  Math.min(...dropsOf(trip, gearId).map(firstPlacedAt));
+
+export const restoreIn = (
+  trip: Trip,
+  { drop, gear }: Deletion
+): Result.Result<Trip, DroppedAgain> => {
+  if (trip.drops.some((item) => item.id === drop.id)) {
+    return Result.succeed(trip);
+  }
+  const match = assignmentForCode(trip, gear.code, gear.kind);
+  const existing = trip.gear.find((item) => item.id === gear.id) ?? match.gear;
+  const gearId = existing?.id ?? gear.id;
+  const restored: Trip = {
+    ...trip,
+    gear: existing
+      ? trip.gear
+      : insertBefore(
+          trip.gear,
+          gear,
+          (other) => firstDroppedAt(trip, other.id) > firstPlacedAt(drop)
+        ),
+    drops: insertDrop(trip.drops, { ...drop, gearId })
+  };
+  return inWaterOnlyLast(restored, gearId)
+    ? Result.succeed(restored)
+    : Result.fail(new DroppedAgain({ dropId: drop.id }));
+};

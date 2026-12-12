@@ -1,18 +1,13 @@
 <script lang="ts">
-  import { Button } from '@ui-sdk/svelte/button';
   import { tick, untrack, type Snippet } from 'svelte';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
   import { canUndoCollect, type Drop } from '#lib/features/trip/index.js';
-  import {
-    ACTION_BUTTON,
-    DESTRUCTIVE_TEXT_BUTTON,
-    PROBLEM,
-    QUIET_BUTTON,
-    SOLID_BUTTON
-  } from './controls';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
+  import { PROBLEM } from './controls';
   import type { GearSheetSession, Loss } from './gear-sheet.svelte';
+  import type { GearRoster } from './roster.svelte';
   import Confirm from './Confirm.svelte';
   import DayMarker from './DayMarker.svelte';
   import GearDetailsForm from './GearDetailsForm.svelte';
@@ -21,6 +16,7 @@
   import type { Notice, SaveProblem } from './on-water.svelte';
 
   const PROBLEMS: Record<Exclude<SaveProblem, 'depth'>, string> = {
+    label: "Couldn't change label",
     catch: 'Catch needs whole numbers',
     uncollected: "Couldn't save, gear in water",
     kind: "Couldn't save, gear dropped again",
@@ -45,6 +41,7 @@
 
   let {
     session,
+    roster,
     now,
     denied = false,
     returnFocus,
@@ -52,6 +49,7 @@
     direction
   }: {
     session: GearSheetSession;
+    roster: GearRoster;
     now: number;
     denied?: boolean;
     returnFocus: (() => HTMLElement | null | undefined) | 'none';
@@ -60,6 +58,7 @@
   } = $props();
 
   const subject = $derived(session.subject);
+  const heading = $derived(session.title);
   const open = $derived(session.open);
   const busy = $derived(session.busy);
   const asking = $derived(session.asking);
@@ -140,6 +139,11 @@
       subject.drop.collectedAt === null &&
       subject.trip.endedAt === null
   );
+
+  const saveVariant = $derived.by(() => {
+    if (!collectLeads) return 'action' as const;
+    return session.dirty ? ('primary' as const) : ('outline' as const);
+  });
 </script>
 
 <Sheet
@@ -155,9 +159,9 @@
     {#if subject}
       <span
         class={[
-          'grid size-9 flex-none place-items-center rounded-lg',
+          'grid size-9 flex-none place-items-center rounded-control',
           subject.drop.collectedAt === null && subject.trip.endedAt === null
-            ? 'bg-action text-action-foreground'
+            ? 'border border-border bg-card text-action'
             : 'bg-accent text-accent-foreground'
         ]}><GearIcon kind={subject.gear.kind} size={20} /></span
       >
@@ -165,7 +169,12 @@
   {/snippet}
 
   {#snippet title()}
-    {subject?.name ?? ''}
+    <span class="min-w-0 [overflow-wrap:anywhere]">{heading.name}</span>
+    <span
+      role="status"
+      class="shrink-0 text-sm font-medium text-muted-foreground"
+      >{heading.saving ? 'Saving' : ''}</span
+    >
   {/snippet}
 
   {#snippet subtitle()}
@@ -187,6 +196,7 @@
     {#key session.draft}
       <GearDetailsForm
         {session}
+        {roster}
         draft={session.draft}
         formId={FORM_ID}
         {now}
@@ -214,28 +224,30 @@
         {failure}
       </p>
     {/if}
-    <Button
+    <UiButton
       type="submit"
       form={FORM_ID}
+      variant={saveVariant}
       aria-disabled={busy || session.saving}
-      class="flex-[1_1_7rem] {collectLeads ? SOLID_BUTTON : ACTION_BUTTON}"
-      >Save</Button
+      class="flex-[1_1_7rem]">Save</UiButton
     >
     {#if subject && canUndoCollect(subject.trip, subject.drop)}
-      <Button
-        class="grow {QUIET_BUTTON}"
+      <UiButton
+        variant="outline"
+        class="grow"
         aria-disabled={busy || session.saving}
         onclick={() => {
           session.undoCollect();
-        }}>Undo collect</Button
+        }}>Undo collect</UiButton
       >
     {:else if subject}
-      <Button
-        class="grow {DESTRUCTIVE_TEXT_BUTTON}"
+      <UiButton
+        variant="destructive-ghost"
+        class="grow"
         aria-disabled={busy}
         onclick={() => {
           session.deleteDrop();
-        }}>Delete drop</Button
+        }}>Delete drop</UiButton
       >
     {/if}
   {/snippet}

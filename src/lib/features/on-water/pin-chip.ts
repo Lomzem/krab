@@ -12,7 +12,7 @@ export const LAYER_PRIORITY: Record<Layer, number> = {
 export type ChipFace = {
   kind: Kind;
   layer: Layer;
-  number: number | null;
+  mark: string | number | null;
   day: Day | null;
   uncollected: boolean;
 };
@@ -49,13 +49,58 @@ const TAP_HALF = 22;
 
 const digits = (value: number) => String(value).length;
 
+const letters = new Intl.Segmenter();
+
+export const pinItems = <T extends ChipFace>(items: readonly T[]) => {
+  const names = new Set(
+    items.flatMap(({ mark }) => (typeof mark === 'string' ? [mark] : []))
+  );
+  const byMark = new Map<string, string[][]>();
+  for (const name of names) {
+    const text = Array.from(letters.segment(name), ({ segment }) => segment);
+    const mark =
+      text.length <= 7
+        ? name
+        : `${text.slice(0, 4).join('')}…${text.slice(-2).join('')}`;
+    const matches = byMark.get(mark) ?? [];
+    matches.push(text);
+    byMark.set(mark, matches);
+  }
+  const shown = new Map<string, string>();
+  for (const [mark, matches] of byMark) {
+    for (const text of matches) {
+      if (text.length <= 7) continue;
+      const start = Math.max(
+        0,
+        ...matches.map((other) =>
+          text.findIndex((letter, i) => letter !== other[i])
+        )
+      );
+      const excerpt = text
+        .slice(start, start + 5)
+        .join('')
+        .trim();
+      shown.set(text.join(''), start ? `…${excerpt}…` : mark);
+    }
+  }
+  return items.map((item) => {
+    const mark = typeof item.mark === 'string' && shown.get(item.mark);
+    return mark ? { ...item, mark } : item;
+  });
+};
+
+export const nameWidth = (name: string) => Math.min(76, name.length * 16);
+
 const faceSize = (face: ChipFace) => {
   const metrics = CHIP_METRICS[face.layer];
-  const pad = face.number === null ? metrics.pad.left : metrics.pad.right;
-  const number =
-    face.number === null
+  const pad = face.mark === null ? metrics.pad.left : metrics.pad.right;
+  const mark =
+    face.mark === null
       ? 0
-      : GAP + digits(face.number) * DIGIT_EM * metrics.text;
+      : GAP +
+        (typeof face.mark === 'string'
+          ? nameWidth(face.mark)
+          : digits(face.mark) * DIGIT_EM * metrics.text);
   const day = face.day
     ? GAP +
       DAY_GAP +
@@ -64,7 +109,7 @@ const faceSize = (face: ChipFace) => {
       (DAY_EM + digits(face.day.number) * DIGIT_EM) * metrics.text
     : 0;
   return {
-    width: 2 * BORDER + metrics.pad.left + pad + metrics.icon + number + day,
+    width: 2 * BORDER + metrics.pad.left + pad + metrics.icon + mark + day,
     height:
       2 * BORDER +
       2 * metrics.pad.y +

@@ -94,6 +94,9 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
   await step('One more Dungeness kept').click();
   await step('One more Dungeness kept').click();
   await step('One fewer Dungeness kept').click();
+  await expect(step('One more Rock kept')).toBeVisible();
+  await expect(step('One more Dungeness released')).toBeHidden();
+  await step('Released').click();
   await step('One more Dungeness released').click();
   await step('One more Rock kept').click();
   await step('One more Rock kept').click();
@@ -156,6 +159,7 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
   await expect(collectedRow(page, 'Pot 1')).toContainText('Catch not recorded');
 
   await collectedRow(page, 'Pot 1').click();
+  await step('Released').click();
   const fewerKept = step('One fewer Dungeness kept');
   await fewerKept.focus();
   await page.keyboard.press('Enter');
@@ -368,6 +372,7 @@ test('rapid taps on Kept and Released count every tap once, and neither those ta
   const step = (name: string) =>
     sheet.getByRole('button', { name, exact: true });
   await collectPot(page);
+  await step('Released').click();
 
   const moreKept = step('One more Dungeness kept');
   const before = await catchLayout(page);
@@ -436,6 +441,7 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
   const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
   const save = sheet.getByRole('button', { name: 'Save' });
   await collectPot(page);
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
 
   await expect(kept).toHaveValue('');
   await expect(released).toHaveValue('');
@@ -524,6 +530,8 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
   await expect(collectedRow(page, 'Pot 1')).not.toContainText('released');
 
   await collectedRow(page, 'Pot 1').click();
+  await expect(released).toBeHidden();
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await released.fill('x');
   await sheet.getByRole('button', { name: 'Drop pot again here' }).click();
   await expect(released).toBeFocused();
@@ -567,6 +575,7 @@ test('a whole-number catch refused because another tab put its gear back in the 
   const sheet = page.getByRole('dialog');
   await collectPot(page);
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet.getByRole('textbox', { name: 'Dungeness released' }).fill('2');
 
   const other = await context.newPage();
@@ -603,6 +612,7 @@ test('leaving a fractional or one-sided count names the fix at once without stor
     await collectedRow(page, 'Pot 1').click();
   };
   await collectPot(page);
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   const before = await catchLayout(page);
 
   await kept.focus();
@@ -617,6 +627,7 @@ test('leaving a fractional or one-sided count names the fix at once without stor
   await save.click();
   await expect(sheet).toBeHidden();
   await reopen();
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await expect(released).toHaveValue('0');
 
   for (const [typed, guidance] of [
@@ -646,6 +657,7 @@ test('leaving a fractional or one-sided count names the fix at once without stor
   await expect(collectedRow(page, 'Pot 1')).toContainText('1 Dungeness kept');
 
   await reopen();
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   const rockCounts = [
     sheet.getByRole('textbox', { name: 'Rock kept' }),
     sheet.getByRole('textbox', { name: 'Rock released' })
@@ -696,6 +708,7 @@ test('leaving a fractional or one-sided count names the fix at once without stor
   await save.click();
   await expect(sheet).toBeHidden();
   await reopen();
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await expect(kept).toHaveValue('0');
   await expect(released).toHaveValue('0');
   await page.keyboard.press('Escape');
@@ -710,6 +723,7 @@ test('Up and Down Arrow in a count step it like One more and One fewer, leaving 
   const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
   const nothingCaught = sheet.getByRole('button', { name: 'Nothing caught' });
   await collectPot(page);
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
 
   await kept.focus();
   await page.keyboard.press('ArrowDown');

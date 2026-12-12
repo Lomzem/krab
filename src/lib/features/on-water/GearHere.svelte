@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button } from '@ui-sdk/svelte/button';
   import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
+  import Icon from '#lib/shared/Icon.svelte';
   import { spokenItem, type HereItem } from './gear-here';
   import GearIcon from './GearIcon.svelte';
   import type { Layer } from './pin-chip';
@@ -8,7 +9,7 @@
   import UncollectedMark from './UncollectedMark.svelte';
 
   const LOOK: Record<Layer, string> = {
-    'in-water': 'border-solid border-map-gear bg-map-gear text-map-paper',
+    'in-water': 'border-solid border-border bg-card text-action',
     collected:
       'border-dashed border-map-evergreen bg-map-stone text-map-evergreen',
     past: 'border-dotted border-map-muted bg-map-stone text-map-muted'
@@ -38,7 +39,7 @@
     {#each items as item (item.id)}
       <li class="border-b border-border last:border-b-0">
         <Button
-          class="flex min-h-16 w-full touch-manipulation items-center gap-3 px-3 py-2 text-left {FOCUS_INSET} {PRESS} active:bg-muted"
+          class="flex min-h-16 w-full touch-manipulation items-center gap-3 px-3 py-2.5 text-left {FOCUS_INSET} {PRESS} active:bg-muted"
           aria-label={spokenItem(item)}
           onclick={() => {
             onpick(item.id);
@@ -46,11 +47,11 @@
         >
           <span
             class={[
-              'relative inline-flex flex-none items-center rounded-md border-2 p-0.5',
+              'relative grid size-10 flex-none place-items-center rounded-control border-2',
               LOOK[item.layer]
             ]}
           >
-            <GearIcon kind={item.kind} size={22} />
+            <GearIcon kind={item.kind} size={20} />
             {#if item.uncollected}
               <span class="absolute -top-2 -right-2">
                 <UncollectedMark size={14} />
@@ -58,11 +59,13 @@
             {/if}
           </span>
           <span class="min-w-0 flex-1">
-            <span class="block text-control leading-snug font-medium"
+            <span
+              dir="auto"
+              class="block text-control leading-snug font-semibold [overflow-wrap:anywhere]"
               >{item.name}</span
             >{#if item.label}
               <span
-                class="line-clamp-2 block text-base leading-snug [overflow-wrap:anywhere]"
+                class="line-clamp-2 block text-sm leading-snug [overflow-wrap:anywhere] text-foreground"
                 >{item.label}</span
               >
             {/if}
@@ -71,6 +74,7 @@
               >{item.summary}</span
             >
           </span>
+          <Icon name="forward" size={16} class="text-muted-foreground" />
         </Button>
       </li>
     {/each}

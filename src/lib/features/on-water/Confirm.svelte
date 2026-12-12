@@ -5,10 +5,9 @@
     AlertDialogDescription,
     AlertDialogTitle
   } from '@ui-sdk/svelte/alert-dialog';
-  import { Button } from '@ui-sdk/svelte/button';
   import { elementRef } from '#lib/shared/element-ref.js';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
   import { untrack, type Snippet } from 'svelte';
-  import { DESTRUCTIVE_BUTTON, PRIMARY_BUTTON } from './controls';
   import { doublePressGuard } from './double-press';
   import { openModal } from './modal.svelte';
   import type { Notice } from './on-water.svelte';
@@ -90,7 +89,7 @@
   <AlertDialogContent
     initialFocus={() => keepButton}
     {finalFocus}
-    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-2xl bg-card p-5 text-foreground shadow-xl backdrop:bg-scrim/40"
+    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card p-5 text-foreground shadow-xl backdrop:bg-scrim/40"
   >
     <AlertDialogTitle class="text-title font-semibold">{title}</AlertDialogTitle
     >
@@ -107,20 +106,22 @@
       {said}
     </p>
     <div class="mt-4 flex flex-wrap gap-2">
-      <Button
-        {@attach elementRef<HTMLButtonElement>((element) => {
+      <UiButton
+        attach={elementRef<HTMLButtonElement>((element) => {
           keepButton = element;
         })}
-        class="flex-1 basis-36 {PRIMARY_BUTTON}"
+        variant="accent-outline"
+        class="flex-1 basis-36"
         aria-disabled={busy}
-        onclick={keepUnlessBusy}>{keep}</Button
+        onclick={keepUnlessBusy}>{keep}</UiButton
       >
-      <Button
-        class="flex-1 basis-36 {DESTRUCTIVE_BUTTON}"
+      <UiButton
+        variant="destructive"
+        class="flex-1 basis-36"
         aria-disabled={busy}
         onclick={() => {
           if (!busy) ongo();
-        }}>{go}</Button
+        }}>{go}</UiButton
       >
     </div>
   </AlertDialogContent>

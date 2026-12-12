@@ -47,7 +47,7 @@
   const MIN_FIT_SPAN = 48;
   const CLEAR_GAP = 8;
   const FOCUS_REACH = 11;
-  const ICON_BUTTON = `flex h-11 w-full touch-manipulation tiny-map:w-11 items-center justify-center ${FOCUS_INSET} ${PRESS} active:bg-muted`;
+  const ICON_BUTTON = `flex h-11 w-full touch-manipulation landscape-map:w-11 items-center justify-center ${FOCUS_INSET} ${PRESS} active:bg-muted`;
   const CREDITS_HOLD_MS = 5000;
   const CREDIT_LINK = `flex min-h-11 items-center px-3 text-base underline underline-offset-3 ${FOCUS_INSET}`;
   const SAFE_EDGE_SLACK = 1 + 1e-6;
@@ -105,7 +105,8 @@
   let zoom = $state(camera?.zoom ?? 2);
   let overview = untrack(() => camera === null);
   let framePending = false;
-  let capsule = $state<HTMLDivElement>();
+  let topCapsule = $state<HTMLDivElement>();
+  let cameraCapsule = $state<HTMLDivElement>();
   let notice = $state<HTMLDivElement>();
   let statusNote = $state<HTMLParagraphElement>();
   const statusCover = $derived(status ? statusNote : undefined);
@@ -149,7 +150,7 @@
   );
 
   const featured = $derived(
-    [keepClear, selected].filter((id): id is string => id !== null)
+    [selected, keepClear].filter((id): id is string => id !== null)
   );
   const spots = $derived(spotsAt(places, zoom, featured));
   const reach = $derived(
@@ -213,7 +214,7 @@
     if (!area) return 0;
     const credits = chip?.getBoundingClientRect();
     const controlsLeft = Math.min(
-      ...[capsule, statusCover].flatMap((cover) =>
+      ...[topCapsule, cameraCapsule, statusCover].flatMap((cover) =>
         cover ? [cover.getBoundingClientRect().left] : []
       )
     );
@@ -295,20 +296,22 @@
   type Rect = { left: number; right: number; top: number; bottom: number };
 
   const coversIn = (area: DOMRect, without?: HTMLElement): Rect[] =>
-    [chip, capsule, notice, statusCover].flatMap((element) => {
-      const box =
-        element === without ? undefined : element?.getBoundingClientRect();
-      return box
-        ? [
-            {
-              left: box.left - area.left - CLEAR_GAP,
-              right: box.right - area.left + CLEAR_GAP,
-              top: box.top - area.top - CLEAR_GAP,
-              bottom: box.bottom - area.top + CLEAR_GAP
-            }
-          ]
-        : [];
-    });
+    [chip, topCapsule, cameraCapsule, notice, statusCover].flatMap(
+      (element) => {
+        const box =
+          element === without ? undefined : element?.getBoundingClientRect();
+        return box
+          ? [
+              {
+                left: box.left - area.left - CLEAR_GAP,
+                right: box.right - area.left + CLEAR_GAP,
+                top: box.top - area.top - CLEAR_GAP,
+                bottom: box.bottom - area.top + CLEAR_GAP
+              }
+            ]
+          : [];
+      }
+    );
 
   const drawnOf = ({ at, box }: Pick<Spot, 'at' | 'box'>): Rect | null => {
     if (!map) return null;
@@ -720,7 +723,7 @@
     const refit = new ResizeObserver(() => {
       if (overview) void frameSoon();
     });
-    if (capsule) refit.observe(capsule);
+    if (cameraCapsule) refit.observe(cameraCapsule);
     online = navigator.onLine;
     const reconnect = () => {
       online = true;
@@ -795,6 +798,8 @@
 
   $effect(() => followCover(notice, false));
 
+  $effect(() => followCover(topCapsule, true));
+
   $effect(() => followCover(statusCover, true));
 
   $effect(() => {
@@ -825,7 +830,7 @@
 
 <div
   bind:this={root}
-  class="chart-map relative isolate grid min-h-56 flex-1 grid-rows-[auto_1fr] overflow-hidden bg-map-sea [container:map/size] compact:min-h-40"
+  class="chart-map relative isolate grid min-h-56 flex-1 grid-rows-[auto_1fr] overflow-hidden bg-map-sea [container:map/size] compact:min-h-30"
 >
   <div class="absolute inset-0">
     <div bind:this={container} class="size-full"></div>
@@ -965,7 +970,7 @@
       <div
         bind:this={notice}
         role="status"
-        class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-xl border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-sm short-map:max-w-[calc(100%-8.5rem)]"
+        class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-xl border border-border bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-sm landscape-map:max-w-[calc(100%-8.5rem)]"
       >
         <p>{noticeText}</p>
         {#if canRetry}
@@ -979,36 +984,36 @@
       </div>
     {/if}
 
-    <div
-      bind:this={capsule}
-      class="z-10 col-start-1 row-start-1 m-3 mb-0 flex min-w-11 flex-col self-start justify-self-end rounded-xl border border-input bg-card text-foreground shadow-md {controls
-        ? 'short-map:flex-row'
-        : ''} tiny-map:flex-col"
-    >
-      {#if controls}
-        <div class="relative flex min-w-11 flex-col tiny-map:flex-row">
-          {@render controls()}
-          <div
-            class="pointer-events-none absolute right-full bottom-0 mr-3 flex h-11 items-center tiny-map:top-full tiny-map:right-0 tiny-map:bottom-auto tiny-map:mt-14 tiny-map:mr-0"
-          >
-            <p
-              bind:this={statusNote}
-              role="status"
-              class={status &&
-                'rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-sm'}
-            >
-              {status ?? ''}
-            </p>
-          </div>
-        </div>
-        <span
-          class="mx-2 h-px bg-border short-map:mx-0 short-map:my-2 short-map:h-auto short-map:w-px tiny-map:mx-2 tiny-map:my-0 tiny-map:h-px tiny-map:w-auto"
-          aria-hidden="true"
-        ></span>
-      {/if}
+    {#if controls}
       <div
-        class="flex min-w-11 flex-col tiny-map:flex-row tiny-map:justify-end"
+        bind:this={topCapsule}
+        class="relative z-10 col-start-1 row-start-1 m-3 mb-0 self-start justify-self-end rounded-xl border border-border bg-card text-foreground shadow-md"
       >
+        <div
+          class="flex min-w-11 flex-col overflow-hidden rounded-xl landscape-map:flex-row"
+        >
+          {@render controls()}
+        </div>
+        <div
+          class="pointer-events-none absolute right-full bottom-0 mr-3 flex h-11 items-center"
+        >
+          <p
+            bind:this={statusNote}
+            role="status"
+            class={status &&
+              'rounded-control border border-border bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-sm'}
+          >
+            {status ?? ''}
+          </p>
+        </div>
+      </div>
+    {/if}
+
+    <div
+      bind:this={cameraCapsule}
+      class="z-10 col-start-1 row-span-2 row-start-1 m-3 self-end justify-self-end overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-md"
+    >
+      <div class="flex min-w-11 flex-col landscape-map:flex-row">
         {#if places.length > 0}
           <Button class={ICON_BUTTON} aria-label={fitLabel} onclick={showAll}>
             <Icon name="show-all" />
@@ -1030,7 +1035,7 @@
         {/if}
         {#if places.length > 0 || locate}
           <span
-            class="mx-2 h-px bg-border tiny-map:mx-0 tiny-map:my-2 tiny-map:h-auto tiny-map:w-px"
+            class="mx-2 h-px bg-border landscape-map:mx-0 landscape-map:my-2 landscape-map:h-auto landscape-map:w-px"
             aria-hidden="true"
           ></span>
         {/if}
@@ -1062,14 +1067,14 @@
     </div>
 
     <div
-      class="relative z-10 col-start-1 row-span-2 row-start-1 m-3 max-w-[calc(100%-5.5rem)] self-end justify-self-start short-map:max-w-[calc(100%-8.5rem)]"
+      class="relative z-10 col-start-1 row-span-2 row-start-1 m-3 max-w-[calc(100%-5.5rem)] self-end justify-self-start landscape-map:max-w-[calc(100%-13.5rem)]"
     >
       <Popover onOpenChange={foldCredits}>
         <PopoverTrigger
           {@attach (node: HTMLButtonElement) => {
             chip = node;
           }}
-          class="grid h-11 min-w-11 touch-manipulation place-items-center rounded-xl border border-input bg-card text-xs font-medium whitespace-nowrap text-muted-foreground shadow-sm {creditsFolded
+          class="grid h-11 min-w-11 touch-manipulation place-items-center rounded-xl border border-border bg-card text-xs font-medium whitespace-nowrap text-muted-foreground shadow-sm {creditsFolded
             ? 'w-11'
             : 'px-3'} {FOCUS_INSET} {PRESS} active:bg-muted"
           aria-label={creditsFolded ? 'Map credits' : undefined}

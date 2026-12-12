@@ -6,7 +6,12 @@ import { toastOf } from '../../e2e/fixtures';
 import { testWithFixtureProviders as test, expect } from './recipe';
 import { holdFixes, deliverFix } from '../../e2e/held-geolocation';
 import { MADE_UP_SEA } from '../../playwright.config';
-import { readTrips, recorder } from './evidence';
+import {
+  expectDoctorReceipt,
+  installClockWithoutSheetSprings,
+  readTrips,
+  recorder
+} from './evidence';
 
 const EVENING = new Date('2031-06-10T23:40:00-04:00');
 
@@ -35,10 +40,8 @@ test('visual inventory through a dense overnight trip', async ({
 }, info) => {
   test.setTimeout(90000);
   const { capture, keep, log } = recorder(page, info, 'visual-inventory', 'UI');
-  // Playwright's clock moves performance.now ahead of the animation timeline, so a sheet spring timed from it can stall.
-  await page.emulateMedia({ reducedMotion: 'reduce' });
   await holdFixes(page);
-  await page.clock.install({ time: EVENING });
+  await installClockWithoutSheetSprings(page, EVENING);
   await page.clock.pauseAt(EVENING);
   await page.goto('/');
   await expect(
@@ -177,6 +180,7 @@ test('visual inventory through a dense overnight trip', async ({
   await page.clock.runFor(8001);
   await capture('11a-catch-not-recorded');
   await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
+  await sheet.getByRole('button', { name: 'Released', exact: true }).click();
   await sheet
     .getByRole('button', { name: 'One more Dungeness released' })
     .click();
@@ -197,6 +201,10 @@ test('visual inventory through a dense overnight trip', async ({
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(released).toBeFocused();
   await expect(released).toHaveAttribute('aria-invalid', 'true');
+  await expect(released).toBeInViewport({ ratio: 0.99 });
+  await expect(sheet.getByText('Enter Dungeness released too')).toBeInViewport({
+    ratio: 0.99
+  });
   await capture('11c-catch-invalid');
   await sheet.getByRole('button', { name: 'Nothing caught' }).click();
   await capture('11d-catch-nothing-caught');
@@ -257,6 +265,7 @@ test('visual inventory with location denied', async ({
   page,
   context
 }, info) => {
+  expectDoctorReceipt(info);
   const { capture, keep, log } = recorder(
     page,
     info,
@@ -292,7 +301,6 @@ test('visual inventory with location denied', async ({
   await expect(toastOf(page)).toBeHidden();
   const list = page.getByRole('main').getByRole('list');
   const row = list.getByRole('button').filter({ hasText: 'Pot 1' });
-  // WebKit rounds a fully visible 91.375 px row to 91 px inside overflow-hidden.
   await expect(list).toBeInViewport({ ratio: 1 });
   await expect(row).toBeVisible();
   const margins = await row.evaluate((button) => {
@@ -309,7 +317,10 @@ test('visual inventory with location denied', async ({
     };
   });
   assert.ok(margins);
-  expect(Math.min(...Object.values(margins))).toBeGreaterThanOrEqual(0);
+  expect(
+    Math.min(...Object.values(margins)),
+    'The row must fit inside the list before WebKit rounds to whole pixels'
+  ).toBeGreaterThanOrEqual(0);
   await capture('05-no-position-gear-toast-expired');
   const axe = await new AxeBuilder({ page }).analyze();
   keep('axe-denied-gear.json', axe);
@@ -342,10 +353,8 @@ test('visual inventory for bait picker', async ({ page }, info) => {
     'visual-inventory',
     'Bait'
   );
-  // Playwright's clock moves performance.now ahead of the animation timeline, so a sheet spring timed from it can stall.
-  await page.emulateMedia({ reducedMotion: 'reduce' });
   await holdFixes(page);
-  await page.clock.install({ time: EVENING });
+  await installClockWithoutSheetSprings(page, EVENING);
   await page.clock.pauseAt(EVENING);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();

@@ -3,6 +3,16 @@ import type * as ESTree from 'estree';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { bareSpecifier, packageImportTargets } from './package-imports.ts';
 
+const ALLOWED_FEATURE_IMPORTS = {
+  'app-shell': [],
+  'cloud-sync': ['trip'],
+  compass: [],
+  location: ['trip'],
+  map: [],
+  'on-water': ['app-shell', 'cloud-sync', 'compass', 'location', 'map', 'trip'],
+  trip: []
+};
+
 type Options = { features: Partial<Record<string, string[]>> };
 type Statement = { type: string; [key: string]: unknown };
 type MarkupRoot = {
@@ -11,6 +21,11 @@ type MarkupRoot = {
   value?: ESTree.Node;
 };
 
+const STORAGE_OWNER = new Map([
+  ['indexedDB', 'trip'],
+  ['localStorage', 'shared/local-setting.ts'],
+  ['sessionStorage', 'cloud-sync']
+]);
 const LIB_ALIAS = '$lib/';
 const FEATURE = /^src\/lib\/features\/([^/]+)(?:\/(.*))?$/;
 const ENTRYPOINT = /^index(?:\.(?:js|ts))?$/;
@@ -47,14 +62,6 @@ const pathOf = (path: string, fromDir: string, cwd: string) => {
   return relative(cwd, path.startsWith(`${cwd}/`) ? path : join(cwd, path));
 };
 
-const targetsOf = (specifier: string, file: string, cwd: string) => {
-  const path = bareSpecifier(specifier);
-  const paths = path.startsWith('#')
-    ? packageImportTargets(path, file)
-    : [path];
-  return paths.flatMap((target) => pathOf(target, dirname(file), cwd) ?? []);
-};
-
 const featureOf = (path: string) => {
   const [, name, rest = ''] = FEATURE.exec(path) ?? [];
   return name ? { name, rest } : null;
@@ -81,6 +88,11 @@ const literalPath = (node: ESTree.Node) => {
     return node.quasis[0]?.value.cooked ?? null;
   return null;
 };
+
+const memberName = (node: ESTree.MemberExpression) =>
+  !node.computed && node.property.type === 'Identifier'
+    ? node.property.name
+    : literalPath(node.property);
 
 const isProps = (init: unknown) => {
   const call = init as ESTree.Node | null;
@@ -122,10 +134,8 @@ const isReexport = (node: Statement) =>
   node.type === 'ExportAllDeclaration' ||
   (node.type === 'ExportNamedDeclaration' && !node.declaration);
 
-const exportedName = (specifier: ESTree.ExportSpecifier) =>
-  specifier.exported.type === 'Identifier'
-    ? specifier.exported.name
-    : String(specifier.exported.value);
+const exportName = (name: ESTree.Identifier | ESTree.Literal) =>
+  name.type === 'Identifier' ? name.name : String(name.value);
 
 const propsOf = (body: Statement[]) =>
   body.flatMap((node) =>
@@ -178,7 +188,7 @@ export const featureBoundaries: Rule.RuleModule = {
       routeFile:
         '{{file}} is not a SvelteKit route file. Keep only +page, +layout, +error and +server files in src/routes, and put other code in a feature.',
       undeclared:
-        'Feature {{feature}} is not declared. Add it to ALLOWED_FEATURE_IMPORTS in eslint.config.js, or move the file into a declared feature.',
+        'Feature {{feature}} is not declared. Add it to ALLOWED_FEATURE_IMPORTS in scripts/feature-boundaries.ts, or move the file into a declared feature.',
       entrypoint:
         'Import feature {{feature}} through its public entrypoint, src/lib/features/{{feature}}/index.ts, not {{target}}.',
       entrypointFile:
@@ -188,6 +198,11 @@ export const featureBoundaries: Rule.RuleModule = {
         'src/lib/shared must not import a feature. Move the code that both need into src/lib/shared.',
       computed:
         'Give {{call}} a literal path, so the feature boundary check can see what it loads.',
+      alias:
+        'Call require directly so the feature boundary check can see what it loads.',
+      storage: 'Access {{name}} only in {{owner}}.',
+      privateStorage: 'Keep tripStorage and TripStorage private to trip.',
+      sdk: 'Import {{name}} only in cloud-sync.',
       glob: 'import.meta.glob hides imports from the feature boundary check. Import each module by a literal path.',
       wildcard: 'Export each name explicitly instead of export *.',
       passThrough:
@@ -195,16 +210,19 @@ export const featureBoundaries: Rule.RuleModule = {
       thinRoute:
         'Routes only compose features. Move this {{what}} into a feature.',
       featureImport:
-        'Feature {{from}} may not import feature {{feature}}. Add {{feature}} to ALLOWED_FEATURE_IMPORTS.{{from}} in eslint.config.js, or move the shared code into src/lib/shared.',
+        'Feature {{from}} may not import feature {{feature}}. Add {{feature}} to ALLOWED_FEATURE_IMPORTS.{{from}} in scripts/feature-boundaries.ts, or move the shared code into src/lib/shared.',
       featureCycle:
-        'ALLOWED_FEATURE_IMPORTS in eslint.config.js has the cycle {{cycle}}. Remove one of its edges and move the shared code into src/lib/shared.'
+        'ALLOWED_FEATURE_IMPORTS in scripts/feature-boundaries.ts has the cycle {{cycle}}. Remove one of its edges and move the shared code into src/lib/shared.'
     }
   },
   create: (context) => {
-    const [{ features }] = context.options as [Options];
+    const features: Options['features'] =
+      (context.options[0] as Options | undefined)?.features ??
+      ALLOWED_FEATURE_IMPORTS;
     const cwd = context.cwd;
     const file = relative(cwd, context.filename);
     const ownFeature = featureOf(file);
+    const app = file.startsWith('src/') && !file.endsWith('.test.ts');
     const inLib = file.startsWith('src/lib/');
     const inShared = file.startsWith('src/lib/shared/');
     const inRoutes = file.startsWith('src/routes/');
@@ -219,8 +237,20 @@ export const featureBoundaries: Rule.RuleModule = {
     };
 
     const checkTarget = (node: ESTree.Node, specifier: string) => {
-      for (const target of targetsOf(specifier, context.filename, cwd))
-        checkPath(node, target);
+      const path = bareSpecifier(specifier);
+      const targets = path.startsWith('#')
+        ? packageImportTargets(path, context.filename)
+        : [path];
+      for (const name of targets) {
+        if (
+          app &&
+          ownFeature?.name !== 'cloud-sync' &&
+          /^(?:@clerk\/|convex(?:\/|$))/.test(name)
+        )
+          report(node, 'sdk', { name });
+        const target = pathOf(name, dirname(context.filename), cwd);
+        if (target !== null) checkPath(node, target);
+      }
     };
 
     const checkPath = (node: ESTree.Node, target: string) => {
@@ -274,8 +304,15 @@ export const featureBoundaries: Rule.RuleModule = {
       else checkTarget(node, specifier);
     };
 
+    const isGlobal = (node: ESTree.Identifier) => {
+      const reference = context.sourceCode
+        .getScope(node)
+        .references.find((ref) => ref.identifier === node);
+      return reference && !reference.resolved?.defs.length;
+    };
+
     const checkPlacement = (program: ESTree.Program) => {
-      if (file === 'eslint.config.js') {
+      if (file === 'scripts/feature-boundaries.ts') {
         const cycle = Object.keys(features)
           .map((start) => cycleThrough(features, start))
           .find(Boolean);
@@ -390,9 +427,15 @@ export const featureBoundaries: Rule.RuleModule = {
       ExportNamedDeclaration(node) {
         checkSource(node, node.source);
         if (!inLib) return;
-        for (const specifier of node.specifiers)
-          if (exportedName(specifier) === 'default')
+        for (const specifier of node.specifiers) {
+          if (exportName(specifier.exported) === 'default')
             report(specifier, 'defaultExport');
+          if (
+            file === 'src/lib/features/trip/index.ts' &&
+            /^[Tt]ripStorage$/.test(exportName(specifier.local))
+          )
+            report(specifier, 'privateStorage');
+        }
       },
       ExportDefaultDeclaration(node) {
         if (inLib) report(node, 'defaultExport');
@@ -404,17 +447,41 @@ export const featureBoundaries: Rule.RuleModule = {
       ImportExpression(node) {
         checkLoad(node, node.source, 'import()');
       },
-      CallExpression(node) {
-        if (node.callee.type === 'Identifier' && node.callee.name === 'require')
-          checkLoad(node, node.arguments[0], 'require()');
+      Identifier(node) {
+        const { name, parent } = node;
+        if (name === 'require') {
+          if (parent.type === 'CallExpression' && parent.callee === node)
+            checkLoad(parent, parent.arguments[0], 'require()');
+          else if (
+            parent.type !== 'MemberExpression' &&
+            parent.type !== 'UnaryExpression' &&
+            isGlobal(node)
+          )
+            report(node, 'alias');
+          return;
+        }
+        if (!app) return;
+        const member =
+          (name === 'window' || name === 'globalThis') &&
+          parent.type === 'MemberExpression' &&
+          parent.object === node;
+        const storage = member ? memberName(parent) : name;
+        if (!storage) return;
+        const owner = STORAGE_OWNER.get(storage);
+        if (
+          owner &&
+          ownFeature?.name !== owner &&
+          file !== `src/lib/${owner}` &&
+          isGlobal(node)
+        )
+          report(node, 'storage', { name: storage, owner });
       },
       MetaProperty(node) {
         const parent = node.parent as ESTree.Node;
         if (
           node.meta.name === 'import' &&
           parent.type === 'MemberExpression' &&
-          parent.property.type === 'Identifier' &&
-          parent.property.name.startsWith('glob')
+          memberName(parent)?.startsWith('glob')
         )
           report(parent, 'glob');
       },

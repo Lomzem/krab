@@ -34,16 +34,20 @@ const asks = (page: Page) => page.evaluate(() => (window as AskingWindow).asks);
 test.describe('with location denied', () => {
   test.use({ permissions: [] });
 
-  test('a drop is saved without a position and Settings guidance shows', async ({
+  test('Settings steps on Map and Gear return focus without asking again, and Drop saves without position', async ({
     page
   }) => {
+    await page.addInitScript(countAsks);
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
 
     const guidance = page.getByRole('region', { name: 'Location is off' });
     const show = guidance.getByRole('button', { name: 'Show steps' });
-    await show.click();
     const steps = page.getByRole('dialog', { name: 'Turn on location' });
+    await expect(show).toBeVisible();
+    const askedAtStart = await asks(page);
+
+    await show.click();
     await expect(steps).toContainText(
       'Settings › Privacy & Security › Location Services'
     );
@@ -52,29 +56,6 @@ test.describe('with location denied', () => {
     await expect(steps).toBeHidden();
     await expect(show).toBeFocused();
     await expectAccessibleInBothThemes(page);
-
-    await page.getByRole('button', { name: 'Drop pot' }).click();
-    await expect(toastOf(page)).toContainText('Pot 1 dropped, no position');
-    await expectAccessibleInBothThemes(page);
-
-    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-    await expect(
-      page.getByRole('main').getByRole('listitem').filter({ hasText: 'Pot 1' })
-    ).toContainText('No position');
-  });
-
-  test('Settings steps open from Map and Gear, return focus to Show steps on close, and never ask for location by themselves', async ({
-    page
-  }) => {
-    await page.addInitScript(countAsks);
-    await page.goto('/');
-    await page.getByRole('button', { name: 'Turn on location' }).click();
-    const show = page
-      .getByRole('region', { name: 'Location is off' })
-      .getByRole('button', { name: 'Show steps' });
-    const steps = page.getByRole('dialog', { name: 'Turn on location' });
-    await expect(show).toBeVisible();
-    const askedAtStart = await asks(page);
 
     for (const screen of ['Map', 'Gear', 'Map'] as const) {
       await page.getByRole('tab', { name: screen, exact: true }).click();
@@ -89,6 +70,12 @@ test.describe('with location denied', () => {
       .click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped, no position');
     expect(await asks(page), 'location asked for again').toBe(askedAtStart);
+    await expectAccessibleInBothThemes(page);
+
+    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await expect(
+      page.getByRole('main').getByRole('listitem').filter({ hasText: 'Pot 1' })
+    ).toContainText('No position');
   });
 
   test('Drop again while location is off says it saves without position', async ({
@@ -215,6 +202,11 @@ test('a stale fix shows as Last position with no distances, and Centre on my pos
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await page.clock.pauseAt(PAUSED);
+  await expect(centre).toHaveAttribute('aria-disabled', 'true');
+
+  await deliverFix(page, MADE_UP_SEA, new Date(PAUSED.getTime() - 5001));
+  await expect(last).toBeVisible();
+  await expect(page.getByText('Finding position')).toBeVisible();
   await expect(centre).toHaveAttribute('aria-disabled', 'true');
 
   await deliverFix(page, MADE_UP_SEA, PAUSED);
