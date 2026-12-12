@@ -131,7 +131,7 @@ const mapControl = (page: Page, name: string | RegExp) =>
 const outageNotice = (page: Page, shown: string | RegExp) =>
   mapArea(page).getByRole('status').filter({ hasText: shown });
 const cannotLoad = (page: Page) =>
-  outageNotice(page, /^Map can't load(?:\s*Retry map)?$/);
+  outageNotice(page, /^Map can't load\s*(?:Retry map)?$/);
 const offline = (page: Page) => outageNotice(page, 'Map offline');
 const claimsACause = (page: Page) =>
   outageNotice(page, /Map offline|Map service not answering/);
@@ -184,8 +184,11 @@ test('map tiles and a Street style the browser cannot load while it is online sa
   await expect(notice).toBeVisible();
   await expect(claimsACause(page)).toHaveCount(0);
   await expect(potOnMap(page)).toBeVisible();
-  providers.serve();
+  providers.hold();
   await mapArea(page).getByRole('button', { name: 'Retry map' }).click();
+  await expect.poll(() => providers.held()).toBeGreaterThan(0);
+  await expect(notice).toBeVisible();
+  providers.serve();
   await expect(notice).toBeHidden();
 });
 

@@ -110,8 +110,8 @@
   let statusNote = $state<HTMLParagraphElement>();
   const statusCover = $derived(status ? statusNote : undefined);
   const noticeText = $derived.by(() => {
-    if (loadingStyle) return 'Loading map';
-    return availability === 'available' ? null : OUTAGE_NOTICE[availability];
+    if (availability !== 'available') return OUTAGE_NOTICE[availability];
+    return loadingStyle ? 'Loading map' : null;
   });
   const canRetry = $derived(
     !loadingStyle &&
