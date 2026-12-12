@@ -222,6 +222,7 @@ test('on a 640 by 320 screen, the second press of a double press on Show on map 
       return { left, right, y: top + height / 2 };
     });
   const showOnMapUnder = async (y: number) => {
+    await expect(sheet).toBeInViewport({ ratio: 1 });
     await showOnMap.evaluate((button, target) => {
       let area = button.parentElement;
       while (area && area.scrollHeight <= area.clientHeight)
