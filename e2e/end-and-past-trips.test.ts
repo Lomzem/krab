@@ -357,7 +357,8 @@ test('a past trip over two days opens on All, and Last day and Earlier days narr
       ask.getByRole('heading', { name: 'Delete trip?' })
     ).toBeVisible();
   }
-  await expect(toastOf(page)).not.toContainText('Trip deleted');
+  const deleted = page.getByText('Trip deleted', { exact: true });
+  expect(await deleted.count()).toBe(0);
 
   await releaseStorage(page);
   await expect(ask).toBeHidden();

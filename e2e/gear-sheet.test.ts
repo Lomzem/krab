@@ -512,7 +512,8 @@ test('deleting a drop already deleted in another tab closes the sheet without an
 
   await sheet.getByRole('button', { name: 'Delete drop' }).dblclick();
   await expect(sheet).toBeHidden();
-  await expect(toastOf(page)).not.toContainText("Couldn't");
+  const error = toastOf(page).filter({ hasText: "Couldn't" });
+  expect(await error.count()).toBe(0);
   await expect(gearRow(page, 'Pot 1')).toHaveCount(0);
   await expect(gearRow(page, 'Pot 2')).toBeVisible();
 });
