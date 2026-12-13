@@ -1,5 +1,10 @@
 import type { BrowserContext, Page, Route } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { expect, test as base } from './fixtures';
+
+type SessionConflict = 'none' | 'matching-id' | 'missing-id' | 'unresolved';
+const test = base.extend<{ sessionConflict: SessionConflict }>({
+  sessionConflict: 'none'
+});
 
 const email = 'crew@example.com';
 const code = '123456';
@@ -42,7 +47,11 @@ const crewSession = () => {
   };
 };
 
-const serveAccount = async (context: BrowserContext) => {
+const serveAccount = async (
+  context: BrowserContext,
+  initialConflict: SessionConflict
+) => {
+  let conflict = initialConflict;
   const session = crewSession();
   let active = false;
   let callback = '';
@@ -51,9 +60,10 @@ const serveAccount = async (context: BrowserContext) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
-    const json = (json: object) =>
+    const json = (json: object, status = 200) =>
       route.fulfill({
         json,
+        status,
         headers: {
           'access-control-allow-origin': 'http://127.0.0.1:4173',
           'access-control-allow-credentials': 'true'
@@ -93,12 +103,31 @@ const serveAccount = async (context: BrowserContext) => {
       if (fields.get('strategy') === 'oauth_google')
         callback = fields.get('redirect_url') ?? '';
       else if (fields.get('identifier') !== email) return route.abort();
+      if (conflict !== 'none') {
+        active = conflict !== 'unresolved';
+        return json(
+          {
+            errors: [{ code: 'session_exists', message: 'Already signed in' }]
+          },
+          422
+        );
+      }
     }
     if (path.endsWith('/prepare_first_factor'))
       prepared = fields.get('email_address_id') === 'idn_crew';
     if (path.endsWith('/attempt_first_factor'))
       active = prepared && fields.get('code') === code;
-    if (path === '/v1/client/sessions') active = false;
+    if (path === '/v1/client/sessions') {
+      const method = request.method();
+      if (
+        method !== 'DELETE' &&
+        !(method === 'POST' && url.searchParams.get('_method') === 'DELETE')
+      )
+        return route.abort();
+      conflict = 'none';
+      active = false;
+      callback = '';
+    }
     const signIn = {
       object: 'sign_in',
       id: 'sia_crew',
@@ -122,8 +151,13 @@ const serveAccount = async (context: BrowserContext) => {
       object: 'client',
       id: 'client_crew',
       sessions: active ? [session] : [],
-      sign_in: callback || active || path.includes('/sign_ins') ? signIn : null,
-      last_active_session_id: active ? session.id : null
+      sign_in:
+        conflict === 'none' &&
+        (callback || active || path.includes('/sign_ins'))
+          ? signIn
+          : null,
+      last_active_session_id:
+        active && conflict !== 'missing-id' ? session.id : null
     };
     if (path === '/v1/client' || path === '/v1/client/sessions')
       return json({ response: client });
@@ -167,6 +201,7 @@ const expectCrew = async (page: Page) => {
   await expect(dialog).toContainText(email);
   await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeVisible();
   await expect(dialog.getByRole('status')).toHaveText('Synced');
+  await expect(dialog).not.toContainText('On this phone only');
 };
 const signInByEmail = async (page: Page) => {
   await page.goto('/');
@@ -183,7 +218,63 @@ test.skip(
   process.env.PUBLIC_CONVEX_URL !== convex,
   'Requires a build with fictional account services'
 );
-test.beforeEach(async ({ context }) => serveAccount(context));
+test.beforeEach(async ({ context, sessionConflict }) =>
+  serveAccount(context, sessionConflict)
+);
+
+for (const [sessionConflict, description] of [
+  ['missing-id', 'without a last active ID'],
+  ['matching-id', 'with a matching last active ID']
+] as const) {
+  test.describe(`Clerk rejects sign-in ${description}`, () => {
+    test.use({ sessionConflict });
+
+    for (const action of ['Continue with Google', 'Send code']) {
+      test(`${action} recovers the only active session`, async ({ page }) => {
+        await page.goto('/');
+        await open(page);
+        const dialog = account(page);
+        if (action === 'Send code')
+          await dialog.getByRole('textbox', { name: /email/i }).fill(email);
+        await dialog.getByRole('button', { name: action }).click();
+        await expectCrew(page);
+      });
+    }
+  });
+}
+
+const hasSignInMarker = () =>
+  ['krab-social-sign-in', 'krab-cloud-account', 'krab-cloud-sync'].some((key) =>
+    localStorage.getItem(key)
+  );
+
+test.describe('Clerk rejects sign-in without a usable session', () => {
+  test.use({ sessionConflict: 'unresolved' });
+
+  test('Google offers sign-out before a fresh email sign-in can sync', async ({
+    page
+  }) => {
+    const requests = observeAccountRequests(page);
+    await page.goto('/');
+    await open(page);
+    const dialog = account(page);
+    await dialog.getByRole('button', { name: 'Continue with Google' }).click();
+    const alert = dialog.getByRole('alert');
+    await expect(alert).toHaveText('Session already open');
+    expect(await page.evaluate(hasSignInMarker)).toBe(false);
+    expect(requests).not.toContain('/v1/client/sessions');
+    await dialog.getByRole('button', { name: 'Sign out' }).click();
+    await expect(alert).toBeHidden();
+    expect(requests).toContain('/v1/client/sessions');
+    await dialog.getByRole('textbox', { name: /email/i }).fill(email);
+    await dialog.getByRole('button', { name: 'Send code' }).click();
+    await dialog.getByLabel('6-digit code').fill(code);
+    expect(requests).not.toContainEqual(expect.stringMatching(/^\/api\//));
+    await dialog.getByRole('button', { name: 'Verify' }).click();
+    await expectCrew(page);
+    expect(requests).toContain('/api/query');
+  });
+});
 
 test('Account in an open tab recognizes email sign-in in another tab', async ({
   page,

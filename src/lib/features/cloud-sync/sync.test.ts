@@ -373,20 +373,36 @@ const social = (
     primaryEmailAddress: { emailAddress: 'ana@example.com' }
   };
   const sessionExists = Object.assign(new Error('session exists'), {
+    code: 'api_response_error',
     errors: [{ code: 'session_exists' }]
   });
+  const active = {
+    id: 'session',
+    status: 'active',
+    user: account,
+    getToken: () => Promise.resolve('ana')
+  };
+  const sessions = existing === 'active' ? [active] : [];
+  const reload = vi.fn().mockResolvedValue({
+    lastActiveSessionId: null,
+    sessions: existing ? [active] : []
+  });
+  const signOut = vi.fn();
+  const removeSessions = vi.fn().mockResolvedValue(undefined);
+  const signIn = vi.fn().mockRejectedValue(sessionExists);
+  if (existing === 'session_exists') redirect.mockRejectedValue(sessionExists);
   class Clerk {
     load = load;
     status = 'ready';
+    signOut = signOut;
     user = existing === 'active' ? account : null;
     client = {
-      reload: () =>
-        Promise.resolve({
-          lastActiveSessionId: 'session',
-          sessions: [{ id: 'session', status: 'active' }]
-        }),
+      sessions,
+      lastActiveSessionId: null,
+      reload,
+      removeSessions,
       signIn: {
-        create: () => Promise.reject(sessionExists),
+        create: signIn,
         ...(verification === 'verified'
           ? complete
           : { status: 'needs_identifier' }),
@@ -395,17 +411,11 @@ const social = (
       },
       signUp: { create }
     };
-    session = {
-      status: 'active',
-      user: { id: 'ana' },
-      getToken: () => Promise.resolve('ana')
-    };
+    session = existing === 'active' ? active : null;
     setActive({ session }: { session: string }) {
       expect(session).toBe('session');
-      this.user = {
-        id: 'ana',
-        primaryEmailAddress: { emailAddress: 'ana@example.com' }
-      };
+      this.session = active;
+      this.user = account;
       return Promise.resolve();
     }
   }
@@ -415,8 +425,136 @@ const social = (
   }));
   const phone = device(timers, 'ana');
   const launch = () => CloudSync.fromEnv(phone.book.sync);
-  return { phone, launch, redirect, create, load, returnToKrab };
+  return {
+    phone,
+    launch,
+    redirect,
+    create,
+    load,
+    returnToKrab,
+    sessions,
+    active,
+    reload,
+    signIn,
+    signOut,
+    removeSessions
+  };
 };
+
+it.each(['check', 'google', 'email'] as const)(
+  'finds the only active session on first load during %s without starting sign-in',
+  async (action) => {
+    const { launch, sessions, active, signIn, redirect, load } =
+      social('verified');
+    sessions.push(active);
+    const cloud = launch();
+    cloud.openAccount();
+    expect(load).not.toHaveBeenCalled();
+    if (action === 'check') cloud.openAccount(true);
+    if (action === 'google')
+      expect(await cloud.startSocial('google')).toBeNull();
+    if (action === 'email')
+      expect(await cloud.sendCode('ana@example.com')).toBeNull();
+    await cloud.syncNow();
+    expect(cloud.status).toMatchObject({
+      kind: 'signed-in',
+      email: 'ana@example.com'
+    });
+    expect(signIn).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  }
+);
+
+it.each(['google', 'email'] as const)(
+  'recovers %s after session_exists with a stale last active ID',
+  async (action) => {
+    const { phone, launch, active, reload } = social(
+      'verified',
+      'session_exists'
+    );
+    reload.mockResolvedValueOnce({
+      lastActiveSessionId: 'stale',
+      sessions: [{ id: 'stale', status: 'pending' }, active]
+    });
+    await drop(phone, 'pot');
+    const cloud = launch();
+    const result =
+      action === 'google'
+        ? await cloud.startSocial('google')
+        : await cloud.sendCode(' ANA@example.com ');
+    expect(result).toBeNull();
+    expect(cloud.status).toMatchObject({
+      kind: 'signed-in',
+      email: 'ana@example.com'
+    });
+    await cloud.syncNow();
+    expect(server.rows('ana')).toHaveLength(1);
+  }
+);
+
+it('does not trust a default selection among multiple active accounts', async () => {
+  const { launch, sessions, active } = social('verified', 'active');
+  sessions.push({ ...active, id: 'other' });
+  const cloud = launch();
+  expect(await cloud.startSocial('google')).toBe('session-conflict');
+  expect(cloud.status.kind).toBe('signed-out');
+  expect(server.calls).toEqual([]);
+});
+
+it.each([
+  ['missing', []],
+  ['pending', [{ id: 'session', status: 'pending' }]],
+  [
+    'ambiguous',
+    [
+      { id: 'session', status: 'active' },
+      { id: 'other', status: 'active' }
+    ]
+  ]
+] as const)(
+  'keeps trips local and offers explicit sign-out for a %s session after session_exists',
+  async (_, sessions) => {
+    const { phone, launch, reload, signOut, removeSessions } = social(
+      'verified',
+      'session_exists'
+    );
+    reload.mockResolvedValueOnce({ lastActiveSessionId: null, sessions });
+    await drop(phone, 'pot');
+    const cloud = launch();
+    expect(await cloud.startSocial('google')).toBe('session-conflict');
+    expect(cloud.status.kind).toBe('signed-out');
+    await cloud.syncNow();
+    expect(server.calls).toEqual([]);
+    expect(signOut).not.toHaveBeenCalled();
+    expect(removeSessions).not.toHaveBeenCalled();
+  }
+);
+
+it('preserves session_exists when Clerk cannot refresh the session', async () => {
+  const { launch, reload } = social('verified', 'session_exists');
+  reload.mockRejectedValueOnce(new Error('reload failed'));
+  expect(await launch().sendCode('ana@example.com')).toBe('session-conflict');
+  expect(server.calls).toEqual([]);
+});
+
+it('sends an explicit sign-out even with no visible session and checks the result', async () => {
+  const { launch, reload, removeSessions, active } = social(
+    'verified',
+    'session_exists'
+  );
+  reload
+    .mockResolvedValueOnce({ sessions: [] })
+    .mockResolvedValueOnce({ signedInSessions: [active] })
+    .mockResolvedValueOnce({ signedInSessions: [] });
+  const cloud = launch();
+  expect(await cloud.sendCode('ana@example.com')).toBe('session-conflict');
+  await cloud.signOut();
+  expect(removeSessions).toHaveBeenCalledOnce();
+  expect(cloud.signOutFailed).toBe(true);
+  await cloud.signOut();
+  expect(cloud.signOutFailed).toBe(false);
+  expect(server.calls).toEqual([]);
+});
 
 it.each(['active', 'session_exists'] as const)(
   'does not back up to a different email when Clerk reports %s',
