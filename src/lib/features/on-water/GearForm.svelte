@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { Button } from '@ui-sdk/svelte/button';
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
+  import { tick } from 'svelte';
   import { FOCUS } from '#lib/shared/control-states.js';
   import {
     KIND_NAMES,
@@ -20,6 +22,7 @@
     roster,
     slot,
     name = $bindable(''),
+    multiple = $bindable(false),
     kind = $bindable('pot'),
     ondone,
     onremove
@@ -28,11 +31,13 @@
     roster: GearRoster;
     slot?: Exclude<BoardSlot, { state: 'in-water' }>;
     name?: string;
+    multiple?: boolean;
     kind?: Kind;
     ondone: (code?: string) => void;
     onremove?: (opener: HTMLElement) => void;
   } = $props();
 
+  const exampleNames = 'Red\nBlue\nGreen';
   const id = $derived(slot ? 'gear-name' : 'gear-names');
   const entry = $derived(slot ? null : gearEntry(name, roster.items, gear));
   const count = $derived(entry?.names.length ?? 0);
@@ -47,6 +52,32 @@
   );
   const escape = (event: KeyboardEvent) => {
     if (event.key === 'Escape' && !event.isComposing) ondone();
+  };
+
+  const switchMode = async (caret = name.length) => {
+    if (multiple) name = entry?.names[0] ?? '';
+    multiple = !multiple;
+    problem = '';
+    await tick();
+    const field = document.getElementById(id);
+    field?.focus();
+    if (
+      field instanceof HTMLInputElement ||
+      field instanceof HTMLTextAreaElement
+    )
+      field.setSelectionRange(caret, caret);
+  };
+
+  const pasteNames = (event: ClipboardEvent) => {
+    const field = event.currentTarget;
+    const text = event.clipboardData
+      ?.getData('text/plain')
+      .replace(/\r\n?/g, '\n');
+    if (!(field instanceof HTMLInputElement) || !text?.includes('\n')) return;
+    event.preventDefault();
+    const before = name.slice(0, field.selectionStart ?? name.length);
+    name = before + text + name.slice(field.selectionEnd ?? name.length);
+    void switchMode(before.length + text.length);
   };
 
   const submit = (event: SubmitEvent) => {
@@ -64,6 +95,7 @@
     }
     problem = outcome === 'empty' ? 'Enter a name' : 'Name already used';
     const field = document.getElementById(id);
+    if (field instanceof HTMLInputElement && duplicate) field.select();
     if (field instanceof HTMLTextAreaElement && duplicate) {
       const lines = name.split('\n');
       const line = lines.findLastIndex((value) => value.trim() === duplicate);
@@ -104,10 +136,23 @@
   </RadioGroup>
 
   <div class="grid min-w-0 gap-1.5">
-    <label class="text-sm font-semibold" for={id}
-      >{slot ? 'Gear name' : 'Gear names'}</label
+    <div
+      class="flex flex-wrap items-center justify-between gap-x-2"
+      class:min-h-11={!slot}
     >
-    {#if slot}
+      <label class="text-sm font-semibold" for={id}
+        >{multiple ? 'Gear names' : 'Gear name'}</label
+      >
+      {#if !slot && count <= 1}
+        <Button
+          type="button"
+          class="min-h-11 rounded-control px-2 text-sm font-semibold text-primary-ink {FOCUS}"
+          onclick={() => void switchMode()}
+          >{multiple ? 'Add one' : 'Add several'}</Button
+        >
+      {/if}
+    </div>
+    {#if !multiple}
       <UiInput
         {id}
         bind:value={name}
@@ -115,18 +160,17 @@
         autocorrect="off"
         spellcheck={false}
         enterkeyhint="done"
+        onpaste={slot ? undefined : pasteNames}
         oninput={() => {
           problem = '';
         }}
         aria-describedby={message ? `${id}-error` : undefined}
+        aria-invalid={duplicate ? 'true' : undefined}
       />
     {:else}
-      <p class="text-sm text-muted-foreground" id="gear-names-hint">
-        One name per line
-      </p>
       <UiTextarea
         {id}
-        placeholder="Type or paste names"
+        placeholder={exampleNames}
         rows={4}
         class="h-28 resize-none"
         bind:value={name}
@@ -136,9 +180,7 @@
         oninput={() => {
           problem = '';
         }}
-        aria-describedby={message
-          ? 'gear-names-hint gear-names-error'
-          : 'gear-names-hint'}
+        aria-describedby={message ? `${id}-error` : undefined}
         aria-invalid={duplicate ? 'true' : undefined}
       />
     {/if}
@@ -161,7 +203,6 @@
     </UiButton>
   </div>
   {#if slot && onremove}
-    <p class="text-sm text-muted-foreground">Past drops stay unchanged</p>
     <UiButton
       type="button"
       size="compact"

@@ -22,7 +22,8 @@ test('the drop dock shows the full selected name, bait and depth before release'
   await expect(page.getByText('Finding position')).toBeHidden();
   await gear.click();
   const board = page.getByRole('list', { name: 'My gear' });
-  const field = page.getByRole('textbox', { name: 'Gear names', exact: true });
+  await page.getByRole('button', { name: 'Add several' }).click();
+  const names = page.getByRole('textbox', { name: 'Gear names', exact: true });
   const pots = [
     'Orca',
     'Minnow',
@@ -38,13 +39,14 @@ test('the drop dock shows the full selected name, bait and depth before release'
     'Moss',
     red
   ];
-  await field.fill(pots.join('\n'));
+  await names.fill(pots.join('\n'));
   await page.getByRole('button', { name: 'Add 13 pots', exact: true }).click();
-  await expect(field).toBeHidden();
+  await expect(names).toBeHidden();
   const rows = board.getByRole('listitem');
   await expect(rows).toHaveCount(13);
   await expect(rows).toContainText(pots);
   await page.getByRole('button', { name: 'Add gear', exact: true }).click();
+  const field = page.getByRole('textbox', { name: 'Gear name', exact: true });
   await expect(field).toHaveValue('');
   await page.getByRole('radio', { name: 'Net', exact: true }).click();
   await field.fill(blue);

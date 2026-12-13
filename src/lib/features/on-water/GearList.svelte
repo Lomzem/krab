@@ -81,6 +81,7 @@
   const empty = $derived(!board.configured && !gear);
   let adding = $state(false);
   let names = $state('');
+  let multiple = $state(false);
   let kind = $state<Kind>('pot');
   type Edit = { code: string; name: string; kind: Kind };
   const drafts = new SvelteMap<string, Edit>();
@@ -149,18 +150,19 @@
     };
   };
 
-  const focusField = async (id: string) => {
+  const focusField = async (id: string, select = true) => {
     await tick();
     const field = document.getElementById(id);
     field?.closest('form')?.scrollIntoView({ block: 'nearest' });
     field?.focus();
-    if (field instanceof HTMLInputElement) field.select();
+    if (select && field instanceof HTMLInputElement) field.select();
   };
 
   const finishAdd = async (code?: string) => {
     adding = false;
     if (code) {
       names = '';
+      multiple = false;
       search = null;
       filter = 'all';
     }
@@ -432,7 +434,8 @@
               adding = !adding;
               if (adding) {
                 pauseEdit();
-                void focusField('gear-names');
+                if (!names) multiple = false;
+                void focusField('gear-names', false);
               }
             }}
           >
@@ -464,6 +467,7 @@
           {roster}
           {gear}
           bind:name={names}
+          bind:multiple
           bind:kind
           ondone={finishAdd}
         />
