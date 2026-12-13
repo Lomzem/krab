@@ -1,9 +1,11 @@
 import { Data, Effect, Result } from 'effect';
 import type { Clerk } from '@clerk/clerk-js';
+import { cancelAttempt, startAttempt } from './account';
 
 export type AuthProblem =
   | 'email'
   | 'email-required'
+  | 'different-account'
   | 'code'
   | 'expired'
   | 'busy'
@@ -12,6 +14,7 @@ export type AuthProblem =
 
 export class AuthFailed extends Data.TaggedError('AuthFailed')<{
   readonly problem: AuthProblem;
+  readonly existingSession?: boolean;
 }> {}
 
 export type Identity = { userId: string; email: string };
@@ -20,34 +23,19 @@ export type Provider = 'google' | 'facebook';
 
 export type CloudAuth = {
   restoreSession: () => Effect.Effect<Identity | null, AuthFailed>;
-  startSocial: (provider: Provider) => Effect.Effect<void, AuthFailed>;
-  finishSocial: () => Effect.Effect<Identity, AuthFailed>;
-  sendCode: (email: string) => Effect.Effect<void, AuthFailed>;
+  startSocial: (
+    provider: Provider
+  ) => Effect.Effect<Identity | null, AuthFailed>;
+  finishSocial: (provider: Provider) => Effect.Effect<Identity, AuthFailed>;
+  sendCode: (email: string) => Effect.Effect<Identity | null, AuthFailed>;
   verifyCode: (code: string) => Effect.Effect<Identity, AuthFailed>;
   signOut: () => Effect.Effect<void, AuthFailed>;
-  getToken: () => Effect.Effect<string | null, AuthFailed>;
+  getToken: (userId: string) => Effect.Effect<string | null, AuthFailed>;
 };
 
 type Client = NonNullable<Clerk['client']>;
 type SignIn = Client['signIn'];
 type SignUp = Client['signUp'];
-
-const SOCIAL_ATTEMPT = 'krab-social-sign-in';
-const clearAttempt = () => {
-  sessionStorage.removeItem(SOCIAL_ATTEMPT);
-};
-
-export const takeSocialReturn = (providers: readonly Provider[]) => {
-  const pending = Result.try(() => {
-    const started = sessionStorage.getItem(SOCIAL_ATTEMPT);
-    clearAttempt();
-    const query = new URLSearchParams(location.search);
-    return providers.find(
-      (provider) => provider === started && query.get(provider) === 'callback'
-    );
-  });
-  return Result.isSuccess(pending) ? (pending.success ?? null) : null;
-};
 
 type Flow =
   | { kind: 'sign-in'; resource: SignIn }
@@ -78,7 +66,8 @@ const loadClerk = async (publishableKey: string): Promise<Loaded> => {
   const clerk = new Clerk(publishableKey);
   await clerk.load({ polling: false, touchSession: false });
   const client = clerk.client;
-  if (!client) return Promise.reject(new Error('Clerk has no client'));
+  if (!client || clerk.status !== 'ready')
+    return Promise.reject(new Error('Clerk unavailable'));
   return {
     clerk,
     client,
@@ -89,7 +78,7 @@ const loadClerk = async (publishableKey: string): Promise<Loaded> => {
 
 const identityOf = (clerk: Clerk): Identity | null => {
   const user = clerk.user;
-  if (!user) return null;
+  if (!user || clerk.session?.status !== 'active') return null;
   return {
     userId: user.id,
     email: user.primaryEmailAddress?.emailAddress ?? ''
@@ -102,7 +91,10 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
   let missingEmail: SignUp | null = null;
 
   const fail = (code: string | null) =>
-    new AuthFailed({ problem: problemOf(code) });
+    new AuthFailed({
+      problem: problemOf(code),
+      existingSession: code === 'session_exists'
+    });
 
   const load = Effect.suspend(() => {
     loading ??= Effect.runPromise(
@@ -211,23 +203,33 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
     missingEmail = null;
   });
 
-  const startSocial = (loaded: Loaded, provider: Provider) =>
-    call(loaded, async () => {
-      sessionStorage.setItem(SOCIAL_ATTEMPT, provider);
-      await loaded.client.signIn.authenticateWithRedirect({
-        strategy: `oauth_${provider}`,
-        redirectUrl: new URL(`/?${provider}=callback`, location.origin).href,
-        redirectUrlComplete: new URL('/', location.origin).href
-      });
-    });
+  const startSocial = (loaded: Loaded, provider: Provider) => {
+    const attempt = startAttempt(provider);
+    if (!attempt) return Effect.fail(fail(null));
+    return Effect.tapError(
+      call(loaded, () =>
+        loaded.client.signIn.authenticateWithRedirect({
+          strategy: `oauth_${provider}`,
+          redirectUrl: attempt.callback,
+          redirectUrlComplete: new URL('/', location.origin).href
+        })
+      ),
+      () =>
+        Effect.sync(() => {
+          cancelAttempt(attempt.marker);
+        })
+    );
+  };
 
   const complete = (loaded: Loaded, done: Attempted) =>
     done.status === 'complete'
       ? Effect.tap(activate(loaded, done.createdSessionId), forget)
       : Effect.fail(fail(null));
 
-  const finishSocial = (loaded: Loaded) => {
+  const finishSocial = (loaded: Loaded, provider: Provider) => {
     const { signIn, signUp } = loaded.client;
+    if (signIn.firstFactorVerification.strategy !== `oauth_${provider}`)
+      return Effect.fail(fail(null));
     if (signIn.firstFactorVerification.status !== 'transferable') {
       return complete(loaded, signIn);
     }
@@ -247,23 +249,75 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
     );
   };
 
+  const refresh = async (loaded: Loaded) => {
+    const client = await loaded.client.reload();
+    const active = client.sessions.find(
+      (session) =>
+        session.id === client.lastActiveSessionId && session.status === 'active'
+    );
+    if (!active) return null;
+    if (loaded.clerk.session?.id !== active.id)
+      await loaded.clerk.setActive({ session: active.id });
+    return identityOf(loaded.clerk);
+  };
+
+  const restoreSession = () =>
+    loading
+      ? Effect.flatMap(load, (loaded) => call(loaded, () => refresh(loaded)))
+      : Effect.map(load, ({ clerk }) => identityOf(clerk));
+
+  const revoke = async (loaded: Loaded) => {
+    await loaded.clerk.signOut(() => undefined);
+    const client = await loaded.client.reload();
+    if (client.signedInSessions.length)
+      return Promise.reject(new Error('Sign-out incomplete'));
+  };
+
+  const start = (
+    run: (loaded: Loaded) => Effect.Effect<void, AuthFailed>,
+    email?: string
+  ) => {
+    const cached = loading !== null;
+    return Effect.gen(function* () {
+      const loaded = yield* load;
+      const reload = () => refresh(loaded);
+      let active = identityOf(loaded.clerk);
+      if (active && cached) active = yield* call(loaded, reload);
+      if (!active) {
+        const sent = yield* Effect.result(run(loaded));
+        if (Result.isSuccess(sent)) return null;
+        if (!sent.failure.existingSession)
+          return yield* Effect.fail(sent.failure);
+        active = yield* call(loaded, reload);
+        if (!active) return yield* Effect.fail(sent.failure);
+      }
+      if (
+        email !== undefined &&
+        (!active.email ||
+          active.email.toLowerCase() !== email.trim().toLowerCase())
+      )
+        return yield* Effect.fail(
+          new AuthFailed({ problem: 'different-account' })
+        );
+      return active;
+    });
+  };
+
   return {
-    restoreSession: () =>
-      Effect.map(load, (loaded) => identityOf(loaded.clerk)),
-    startSocial: (provider) =>
-      Effect.tapError(
-        Effect.flatMap(load, (loaded) => startSocial(loaded, provider)),
-        () => Effect.ignore(Effect.try(clearAttempt))
-      ),
-    finishSocial: () => Effect.flatMap(load, finishSocial),
+    restoreSession,
+    startSocial: (provider) => start((loaded) => startSocial(loaded, provider)),
+    finishSocial: (provider) =>
+      Effect.flatMap(load, (loaded) => finishSocial(loaded, provider)),
     sendCode: (email) =>
-      Effect.flatMap(load, (loaded) =>
-        Effect.map(
-          (missingEmail ? startSignUp : startSignIn)(loaded, email.trim()),
-          (started) => {
-            flow = started;
-          }
-        )
+      start(
+        (loaded) =>
+          Effect.map(
+            (missingEmail ? startSignUp : startSignIn)(loaded, email.trim()),
+            (started) => {
+              flow = started;
+            }
+          ),
+        email
       ),
     verifyCode: (code) =>
       Effect.flatMap(load, (loaded) => {
@@ -274,15 +328,18 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
         );
       }),
     signOut: () =>
-      Effect.flatMap(load, (loaded) =>
-        call(loaded, () => loaded.clerk.signOut())
+      Effect.andThen(
+        forget,
+        Effect.flatMap(load, (loaded) => call(loaded, () => revoke(loaded)))
       ),
-    getToken: () =>
+    getToken: (userId) =>
       Effect.flatMap(load, (loaded) =>
-        call(
-          loaded,
-          async () => (await loaded.clerk.session?.getToken()) ?? null
-        )
+        call(loaded, async () => {
+          const session = loaded.clerk.session;
+          if (session?.status !== 'active' || session.user.id !== userId)
+            return null;
+          return session.getToken();
+        })
       )
   };
 };

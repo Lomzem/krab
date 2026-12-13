@@ -64,8 +64,8 @@ const watched = () => {
     reading: () => {
       heard.readings += 1;
     },
-    paused: () => {
-      heard.pauses += 1;
+    visibility: (visible) => {
+      if (!visible) heard.pauses += 1;
     }
   });
   return { heard, stop };
@@ -85,7 +85,40 @@ const settle = () =>
   });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+test('a grant while hidden stays paused, and hiding or stopping cancels expiry and ignores readings', async () => {
+  vi.useFakeTimers();
+  const { turn, orient } = browser();
+  const compass = new Compass({
+    sensor: deviceCompass,
+    choice: { remembered: () => true, remember: () => undefined },
+    position: () => NOAA_ARCTIC,
+    now: () => JAN_2025
+  });
+  const shown = shownBy(compass);
+  compass.start();
+  compass.toggle();
+  turn('hidden');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(shown()?.kind).toBe('waiting');
+  expect(vi.getTimerCount()).toBe(0);
+  turn('visible');
+  orient(90);
+  expect(shown()?.kind).toBe('usable');
+  turn('hidden');
+  orient(180);
+  expect(shown()?.kind).toBe('waiting');
+  expect(vi.getTimerCount()).toBe(0);
+  turn('visible');
+  orient(270);
+  expect(shown()?.kind).toBe('usable');
+  compass.stop();
+  orient(0);
+  expect(shown()?.kind).toBe('off');
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test('the phone listens for orientation only while the page is visible, and not after it stops', () => {

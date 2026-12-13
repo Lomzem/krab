@@ -1,4 +1,4 @@
-import { Effect, Result } from 'effect';
+import { Effect, Exit, Result } from 'effect';
 import type {
   OutboxEntry,
   StorageFailed,
@@ -36,7 +36,7 @@ export type EngineState = { phase: SyncPhase; pending: number };
 export type EngineDeps = {
   trips: TripSync;
   transport: SyncTransport;
-  token: () => Effect.Effect<string | null, SyncFailed>;
+  token: (userId: string) => Effect.Effect<string | null, SyncFailed>;
   timers: SyncTimers;
   random: () => number;
   batchId: () => string;
@@ -97,7 +97,7 @@ const acksOf = (sent: Sent, results: readonly PushResult[]): SyncAck[] =>
 export class SyncEngine {
   readonly #deps: EngineDeps;
   #userId: string | null = null;
-  #session = 0;
+  #session = new AbortController();
   #state: EngineState = { phase: 'idle', pending: 0 };
   #wanted: { pull: boolean } | null = null;
   #running: Promise<void> | null = null;
@@ -125,7 +125,9 @@ export class SyncEngine {
   }
 
   stop() {
-    this.#session += 1;
+    this.#session.abort();
+    this.#session = new AbortController();
+    this.#running = null;
     this.#userId = null;
     this.#wanted = null;
     this.#outstanding.sent = null;
@@ -210,14 +212,20 @@ export class SyncEngine {
     }
   }
 
-  async #round(session: number, pull: boolean) {
+  async #round(session: AbortController, pull: boolean) {
     const userId = this.#userId;
     if (userId === null) return;
     this.#set({ phase: 'syncing' });
-    const outcome = await Effect.runPromise(
-      Effect.result(this.#work(userId, pull))
+    const exit = await Effect.runPromiseExit(
+      Effect.result(this.#work(userId, pull)),
+      { signal: session.signal }
     );
-    if (session !== this.#session) return;
+    if (session.signal.aborted) return;
+    if (Exit.isFailure(exit)) {
+      this.#fail(syncFailed('failed'), pull);
+      return;
+    }
+    const outcome = exit.value;
     if (Result.isSuccess(outcome)) {
       this.#failures = 0;
       this.#rateLimited = false;
@@ -262,7 +270,7 @@ export class SyncEngine {
     const { trips, transport } = deps;
     const outstanding = this.#outstanding;
     return Effect.gen(function* () {
-      const token = yield* deps.token();
+      const token = yield* deps.token(userId);
       if (token === null) return yield* Effect.fail(syncFailed('unauthorized'));
       const before = yield* trips.readSyncState();
       if (before.owner !== userId) yield* trips.resetSyncState(userId);

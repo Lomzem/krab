@@ -62,7 +62,7 @@ const watch = (listener: SensorListener) => {
   };
   const unwatch = watchVisibility((visible) => {
     listen(visible);
-    if (!visible) listener.paused();
+    listener.visibility(visible);
   });
   return () => {
     unwatch();

@@ -53,21 +53,23 @@ const showKeyboard = async (page: Page, field: Locator, action: Locator) => {
   await expectEntrySize(field);
   await field.tap();
   await expect(field).toBeFocused();
-  await page.evaluate(() => {
-    const viewport = window.visualViewport;
-    if (!viewport) return;
-    Object.defineProperties(viewport, {
-      height: { value: 280 },
-      offsetTop: { value: 48 }
-    });
-    viewport.dispatchEvent(new Event('resize'));
-  });
+  await simulateKeyboard(page);
   const sheet = page.getByRole('dialog');
   await expect.poll(() => sheet.evaluate(aboveKeyboard)).toBe(true);
   await expect(field).toBeInViewport({ ratio: 1 });
   await expect(action).toBeInViewport({ ratio: 1 });
 };
 
+const simulateKeyboard = (page: Page) =>
+  page.evaluate(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    Object.defineProperties(viewport, {
+      height: { value: 280, configurable: true },
+      offsetTop: { value: 48, configurable: true }
+    });
+    viewport.dispatchEvent(new Event('resize'));
+  });
 test('a keyboard that pans and shrinks the visual viewport leaves the field and Save reachable', async ({
   page
 }) => {
@@ -83,33 +85,48 @@ test('a keyboard that pans and shrinks the visual viewport leaves the field and 
   ).toBeVisible();
 });
 
-test('My gear keeps Add steady and Rename reachable above the keyboard', async ({
+const inVisualViewport = (element: Element) => {
+  const viewport = window.visualViewport;
+  if (!viewport) return false;
+  const { top, bottom } = element.getBoundingClientRect();
+  return (
+    top >= viewport.offsetTop && bottom <= viewport.offsetTop + viewport.height
+  );
+};
+
+test('Gear keeps multiline entry steady and inline Save reachable above the keyboard', async ({
   page
 }) => {
   await page.getByRole('tab', { name: 'Gear', exact: true }).tap();
-  await page.getByRole('button', { name: 'Add gear' }).tap();
-  const sheet = page.getByRole('dialog');
-  const field = sheet.getByLabel('Gear name');
-  const add = sheet.getByRole('button', { name: 'Add', exact: true });
-  await showKeyboard(page, field, add);
+  const field = page.getByRole('textbox', { name: 'Gear names' });
+  await expect(field).not.toBeFocused();
+  await expectEntrySize(field);
+  await field.tap();
+  await simulateKeyboard(page);
+  const add = page.getByRole('button', { name: /^Add .*pot/ });
+  await expect.poll(() => add.evaluate(inVisualViewport)).toBe(true);
   const position = await field.boundingBox();
   for (const name of ['One', 'Two', 'Three', 'Four']) {
     await page.keyboard.type(name);
-    await add.tap();
-    await expect(field).toHaveValue('');
+    await page.keyboard.press('Enter');
     await expect(field).toBeFocused();
     expect(await field.boundingBox()).toEqual(position);
-    await expect(add).toBeInViewport({ ratio: 1 });
+    expect(await field.evaluate(inVisualViewport)).toBe(true);
+    expect(await add.evaluate(inVisualViewport)).toBe(true);
   }
-  await sheet.getByRole('button', { name: 'Rename Four' }).tap();
-  const rename = sheet.getByLabel('New name');
-  const save = sheet.getByRole('button', { name: 'Save' });
-  await showKeyboard(page, rename, save);
+  await expect(field).toHaveValue('One\nTwo\nThree\nFour\n');
+  await page.getByRole('button', { name: 'Add 4 pots' }).tap();
+  await page.getByRole('button', { name: 'Edit gear Four' }).tap();
+  const rename = page.getByLabel('Gear name', { exact: true });
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await expect(rename).toBeFocused();
+  await expectEntrySize(rename);
+  await simulateKeyboard(page);
+  await expect.poll(() => save.evaluate(inVisualViewport)).toBe(true);
+  expect(await rename.evaluate(inVisualViewport)).toBe(true);
   await rename.fill('North');
   await save.tap();
-  const renamed = sheet.getByRole('button', { name: 'Rename North' });
+  const renamed = page.getByRole('button', { name: 'Edit gear North' });
   await expect(renamed).toBeFocused();
   await expect(renamed).toBeInViewport({ ratio: 1 });
-  await sheet.getByRole('button', { name: 'Close' }).tap();
-  await expect(sheet).toBeHidden();
 });

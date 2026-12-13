@@ -22,6 +22,7 @@ type Needs = {
   now: () => number;
 };
 
+const SILENCE_MS = 5000;
 const OFF: CompassState = { kind: 'off' };
 const WAITING: CompassState = { kind: 'waiting' };
 const STARTING: CompassState = { kind: 'starting' };
@@ -45,6 +46,8 @@ export class Compass {
   #state: CompassState = OFF;
   #runs: ((state: CompassState) => void)[] = [];
   #detach: (() => void) | null = null;
+  #visible = true;
+  #expiry: ReturnType<typeof setTimeout> | undefined;
   #asking: Promise<Access> | null = null;
   #smoothing: Smoothing = NO_SMOOTHING;
   #declination: Declination | null = null;
@@ -109,13 +112,18 @@ export class Compass {
     this.#needs.choice.remember(true);
     this.#attach();
     const { kind } = this.#state;
-    if (kind === 'off' || kind === 'waiting') this.#set(STARTING);
+    if (this.#visible && (kind === 'off' || kind === 'waiting')) {
+      this.#set(STARTING);
+    }
   }
 
   #attach() {
     this.#detach ??= this.#needs.sensor.watch({
       reading: this.#read,
-      paused: this.#paused
+      visibility: (visible) => {
+        this.#visible = visible;
+        if (!visible) this.#wait();
+      }
     });
   }
 
@@ -150,7 +158,7 @@ export class Compass {
     );
   };
 
-  readonly #paused = () => {
+  readonly #wait = () => {
     this.#unusable(WAITING);
   };
 
@@ -160,6 +168,14 @@ export class Compass {
   }
 
   #set(state: CompassState) {
+    clearTimeout(this.#expiry);
+    if (
+      state.kind === 'starting' ||
+      state.kind === 'usable' ||
+      state.kind === 'calibrating'
+    ) {
+      this.#expiry = setTimeout(this.#wait, SILENCE_MS);
+    }
     this.#state = state;
     const key = shownKey(state);
     if (key === this.#shown) return;

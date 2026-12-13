@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test, toastOf } from './fixtures';
+import { expect, storedDrops, test, toastOf } from './fixtures';
 import { expectAccessibleInBothThemes } from './accessibility';
 import { MADE_UP_SEA } from '../playwright.config';
 import { deliverFix, holdFixes } from './held-geolocation';
@@ -230,4 +230,49 @@ test('a drop saved while an older reload is still reading stays on the Gear list
   await expect(inWaterRow(page, 'Pot 3')).toHaveCount(1);
   await expect(inWaterRow(page, 'Pot 2')).toHaveCount(1);
   await expect(inWater).toHaveCount(2);
+});
+
+test('a failed End trip write keeps the unsaved drop and its setup available for Retry', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await startWithLocation(page);
+  await dropPot(page, 'Pot 1');
+  await page.getByRole('button', { name: 'Next drop', exact: true }).click();
+  const setup = page.getByRole('dialog');
+  await setup.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await setup.getByLabel('Depth').fill('70');
+  await setup.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(setup).toBeHidden();
+
+  await failStorage(page, 'writes');
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  const recovery = page.getByRole('region', { name: 'Unsaved drops' });
+  await expect(recovery).toContainText('1 unsaved');
+  await expect(
+    page.getByRole('button', { name: 'Next drop ready' })
+  ).toBeVisible();
+  await tab(page, 'Gear').click();
+  const end = page.getByRole('main').getByRole('button', { name: 'End trip' });
+  await end.click();
+  const ask = page.getByRole('alertdialog', { name: 'End trip?' });
+  await expect(ask).toContainText('Squid · 70 ft');
+  await expect(ask).toContainText('7:30:');
+  await ask.getByRole('button', { name: 'Discard and end trip' }).click();
+  await expect(ask).toContainText("Couldn't end the trip");
+  await ask.getByRole('button', { name: 'Keep trip going' }).click();
+  await expect(end).toBeFocused();
+  expect(await storedDrops(page)).toBe(1);
+  await failStorage(page, null);
+  await recovery.getByRole('button', { name: 'Retry' }).click();
+  await expect(toastOf(page)).toContainText('Pot 2 dropped');
+  await expect(recovery).toBeHidden();
+  await page.reload();
+  await tab(page, 'Gear').click();
+  await inWaterRow(page, 'Pot 2').click();
+  await expect(setup.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Squid'
+  );
+  await expect(setup.getByLabel('Depth')).toHaveValue('70');
+  expect(await storedDrops(page)).toBe(2);
 });

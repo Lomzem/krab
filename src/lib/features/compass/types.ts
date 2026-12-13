@@ -9,7 +9,7 @@ export type Access = 'granted' | 'denied' | 'unsupported';
 
 export type SensorListener = {
   reading: (reading: Reading) => void;
-  paused: () => void;
+  visibility: (visible: boolean) => void;
 };
 
 export type HeadingSensor = {

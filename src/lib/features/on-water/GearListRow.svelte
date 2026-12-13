@@ -1,7 +1,11 @@
 <script lang="ts">
   import { Button } from '@ui-sdk/svelte/button';
   import type { Snippet } from 'svelte';
-  import type { Drop, Kind } from '#lib/features/trip/index.js';
+  import {
+    KIND_NAMES,
+    type Drop,
+    type Kind
+  } from '#lib/features/trip/index.js';
   import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import GearIcon from './GearIcon.svelte';
@@ -15,6 +19,8 @@
     soak,
     children,
     trailing,
+    action,
+    next = false,
     onopen
   }: {
     kind: Kind;
@@ -24,6 +30,8 @@
     soak?: number;
     children: Snippet;
     trailing?: Snippet;
+    action?: Snippet;
+    next?: boolean;
     onopen: (opener: HTMLElement) => void;
   } = $props();
 
@@ -37,11 +45,14 @@
   };
 </script>
 
-<li class="@container">
+<li class="@container flex min-w-0 items-center">
   <Button
-    class="flex min-h-17 w-full touch-manipulation items-center gap-x-2 gap-y-1 px-3 py-3 text-left [overflow-wrap:anywhere] hover:bg-muted active:bg-secondary @max-[16rem]:flex-wrap @sm:gap-x-3 @sm:px-4 {FOCUS_INSET} {PRESS}"
+    class="flex min-h-15 min-w-0 flex-1 touch-manipulation items-center gap-x-2 gap-y-1 px-2 py-2 text-left [overflow-wrap:anywhere] hover:bg-muted active:bg-secondary @max-[16rem]:flex-wrap @sm:px-3 {FOCUS_INSET} {PRESS}"
     data-drop={drop?.id}
     data-roster-code={drop ? undefined : name}
+    aria-description={next
+      ? `${KIND_NAMES[kind]}, next drop`
+      : KIND_NAMES[kind]}
     aria-haspopup="dialog"
     onclick={(event) => {
       if (event.currentTarget instanceof HTMLElement)
@@ -52,17 +63,24 @@
       class="flex min-w-0 flex-1 items-center gap-2 @max-[16rem]:basis-full @sm:gap-3"
     >
       <span
-        class="grid h-9 flex-none place-items-center border-l-3 pl-2 {marks[
+        class="grid h-9 flex-none place-items-center border-l-3 pl-1 @max-[13rem]:hidden {marks[
           state
         ]}"
       >
-        <GearIcon {kind} size={22} />
+        <GearIcon {kind} size={20} />
       </span>
       <span class="min-w-0 flex-1 text-sm text-muted-foreground tabular-nums">
         <span
           class="block text-control font-bold tracking-tight text-foreground"
         >
-          {name}
+          <span class="whitespace-pre-wrap">{name}</span>
+          {#if next}
+            <span
+              aria-hidden="true"
+              class="inline-block rounded-md bg-accent px-1.5 align-middle text-xs font-semibold tracking-normal text-accent-foreground"
+              >Next</span
+            >
+          {/if}
           {#if soak}
             <span
               class="text-sm font-medium tracking-normal text-muted-foreground"
@@ -70,12 +88,15 @@
             >
           {/if}
         </span>
+        <span class="hidden @max-[13rem]:block" aria-hidden="true"
+          >{KIND_NAMES[kind]}</span
+        >
         {#if drop?.label}
-          <span class="line-clamp-2 text-foreground">{drop.label}</span>
+          <span class="block text-foreground">{drop.label}</span>
         {/if}
         {@render children()}
         {#if summary}
-          <span class="line-clamp-2">{summary}</span>
+          <span class="block">{summary}</span>
         {/if}
       </span>
     </span>
@@ -83,7 +104,8 @@
       class="ml-auto flex max-w-full items-center gap-1 text-sm font-medium text-muted-foreground"
     >
       {@render trailing?.()}
-      <Icon name="forward" size={16} />
+      {#if drop}<Icon name="forward" size={16} />{/if}
     </span>
   </Button>
+  {@render action?.()}
 </li>

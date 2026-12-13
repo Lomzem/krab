@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { Button } from '@ui-sdk/svelte/button';
   import { tick, untrack } from 'svelte';
-  import { FOCUS, PRESS } from '#lib/shared/control-states.js';
+  import { FOCUS } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import { type DropDetails, type Kind } from '#lib/features/trip/index.js';
   import { savedBait, type BaitChoice } from './bait-options';
@@ -16,12 +15,8 @@
   } from './details-draft';
   import GearIcon from './GearIcon.svelte';
   import KindField from './KindField.svelte';
-  import {
-    applySetup,
-    canReuseSetup,
-    setupSummary,
-    type PrepSetup
-  } from './next-drop-prep';
+  import type { PrepSetup } from './next-drop-prep';
+  import RepeatSetup from './RepeatSetup.svelte';
   import type { Notice } from './on-water.svelte';
   import type { RosterGear } from './roster.svelte';
   import Sheet from './Sheet.svelte';
@@ -116,8 +111,6 @@
       )
   );
 
-  const reusable = $derived(canReuseSetup(draft, prior) ? prior : null);
-
   const leave = () => {
     if (asking) {
       asking = false;
@@ -144,13 +137,6 @@
     discarding = false;
     asking = false;
     onclose();
-  };
-
-  const reuse = (event: MouseEvent) => {
-    if (!reusable) return;
-    draft = applySetup(draft, reusable);
-    saveError = null;
-    if (event.detail === 0) void tick().then(() => heading?.focus());
   };
 
   const commit = async (advance: boolean) => {
@@ -232,18 +218,7 @@
     onsubmit={save}
     novalidate
   >
-    {#if reusable}
-      <Button
-        type="button"
-        class="flex min-h-11 w-full flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 rounded-control bg-secondary px-3 py-2.5 text-left text-base [overflow-wrap:anywhere] text-secondary-foreground active:brightness-95 {FOCUS} {PRESS}"
-        onclick={reuse}
-      >
-        <span class="font-semibold text-primary-ink">Repeat setup</span>
-        <span class="font-medium text-foreground tabular-nums"
-          >{setupSummary(reusable)}</span
-        >
-      </Button>
-    {/if}
+    <RepeatSetup bind:draft {prior} {heading} />
     <DetailsFields
       bind:draft
       {baits}
@@ -279,12 +254,20 @@
       >Save</UiButton
     >
     {#if nextTarget}
-      <UiButton
-        type="button"
-        variant="accent-outline"
-        class="flex-[2_1_9.5rem]"
-        onclick={() => void commit(true)}>Save and next</UiButton
+      <div
+        class="grid min-w-0 flex-[2_1_9.5rem] gap-1 text-center [overflow-wrap:anywhere]"
       >
+        <UiButton
+          type="button"
+          variant="accent-outline"
+          aria-describedby="next-drop-destination"
+          onclick={() => void commit(true)}>Save and next</UiButton
+        >
+        <span
+          id="next-drop-destination"
+          class="text-sm font-medium text-primary-ink">{nextTarget.code}</span
+        >
+      </div>
     {/if}
     {#if prepared}
       <UiButton variant="outline" class="flex-[1_1_5rem]" onclick={clear}

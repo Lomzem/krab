@@ -162,6 +162,9 @@
       ? ({ label: 'Save', variant: 'primary' } as const)
       : ({ label: 'Save catch', variant: 'action' } as const);
   });
+  const saveLabel = $derived(
+    session.draft?.recovered && session.dirty ? 'Retry save' : saveAction.label
+  );
 </script>
 
 <Sheet
@@ -258,7 +261,7 @@
     {/if}
     {#if subject && canUndoCollect(subject.trip, subject.drop)}
       <UiButton
-        class="flex-[0_1_auto]"
+        class="min-w-0 flex-[1_1_8rem] px-2"
         aria-disabled={busy || session.saving}
         onclick={() => {
           session.undoCollect();
@@ -269,11 +272,13 @@
       type="submit"
       form={FORM_ID}
       variant={saveAction.variant}
+      aria-busy={session.writing}
       aria-disabled={busy || session.saving}
-      class="flex-[1_1_8rem]"
-      >{session.draft?.recovered && session.dirty
-        ? 'Retry save'
-        : saveAction.label}</UiButton
+      class="min-w-0 flex-[1_1_8rem] px-2 aria-busy:opacity-100"
     >
+      <span class:sr-only={session.writing}>{saveLabel}</span>
+      {#if session.writing}<span aria-hidden="true">Saving…</span>{/if}
+    </UiButton>
+    <span class="sr-only" role="status">{session.writing ? 'Saving' : ''}</span>
   {/snippet}
 </Sheet>

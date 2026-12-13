@@ -18,6 +18,7 @@
   import type { Camera } from '#lib/features/map/index.js';
   import {
     activeGear,
+    inWaterCount,
     type Drop,
     type DropAttempt,
     type DropDetails,
@@ -63,7 +64,6 @@
     saveKind,
     savedKind
   } from './preferences';
-  import RosterSheet from './RosterSheet.svelte';
   import type { RosterGear } from './roster.svelte';
   import { TABS, tabOf, type Tab } from './tabs';
 
@@ -103,9 +103,6 @@
     at: number;
     code: string | null;
   } | null>(null);
-  let rosterOpen = $state(false);
-  let rosterButton = $state<HTMLButtonElement>();
-  let rosterOpener: HTMLElement | null = null;
   let camera = $state.raw<Camera | null>(null);
   let main = $state<HTMLElement>();
   const scrolls: Record<Tab, number> = { map: 0, gear: 0, trips: 0 };
@@ -129,7 +126,7 @@
   let droppingAgain = $state(false);
   let slowAttempt = $state.raw<DropAttempt | null>(null);
   let dropReplaced = false;
-  const busy = $derived(water.pending !== null);
+  const busy = $derived(water.pending !== null || water.retrying);
   const savingAttempt = $derived(water.pending?.attempt ?? null);
   const savingShown = $derived(
     water.pending !== null &&
@@ -149,7 +146,7 @@
     remove: (dropId) => water.remove(dropId),
     undoCollect: (dropId, name) => water.undoCollect(dropId, name),
     saving: (dropId) => water.saving(dropId),
-    placing: () => busy,
+    placementBlocked: (code, id) => water.placementBlocked(code, id),
     observeStored: (observer) => {
       water.observeStored(observer);
     },
@@ -193,6 +190,7 @@
   const rowShown = $derived(
     tab === 'map' ||
       water.notice !== null ||
+      water.unsaved.length > 0 ||
       (tab === 'gear' &&
         (dockStatus?.kind === 'denied' || dockStatus?.kind === 'finding'))
   );
@@ -396,11 +394,11 @@
     void switchTo('map');
   };
 
-  const endTrip = async () => {
+  const endTrip = async (choice: 'keep' | 'discard') => {
     const trip = water.trip;
     if (!trip || ending) return;
     ending = true;
-    const ended = await water.endTrip(trip.id);
+    const ended = await water.endTrip(trip.id, choice);
     ending = false;
     if (ended) {
       endedTripId = trip.id;
@@ -457,15 +455,17 @@
     nextOpen = true;
   };
 
+  const rememberSetup = (setup: PrepSetup, code: string | null = null) => {
+    lastPrepared = { setup, at: Date.now(), code };
+  };
+
   const savePrepare = (details: DropDetails, nextKind: Kind) => {
     const target = nextTarget;
     const select = target !== null ? !board.prepared : true;
     if (!nextPrep.onsave(details, select)) return false;
     if (target === null) kind = nextKind;
     const setup = setupOf(details);
-    if (setup) {
-      lastPrepared = { setup, at: Date.now(), code: target?.code ?? null };
-    }
+    if (setup) rememberSetup(setup, target?.code);
     return true;
   };
 
@@ -483,26 +483,21 @@
     return true;
   };
 
-  const openRoster = (opener: HTMLElement) => {
-    rosterOpener = opener;
-    rosterOpen = true;
-  };
-
   const nextReturnFocus = () => {
-    if (nextOpener?.isConnected) return nextOpener;
-    if (nextTarget) {
-      const row = document.querySelector<HTMLElement>(
-        `[data-roster-code="${CSS.escape(nextTarget.code)}"]`
-      );
-      if (row) return row;
+    const target = nextOpener?.isConnected
+      ? nextOpener
+      : nextTarget &&
+        document.querySelector<HTMLElement>(
+          `[data-roster-code="${CSS.escape(nextTarget.code)}"]`
+        );
+    if (target) {
+      if (target !== prepareButton)
+        void tick().then(() => {
+          target.closest('li')?.scrollIntoView({ block: 'nearest' });
+        });
+      return target;
     }
     return prepareButton?.isConnected ? prepareButton : restingFocus();
-  };
-
-  const rosterReturnFocus = () => {
-    if (rosterOpener?.isConnected) return rosterOpener;
-    if (rosterButton?.isConnected) return rosterButton;
-    return restingFocus();
   };
 
   const endReturnFocus = () =>
@@ -591,44 +586,43 @@
       {/if}
     </TabsPanel>
     <TabsPanel value="gear" keepMounted class="flex min-h-0 flex-1 flex-col">
-      {#if tab === 'gear'}
-        {#if water.load === 'failed'}
-          <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
-            <h1 class="text-display font-bold tracking-tight">Gear</h1>
-          </header>
-          <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
-        {:else if water.load === 'ready'}
-          <GearList
-            {gear}
-            {board}
-            compass={$compass}
-            onopen={opensFrom('list')}
-            onprepare={openPrepare}
-            onmanage={openRoster}
-            canEnd={!busy}
-            onend={() => {
-              endOpen = true;
-            }}
-            endedTrip={endedTrip !== null}
-            onviewended={() => void viewEndedTrip()}
-            attachEndButton={elementRef<HTMLButtonElement>((element) => {
-              endButton = element;
-            })}
-            attachRosterButton={elementRef<HTMLButtonElement>((element) => {
-              rosterButton = element;
-            })}
-            bind:heading={gearHeading}
-          />
-        {:else}
-          <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
-            <h1 class="text-display font-bold tracking-tight">Gear</h1>
-          </header>
-          <p
-            class="mx-auto w-full max-w-2xl px-4 text-base text-muted-foreground"
-          >
-            Loading trip
-          </p>
-        {/if}
+      {#if water.load === 'failed' && tab === 'gear'}
+        <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
+          <h1 class="text-display font-bold tracking-tight">Gear</h1>
+        </header>
+        <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
+      {:else if water.load === 'ready'}
+        <GearList
+          {gear}
+          {board}
+          compass={$compass}
+          onopen={opensFrom('list')}
+          onprepare={openPrepare}
+          onprepared={rememberSetup}
+          active={tab === 'gear'}
+          {roster}
+          baits={nextBaits}
+          prior={nextPrior}
+          canEnd={!busy}
+          onend={() => {
+            endOpen = true;
+          }}
+          endedUncollected={endedTrip ? inWaterCount(endedTrip) : null}
+          onviewended={() => void viewEndedTrip()}
+          attachEndButton={elementRef<HTMLButtonElement>((element) => {
+            endButton = element;
+          })}
+          bind:heading={gearHeading}
+        />
+      {:else if tab === 'gear'}
+        <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
+          <h1 class="text-display font-bold tracking-tight">Gear</h1>
+        </header>
+        <p
+          class="mx-auto w-full max-w-2xl px-4 text-base text-muted-foreground"
+        >
+          Loading trip
+        </p>
       {/if}
     </TabsPanel>
     <TabsPanel value="trips" keepMounted class="flex min-h-0 flex-1 flex-col">
@@ -702,22 +696,12 @@
     notice={water.notice}
   />
 
-  <RosterSheet
-    open={rosterOpen}
-    {roster}
-    slots={board.slots}
-    onclose={() => {
-      rosterOpen = false;
-    }}
-    returnFocus={rosterReturnFocus}
-    notice={water.notice}
-  />
-
   <EndTripSheet
-    trip={water.trip}
+    uncollected={gear?.inWater ?? []}
+    unsaved={water.unsaved}
     open={endOpen && water.trip !== null}
     busy={ending}
-    onend={() => void endTrip()}
+    onend={(choice) => void endTrip(choice)}
     onclose={() => {
       endOpen = false;
     }}
@@ -755,9 +739,9 @@
                 dropButton = element;
               })}
               denied={readiness.status.kind === 'denied'}
-              finding={water.notice !== null &&
+              finding={(water.notice !== null || water.unsaved.length > 0) &&
                 readiness.status.kind === 'finding'}
-              {busy}
+              busy={water.placementBlocked(board.selected?.code)}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
                 prepareButton = element;
               })}
@@ -765,9 +749,7 @@
               onprepare={() => {
                 openPrepare(board.selected, prepareButton ?? null);
               }}
-              onselect={(code: string) => {
-                roster.select(code);
-              }}
+              onselect={(code: string) => roster.select(code)}
               onopengear={() => {
                 void switchTo('gear');
               }}
@@ -792,7 +774,14 @@
           water.notice?.key === dropNoticeOnShow}
         onundo={undo}
         blocked={water.undoBlocked}
+        unsaved={endOpen ? [] : water.unsaved}
+        retrying={water.retrying}
+        placing={water.pending !== null}
         onretry={retry}
+        ondiscard={(key) => {
+          water.discard(key);
+        }}
+        returnFocus={restingFocus}
         ondismiss={(key: number) => {
           water.dismiss(key);
         }}

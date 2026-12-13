@@ -1,0 +1,400 @@
+import type { BrowserContext, Page, Route } from '@playwright/test';
+import { expect, test } from './fixtures';
+
+const email = 'crew@example.com';
+const code = '123456';
+const clerk = 'fictional-crew-42.clerk.accounts.dev';
+const convex = 'https://fictional-crew-42.convex.cloud';
+const provider = 'https://provider.example/authorize';
+const browserId = 'db_crew';
+
+const encode = (value: object) =>
+  Buffer.from(JSON.stringify(value)).toString('base64url');
+
+const crewSession = () => {
+  const iat = Math.floor(Date.now() / 1000);
+  const id = 'sess_crew';
+  const sub = 'user_crew';
+  const header = encode({ alg: 'RS256', typ: 'JWT' });
+  const claims = encode({
+    iat,
+    exp: iat + 600,
+    sid: id,
+    sub,
+    iss: 'https://' + clerk
+  });
+  return {
+    object: 'session',
+    id,
+    status: 'active',
+    last_active_token: {
+      object: 'token',
+      jwt: header + '.' + claims + '.fictional'
+    },
+    user: {
+      id: sub,
+      object: 'user',
+      primary_email_address_id: 'idn_crew',
+      email_addresses: [
+        { id: 'idn_crew', object: 'email_address', email_address: email }
+      ]
+    }
+  };
+};
+
+const serveAccount = async (context: BrowserContext) => {
+  const session = crewSession();
+  let active = false;
+  let callback = '';
+  let prepared = false;
+  const answer = (route: Route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    const json = (json: object) =>
+      route.fulfill({
+        json,
+        headers: {
+          'access-control-allow-origin': 'http://127.0.0.1:4173',
+          'access-control-allow-credentials': 'true'
+        }
+      });
+    if (url.href === provider && callback) {
+      active = true;
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<a href="' + callback + '">Return to Krab</a>'
+      });
+    }
+    if (
+      url.origin === convex &&
+      path === '/api/query' &&
+      active &&
+      request.headers()['authorization'] ===
+        'Bearer ' + session.last_active_token.jwt
+    ) {
+      return json({
+        status: 'success',
+        value: { kind: 'ok', changes: [], cursor: 0, hasMore: false }
+      });
+    }
+    if (url.hostname !== clerk) return route.abort();
+    if (path === '/v1/dev_browser') return json({ id: browserId });
+    if (url.searchParams.get('__clerk_db_jwt') !== browserId)
+      return route.abort();
+    if (path === '/v1/environment')
+      return json({
+        object: 'environment',
+        auth_config: { single_session_mode: true },
+        display_config: { instance_environment_type: 'development' }
+      });
+    const fields = new URLSearchParams(request.postData() ?? '');
+    if (path === '/v1/client/sign_ins') {
+      if (fields.get('strategy') === 'oauth_google')
+        callback = fields.get('redirect_url') ?? '';
+      else if (fields.get('identifier') !== email) return route.abort();
+    }
+    if (path.endsWith('/prepare_first_factor'))
+      prepared = fields.get('email_address_id') === 'idn_crew';
+    if (path.endsWith('/attempt_first_factor'))
+      active = prepared && fields.get('code') === code;
+    if (path === '/v1/client/sessions') active = false;
+    const signIn = {
+      object: 'sign_in',
+      id: 'sia_crew',
+      status: active ? 'complete' : 'needs_first_factor',
+      created_session_id: active ? session.id : null,
+      supported_first_factors: [
+        {
+          strategy: 'email_code',
+          email_address_id: 'idn_crew',
+          safe_identifier: email
+        }
+      ],
+      first_factor_verification: {
+        status: active ? 'verified' : 'unverified',
+        strategy: callback ? 'oauth_google' : 'email_code',
+        external_verification_redirect_url:
+          callback && !active ? provider : null
+      }
+    };
+    const client = {
+      object: 'client',
+      id: 'client_crew',
+      sessions: active ? [session] : [],
+      sign_in: callback || active || path.includes('/sign_ins') ? signIn : null,
+      last_active_session_id: active ? session.id : null
+    };
+    if (path === '/v1/client' || path === '/v1/client/sessions')
+      return json({ response: client });
+    if (path.includes('/sign_ins')) return json({ response: signIn, client });
+    if (active && path.endsWith('/touch'))
+      return json({ response: session, client });
+    if (active && path.endsWith('/tokens'))
+      return json({ response: session.last_active_token, client });
+    return route.abort();
+  };
+  await context.route(
+    (url) =>
+      url.protocol === 'https:' && url.hostname !== 'tiles.openfreemap.org',
+    answer
+  );
+};
+
+const account = (page: Page) => page.getByRole('dialog', { name: 'Account' });
+const observeAccountRequests = (page: Page) => {
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.hostname === clerk || url.origin === convex)
+      requests.push(url.pathname);
+  });
+  return requests;
+};
+const open = (page: Page) =>
+  page
+    .getByRole('banner')
+    .getByRole('button', { name: /^Account/ })
+    .click();
+const close = async (page: Page) => {
+  await account(page)
+    .getByRole('button', { name: 'Close' })
+    .click({ scroll: 'none' });
+  await expect(account(page)).toBeHidden();
+};
+const expectCrew = async (page: Page) => {
+  const dialog = account(page);
+  await expect(dialog).toContainText(email);
+  await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeVisible();
+  await expect(dialog.getByRole('status')).toHaveText('Synced');
+};
+const signInByEmail = async (page: Page) => {
+  await page.goto('/');
+  await open(page);
+  const dialog = account(page);
+  await dialog.getByRole('textbox', { name: /email/i }).fill(email);
+  await dialog.getByRole('button', { name: 'Send code' }).click();
+  await dialog.getByLabel('6-digit code').fill(code);
+  await dialog.getByRole('button', { name: 'Verify' }).click();
+  await expectCrew(page);
+};
+
+test.skip(
+  process.env.PUBLIC_CONVEX_URL !== convex,
+  'Requires a build with fictional account services'
+);
+test.beforeEach(async ({ context }) => serveAccount(context));
+
+test('Account in an open tab recognizes email sign-in in another tab', async ({
+  page,
+  context
+}) => {
+  await page.goto('/');
+  await open(page);
+  await expect(
+    account(page).getByRole('button', { name: 'Send code' })
+  ).toBeVisible();
+  await close(page);
+  const other = await context.newPage();
+  await signInByEmail(other);
+  await page.bringToFront();
+  await open(page);
+  await expectCrew(page);
+  await account(page).getByRole('button', { name: 'Sign out' }).click();
+  await expect(
+    account(page).getByRole('button', { name: 'Send code' })
+  ).toBeVisible();
+  await other.bringToFront();
+  await expect(
+    account(other).getByRole('button', { name: 'Send code' })
+  ).toBeVisible();
+});
+
+test('an empty session check offers a retry and leaves a new phone signed out on reload', async ({
+  page
+}) => {
+  const requests = observeAccountRequests(page);
+  await page.goto('/');
+  await open(page);
+  const dialog = account(page);
+  const check = dialog.getByRole('button', { name: 'Check existing session' });
+  const status = dialog.getByRole('status');
+  const checkSession = async () => {
+    await expect(check).toBeVisible();
+    expect(requests).toEqual([]);
+    await check.click();
+    await expect(status).toHaveText('No existing session found');
+    await expect(check).toBeFocused();
+    expect(requests).toContain('/v1/client');
+    requests.length = 0;
+  };
+  await checkSession();
+  await close(page);
+  await open(page);
+  await expect(status).toBeHidden();
+  await checkSession();
+  await page.reload();
+  await open(page);
+  await expect(check).toBeVisible();
+  await expect(status).toBeHidden();
+  expect(requests).toEqual([]);
+});
+
+for (const action of ['Check existing session', 'Send code']) {
+  test(`Account needs a deliberate ${action} with no local sign-in evidence`, async ({
+    page
+  }) => {
+    await signInByEmail(page);
+    await page.evaluate(() => {
+      localStorage.removeItem('krab-cloud-sync');
+      localStorage.removeItem('krab-cloud-account');
+    });
+    const requests = observeAccountRequests(page);
+    await page.reload();
+    await open(page);
+    const dialog = account(page);
+    const button = dialog.getByRole('button', { name: action });
+    await expect(button).toBeVisible();
+    expect(requests).toEqual([]);
+    if (action === 'Send code')
+      await dialog.getByRole('textbox', { name: /email/i }).fill(email);
+    await button.click();
+    await expectCrew(page);
+    expect(requests).not.toContain('/v1/client/sign_ins');
+  });
+}
+
+test('Account retries an unconfirmed sign-out after reload without restoring a session', async ({
+  page
+}) => {
+  await signInByEmail(page);
+  const retained = (url: URL) =>
+    url.hostname === clerk && url.pathname === '/v1/client/sessions';
+  await page.route(
+    retained,
+    (route) =>
+      route.fulfill({
+        status: 422,
+        headers: {
+          'access-control-allow-origin': 'http://127.0.0.1:4173',
+          'access-control-allow-credentials': 'true'
+        },
+        json: { errors: [{ code: 'failed', message: 'Try later' }] }
+      }),
+    { times: 1 }
+  );
+  await account(page).getByRole('button', { name: 'Sign out' }).click();
+  const retry = account(page).getByRole('button', { name: 'Retry sign-out' });
+  await expect(retry).toBeVisible();
+  await page.reload();
+  await open(page);
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(
+    account(page).getByRole('button', { name: 'Send code' })
+  ).toBeVisible();
+});
+
+test('Account recovers an active session after the local email hint is lost', async ({
+  page
+}) => {
+  await signInByEmail(page);
+  await close(page);
+  await open(page);
+  await expectCrew(page);
+  await page.reload();
+  await open(page);
+  await expectCrew(page);
+  await page.evaluate(() => {
+    localStorage.removeItem('krab-cloud-sync');
+  });
+  await page.reload();
+  await open(page);
+  await expectCrew(page);
+});
+
+for (const newTab of [false, true]) {
+  test(
+    'Account remembers Google sign-in when the provider returns in ' +
+      (newTab ? 'a new tab' : 'the same tab'),
+    async ({ page, context }) => {
+      await page.goto('/');
+      await open(page);
+      await account(page)
+        .getByRole('button', { name: 'Continue with Google' })
+        .click();
+      const link = page.getByRole('link', { name: 'Return to Krab' });
+      await expect(link).toBeVisible();
+      const returned = newTab ? await context.newPage() : page;
+      if (newTab) await returned.goto((await link.getAttribute('href')) ?? '');
+      else await link.click();
+      await expect(account(returned)).toBeVisible();
+      await expectCrew(returned);
+      await close(returned);
+      await open(returned);
+      await expectCrew(returned);
+      await returned.reload();
+      await open(returned);
+      await expectCrew(returned);
+    }
+  );
+}
+
+test('Account keeps the email challenge through dismissal but clears the code', async ({
+  page
+}) => {
+  await page.goto('/');
+  await open(page);
+  const dialog = account(page);
+  await dialog.getByRole('textbox', { name: /email/i }).fill(email);
+  await dialog.getByRole('button', { name: 'Send code' }).click();
+  const field = dialog.getByLabel('6-digit code');
+  await field.fill('123');
+  await close(page);
+  await open(page);
+  await expect(field).toHaveValue('');
+  await expect(dialog).toContainText(email);
+  await field.fill('12 3-456');
+  await expect(field).toHaveValue(code);
+  await dialog.getByRole('button', { name: 'Verify' }).click();
+  await expectCrew(page);
+});
+
+test('Account freezes the destination during a send and clears the provider error on retry', async ({
+  page
+}) => {
+  const held: Route[] = [];
+  await page.route(
+    (url) => url.hostname === clerk && url.pathname === '/v1/client/sign_ins',
+    (route) => {
+      held.push(route);
+    }
+  );
+  await page.goto('/');
+  await open(page);
+  const dialog = account(page);
+  const field = dialog.getByRole('textbox', { name: /email/i });
+  const send = dialog.getByRole('button', { name: 'Send code' });
+  await field.fill(email);
+  await send.click();
+  await expect.poll(() => held.length).toBe(1);
+  await expect(field).not.toBeEditable();
+  await held[0]?.fulfill({
+    status: 422,
+    headers: {
+      'access-control-allow-origin': 'http://127.0.0.1:4173',
+      'access-control-allow-credentials': 'true'
+    },
+    json: { errors: [{ code: 'too_many_requests', message: 'Try later' }] }
+  });
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect(field).not.toHaveAttribute('aria-invalid', 'true');
+  await send.click();
+  await expect.poll(() => held.length).toBe(2);
+  await expect(dialog.getByRole('alert')).toBeHidden();
+  await field.press('Enter');
+  await held[1]?.fallback();
+  await expect(dialog.getByLabel('6-digit code')).toBeVisible();
+  await expect(dialog).toContainText(email);
+  expect(held).toHaveLength(2);
+});

@@ -10,18 +10,26 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { watchVisibility } from '#lib/shared/page-visibility.js';
   import { FOCUS, FOCUS_INVERSE } from '#lib/shared/control-states.js';
+  import { elementRef } from '#lib/shared/element-ref.js';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
+  import Confirm from './Confirm.svelte';
+  import UnsavedDrop from './UnsavedDrop.svelte';
   import { Countdown } from './countdown';
   import { coverRow } from './cover-row';
   import { modalOpen } from './modal.svelte';
-  import type { Notice, Offer, Undo } from './on-water.svelte';
+  import type {
+    Notice,
+    Offer,
+    Undo,
+    UnsavedDrop as Capture
+  } from './on-water.svelte';
 
-  const SHOWN_MS: Record<Offer['action'], number | null> = {
+  const SHOWN_MS: Record<Offer['action'], number> = {
     none: 4000,
     'undo-drop': 8000,
     restore: 8000,
     'undo-collect': 8000,
-    'undo-move': 8000,
-    retry: null
+    'undo-move': 8000
   };
   const STEP_MS = 1000;
   const ACTION =
@@ -31,7 +39,12 @@
     notice,
     showStatus,
     onundo,
+    unsaved,
+    retrying,
+    placing,
     onretry,
+    ondiscard,
+    returnFocus,
     ondismiss,
     blocked = false,
     children
@@ -39,12 +52,20 @@
     notice: Notice | null;
     showStatus: boolean;
     onundo: (undo: Undo) => Promise<unknown>;
+    unsaved: readonly Capture[];
+    retrying: boolean;
+    placing: boolean;
     onretry: (key: number) => void;
+    ondiscard: (key: number) => void;
+    returnFocus: () => HTMLElement | null | undefined;
     ondismiss: (key: number) => void;
     blocked?: boolean;
     children?: Snippet;
   } = $props();
 
+  let review = $state<HTMLButtonElement>();
+  let reviewing = $state.raw<Capture | null>(null);
+  const oldest = $derived(unsaved.at(0));
   const toaster = createToaster({ duration: Infinity });
   let toastId: string | null = null;
   let toastsShown = 0;
@@ -112,7 +133,6 @@
       return;
     }
     const shownMs = SHOWN_MS[notice.offer.action];
-    if (shownMs === null) return;
     const { key } = notice;
     const current = new Countdown(shownMs, () => {
       ondismiss(key);
@@ -157,7 +177,64 @@
   };
 </script>
 
-<div class="mx-auto grid min-h-14 w-full max-w-2xl grid-cols-2 bg-card">
+{#if oldest}
+  <section
+    aria-label="Unsaved drops"
+    class="mx-auto flex max-w-2xl flex-wrap items-center gap-1.5 border-b border-border bg-card px-3 py-1.5"
+  >
+    <div class="min-w-0 flex-1 basis-28 text-base leading-snug">
+      <p role="status" class="font-semibold">
+        {retrying ? 'Retrying' : `${String(unsaved.length)} unsaved`}
+        <span class="block truncate font-medium">{oldest.name}</span>
+      </p>
+      <p class="text-sm font-medium text-muted-foreground">Lost on reload</p>
+    </div>
+    <UiButton
+      size="compact"
+      variant="primary"
+      aria-disabled={retrying || placing}
+      onclick={() => {
+        onretry(oldest.key);
+      }}>Retry</UiButton
+    >
+    <UiButton
+      size="compact"
+      aria-disabled={retrying}
+      aria-haspopup="dialog"
+      attach={elementRef<HTMLButtonElement>((element) => {
+        review = element;
+      })}
+      onclick={() => {
+        if (!retrying) reviewing = oldest;
+      }}>Review</UiButton
+    >
+  </section>
+{/if}
+
+<Confirm
+  open={reviewing !== null}
+  title="Unsaved drop"
+  keep="Keep for retry"
+  go="Discard drop"
+  onkeep={() => {
+    reviewing = null;
+  }}
+  ongo={() => {
+    if (reviewing) ondiscard(reviewing.key);
+    reviewing = null;
+  }}
+  returnFocus={() => (review?.isConnected ? review : returnFocus())}
+>
+  {#if reviewing}
+    <UnsavedDrop capture={reviewing} />
+    <p>Reloading loses this drop</p>
+  {/if}
+</Confirm>
+
+<div
+  class="mx-auto grid min-h-14 w-full max-w-2xl grid-cols-2 bg-card"
+  class:hidden={oldest && !notice}
+>
   <div
     class={[
       'col-span-2 col-start-1 row-start-1 flex min-w-0 items-center',
@@ -215,7 +292,7 @@
         <ToastTitle
           class="line-clamp-2 flex-1 text-base leading-snug font-medium"
         />
-        {#if notice && notice.offer.action !== 'none' && notice.offer.action !== 'retry'}
+        {#if notice && notice.offer.action !== 'none'}
           {@const undo = notice.offer}
           <ToastAction
             class="{ACTION} text-inverse-action underline underline-offset-4 {FOCUS_INVERSE} aria-disabled:text-inverse-foreground/70 aria-disabled:no-underline"
@@ -224,24 +301,8 @@
             onAction={() => (blocked ? undefined : onundo(undo))}
             >Undo</ToastAction
           >
-        {:else if notice?.offer.action === 'retry'}
-          {@const key = notice.key}
-          <ToastAction
-            class="{ACTION} text-inverse-action underline underline-offset-4 {FOCUS_INVERSE}"
-            dismiss={false}
-            onAction={() => {
-              onretry(key);
-            }}>Retry</ToastAction
-          >
-          <ToastAction
-            class="{ACTION} font-medium text-inverse-foreground {FOCUS_INVERSE}"
-            dismiss={false}
-            onAction={() => {
-              ondismiss(key);
-            }}>Dismiss</ToastAction
-          >
         {/if}
-        {#if notice && SHOWN_MS[notice.offer.action] !== null}
+        {#if notice}
           <span
             class="absolute inset-x-0 bottom-0 h-0.75 origin-left bg-inverse-action"
             style:transform="scaleX({left})"

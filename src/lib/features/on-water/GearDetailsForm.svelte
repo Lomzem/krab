@@ -148,15 +148,23 @@
           session.collect();
         }}>Collect</UiButton
       >
-      <div class="flex flex-wrap gap-2">
-        <UiButton
-          size="compact"
-          class="flex-[1_1_8rem]"
-          aria-disabled={busy}
-          onclick={() => {
-            session.move();
-          }}>Move here</UiButton
-        >
+      <div class="flex flex-wrap items-start gap-2">
+        <div class="grid flex-[1_1_8rem] gap-1">
+          <UiButton
+            size="compact"
+            aria-describedby="{idPrefix}-move"
+            aria-disabled={busy}
+            onclick={() => {
+              session.move();
+            }}>Move here</UiButton
+          >
+          <p
+            id="{idPrefix}-move"
+            class="text-center text-sm font-medium text-muted-foreground"
+          >
+            Restarts the soak
+          </p>
+        </div>
         {#if session.from === 'list' && drop.position}
           <UiButton
             size="compact"
@@ -171,7 +179,7 @@
     </div>
   {:else}
     <div class="grid gap-5">
-      <p class="flex items-center gap-2.5">
+      <p class="flex flex-wrap items-center gap-2.5">
         <span
           class="grid size-7 flex-none place-items-center rounded-full bg-accent text-accent-foreground"
           ><Icon name="check" size={18} /></span

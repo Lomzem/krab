@@ -12,7 +12,10 @@ export type RosterGear = {
   readonly kind: Kind;
 };
 
-type Rename = (rawCode: string) => 'empty' | 'duplicate' | 'renamed' | 'failed';
+type Rename = (
+  rawCode: string,
+  kind?: Kind
+) => 'empty' | 'duplicate' | 'renamed' | 'failed';
 
 export type BoardSlot = { readonly item: RosterGear } & (
   | { readonly state: 'in-water'; readonly row: GearRow }
@@ -24,12 +27,32 @@ export type BoardSlot = { readonly item: RosterGear } & (
   | { readonly state: 'available'; readonly rename: Rename }
 );
 
+export const gearEntry = (
+  text: string,
+  items: readonly RosterGear[],
+  gear: ActiveGear | null
+) => {
+  const used = new Set(items.map(({ code }) => gearCodeKey(code)));
+  for (const row of gear?.inWater ?? []) used.add(gearCodeKey(row.name));
+  const names: string[] = [];
+  const duplicates = new Map<string, string>();
+  for (const line of text.split(/[\r\n]+/)) {
+    const code = line.trim();
+    if (!code) continue;
+    names.push(code);
+    const key = gearCodeKey(code);
+    if (used.has(key) && !duplicates.has(key)) duplicates.set(key, code);
+    used.add(key);
+  }
+  return { names, duplicates: [...duplicates.values()] };
+};
+
 export const buildGearBoard = (
   items: ReadonlyMap<string, RosterGear>,
   preferred: string,
   gear: ActiveGear | null,
   next: NextDrop,
-  renameItem: (item: RosterGear, code: string) => ReturnType<Rename>
+  renameItem: (item: RosterGear, code: string, kind: Kind) => ReturnType<Rename>
 ) => {
   const inWater = new Map<string, GearRow>();
   const extraInWater: GearRow[] = [];
@@ -42,7 +65,8 @@ export const buildGearBoard = (
   const slots = Array.from(items, ([key, item]): BoardSlot => {
     const row = inWater.get(key);
     if (row) return { state: 'in-water', item, row };
-    const rename: Rename = (code) => renameItem(item, code);
+    const rename: Rename = (code, kind = item.kind) =>
+      renameItem(item, code, kind);
     if (next.isReadyFor(item.code)) {
       return {
         state: 'ready',
@@ -74,3 +98,20 @@ export const buildGearBoard = (
 };
 
 export type GearBoard = ReturnType<typeof buildGearBoard>;
+
+export const batchSelection = (
+  board: GearBoard,
+  targets: readonly RosterGear[]
+) => {
+  const available = new Set(
+    board.slots
+      .filter((slot) => slot.state === 'available')
+      .map((slot) => slot.item)
+  );
+  for (const item of targets) {
+    if (!available.delete(item)) return null;
+  }
+  const first = targets.at(0);
+  if (!first) return null;
+  return board.prepared ? board.selected : first;
+};

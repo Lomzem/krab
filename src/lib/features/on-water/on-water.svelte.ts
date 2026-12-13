@@ -1,7 +1,9 @@
 import { Effect, Exit, Result } from 'effect';
 import {
   findDrop,
+  gearCodeKey,
   gearName,
+  KIND_NAMES,
   roughness,
   tripBook,
   type Deletion,
@@ -18,19 +20,18 @@ import {
   type TripBook,
   type TripSync
 } from '#lib/features/trip/index.js';
+import { setupSummary, type PrepSetup } from './next-drop-prep';
 import { NextDrop } from './next-drop.svelte';
 import { GearRoster } from './roster.svelte';
 
 type DropFailure = Effect.Error<DropAttempt['result']>;
-type Retry = DropNotSaved['retry'];
 
 export type Offer =
   | { action: 'none' }
   | { action: 'undo-drop'; dropId: string; name: string }
   | { action: 'restore'; deletion: Deletion; name: string }
   | { action: 'undo-collect'; dropId: string; name: string; failed?: true }
-  | { action: 'undo-move'; move: Move; name: string }
-  | { action: 'retry'; retry: Retry };
+  | { action: 'undo-move'; move: Move; name: string };
 
 export type Undo = Extract<
   Offer,
@@ -48,16 +49,19 @@ export type PendingDrop = {
   waited: boolean;
 };
 
-type Unsaved = {
+export type UnsavedDrop = {
   key: number;
-  retry: Retry;
-  target: DropTarget;
+  name: string;
+  tapAt: number;
+  hasPosition: boolean;
+  setup: string;
 };
 
-const unsavedText = (count: number) =>
-  count === 1
-    ? "Couldn't save the drop"
-    : `Couldn't save ${String(count)} drops`;
+type Unsaved = {
+  capture: UnsavedDrop;
+  retry: DropNotSaved['retry'];
+  target: DropTarget;
+};
 
 export type Load = 'opening' | 'ready' | 'failed';
 
@@ -149,16 +153,7 @@ export class OnWater {
   #unsaved = $state.raw<readonly Unsaved[]>([]);
   #retrying = $state(false);
   #ending = $state(false);
-  readonly notice = $derived.by((): Notice | null => {
-    if (this.#notice) return this.#notice;
-    const oldest = this.#unsaved.at(0);
-    if (!oldest || this.#retrying || this.#ending) return null;
-    return {
-      key: oldest.key,
-      text: unsavedText(this.#unsaved.length),
-      offer: { action: 'retry', retry: oldest.retry }
-    };
-  });
+  readonly unsaved = $derived(this.#unsaved.map(({ capture }) => capture));
   pending = $state.raw<PendingDrop | null>(null);
   readonly next = new NextDrop();
   readonly roster = new GearRoster(this.next);
@@ -183,6 +178,14 @@ export class OnWater {
       }
     });
     void this.reload();
+  }
+
+  get notice() {
+    return this.#notice;
+  }
+
+  get retrying() {
+    return this.#retrying;
   }
 
   get trip() {
@@ -220,11 +223,38 @@ export class OnWater {
       code && this.next.isReadyFor(code)
         ? this.next.detailsFor(code)
         : undefined;
-    return this.#place({ again: dropId, code, details }, kind);
+    return this.#place(
+      { again: dropId, code, details },
+      kind,
+      gearName(found.gear),
+      details ?? found.drop
+    );
   }
 
-  async #place(target: DropTarget, kind: Kind) {
-    if (this.pending) return false;
+  placementBlocked(code?: string, again?: string) {
+    if (this.pending || this.#ending || this.#retrying) return true;
+    return this.#unsaved.some(
+      ({ target }) =>
+        (again !== undefined && 'again' in target && target.again === again) ||
+        (code !== undefined &&
+          target.code !== undefined &&
+          gearCodeKey(target.code) === gearCodeKey(code))
+    );
+  }
+
+  async #place(
+    target: DropTarget,
+    kind: Kind,
+    name = target.code ?? (target.details?.label || KIND_NAMES[kind]),
+    setup: PrepSetup | undefined = target.details
+  ) {
+    if (
+      this.placementBlocked(
+        target.code,
+        'again' in target ? target.again : undefined
+      )
+    )
+      return false;
     const attempt = this.#book.placeDrop(target);
     const waited = attempt.phase() === 'acquiring';
     this.pending = { kind, attempt, phase: attempt.phase(), waited };
@@ -235,59 +265,84 @@ export class OnWater {
       unfollow();
       this.pending = null;
     });
-    this.#settle(outcome, target);
+    if (Result.isFailure(outcome))
+      this.#failed(
+        outcome.failure,
+        target,
+        name,
+        setup ? setupSummary(setup) : ''
+      );
+    else this.#placed(outcome.success, target);
     return true;
   }
 
   async retry(key: number) {
-    const entry = this.#unsaved.find((unsaved) => unsaved.key === key);
-    if (!entry || this.#retrying || this.#ending) return;
+    const entry = this.#unsaved.at(0);
+    if (
+      entry?.capture.key !== key ||
+      this.pending ||
+      this.#retrying ||
+      this.#ending
+    )
+      return;
     this.#retrying = true;
-    const outcome = await Effect.runPromise(Effect.result(entry.retry)).finally(
-      () => {
-        this.#retrying = false;
-      }
-    );
-    if (Result.isFailure(outcome) && outcome.failure._tag === 'DropNotSaved') {
-      this.#noticeKey += 1;
-      const again = {
-        key: this.#noticeKey,
-        retry: outcome.failure.retry,
-        target: entry.target
-      };
-      this.#unsaved = this.#unsaved.map((unsaved) =>
-        unsaved === entry ? again : unsaved
+    const outcome = await resultOf(entry.retry).finally(() => {
+      this.#retrying = false;
+    });
+    if (Result.isFailure(outcome)) {
+      this.#say(
+        outcome.failure._tag === 'CannotDropAgain'
+          ? `Can't drop ${entry.capture.name} again`
+          : `Couldn't save ${entry.capture.name}`
       );
       return;
     }
-    this.#unsaved = this.#unsaved.filter((unsaved) => unsaved !== entry);
-    this.#settle(outcome, entry.target);
+    this.#unsaved = this.#unsaved.slice(1);
+    this.#placed(outcome.success, entry.target);
   }
 
-  #settle(outcome: Result.Result<PlacedDrop, DropFailure>, target: DropTarget) {
-    if (Result.isFailure(outcome)) {
-      const failure = outcome.failure;
-      if (failure._tag === 'DropCancelled') {
-        this.#say('Drop cancelled');
-        return;
-      }
-      if (failure._tag === 'CannotDropAgain') {
-        this.#say("Couldn't drop that gear again");
-        return;
-      }
-      this.#noticeKey += 1;
-      const entry = {
-        key: this.#noticeKey,
-        retry: failure.retry,
-        target
-      };
-      this.#notice = null;
-      this.#unsaved = [...this.#unsaved, entry];
+  discard(key: number) {
+    if (
+      this.#retrying ||
+      this.#ending ||
+      this.#unsaved.at(0)?.capture.key !== key
+    )
+      return;
+    this.#unsaved = this.#unsaved.slice(1);
+  }
+
+  #failed(
+    failure: DropFailure,
+    target: DropTarget,
+    name: string,
+    setup: string
+  ) {
+    if (failure._tag === 'DropCancelled') {
+      this.#say('Drop cancelled');
       return;
     }
-    const placed = outcome.success;
-    if (target.details)
-      this.next.placed(target.details, placed.drop.id, target.code);
+    if (failure._tag === 'CannotDropAgain') {
+      this.#say("Couldn't drop that gear again");
+      return;
+    }
+    this.#noticeKey += 1;
+    const entry = {
+      capture: {
+        key: this.#noticeKey,
+        name,
+        tapAt: failure.tapAt,
+        hasPosition: failure.hasPosition,
+        setup
+      },
+      retry: failure.retry,
+      target
+    };
+    this.#notice = null;
+    this.#unsaved = [...this.#unsaved, entry];
+  }
+
+  #placed(placed: PlacedDrop, target: DropTarget) {
+    this.next.placed(target.details, placed.drop.id, target.code);
     this.#say(droppedText(placed), {
       action: 'undo-drop',
       dropId: placed.drop.id,
@@ -468,7 +523,8 @@ export class OnWater {
     return true;
   }
 
-  async endTrip(tripId: string) {
+  async endTrip(tripId: string, unsaved: 'keep' | 'discard' = 'keep') {
+    if (this.#unsaved.length && unsaved !== 'discard') return false;
     if (this.pending || this.#ending || this.#retrying) return false;
     this.#ending = true;
     const ended = await resultOf(this.#book.endTrip(tripId)).finally(() => {
@@ -500,7 +556,6 @@ export class OnWater {
 
   dismiss(key: number) {
     if (this.#notice?.key === key) this.#notice = null;
-    this.#unsaved = this.#unsaved.filter((unsaved) => unsaved.key !== key);
   }
 
   async reload() {

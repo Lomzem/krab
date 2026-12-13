@@ -44,6 +44,10 @@ test('Move here puts gear at a fresh fix with a new drop time, Undo puts it back
   await expect(row).toContainText('330 ft');
   await row.click();
   await expect(move).toBeVisible();
+  await expect(move).toHaveAccessibleDescription('Restarts the soak');
+  await expect(sheet.getByText('Restarts the soak')).toBeInViewport({
+    ratio: 1
+  });
 
   await move.click();
   await expect(sheet).toBeHidden();

@@ -464,6 +464,7 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   const failure = await run(Effect.flip(attempt.result));
   const afterFailure = await run(activeIn(book));
   assert(failure._tag === 'DropNotSaved');
+  expect(failure).toMatchObject({ tapAt: T0, hasPosition: true });
   advance(30_000);
   report({ lat: 0.01, lon: -140, accuracyM: 4, at: state.now });
   const first = await run(failure.retry);
@@ -604,13 +605,14 @@ it('types a catch as belonging only to a collected drop', () => {
 });
 
 it('fails a save on a connection that closed as not saved, and Retry saves it once on a fresh connection', async () => {
-  const { open } = harness();
+  const { open } = withoutLocation();
   const book = await open();
   closeConnectionAtNextTransaction();
 
   const attempt = book.placeDrop({ kind: 'pot' });
   const failure = await run(Effect.flip(attempt.result));
   assert(failure._tag === 'DropNotSaved');
+  expect(failure).toMatchObject({ tapAt: T0, hasPosition: false });
   const retried = await run(failure.retry);
   const reopened = await run(activeIn(await open()));
 

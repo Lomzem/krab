@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { Button } from '@ui-sdk/svelte/button';
+  import { tick } from 'svelte';
   import type { Attachment } from 'svelte/attachments';
   import { SvelteMap } from 'svelte/reactivity';
-  import { FOCUS } from '#lib/shared/control-states.js';
+  import { FOCUS, FOCUS_INSET } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import {
@@ -14,12 +16,26 @@
     gearCodeKey,
     type ActiveGear,
     type CollectedRow,
+    type Kind,
     type GearRow
   } from '#lib/features/trip/index.js';
+  import UiInput from '#lib/shared/ui/UiInput.svelte';
+  import type { BaitChoice } from './bait-options';
+  import BatchPrepare from './BatchPrepare.svelte';
+  import Confirm from './Confirm.svelte';
+  import { PROBLEM } from './controls';
+  import GearForm from './GearForm.svelte';
+  import type { PrepSetup } from './next-drop-prep';
+  import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
   import ListTotal from './ListTotal.svelte';
   import GearListRow from './GearListRow.svelte';
-  import type { BoardSlot, GearBoard, RosterGear } from './roster.svelte';
+  import type {
+    BoardSlot,
+    GearBoard,
+    GearRoster,
+    RosterGear
+  } from './roster.svelte';
 
   let {
     gear,
@@ -27,13 +43,16 @@
     compass,
     onopen,
     onprepare,
-    onmanage,
+    onprepared,
+    active,
+    roster,
+    baits,
+    prior,
     canEnd,
     onend,
-    endedTrip,
+    endedUncollected,
     onviewended,
     attachEndButton,
-    attachRosterButton,
     heading = $bindable()
   }: {
     gear: ActiveGear | null;
@@ -41,13 +60,16 @@
     compass: CompassState;
     onopen: (dropId: string, opener: HTMLElement) => void;
     onprepare: (item: RosterGear, opener: HTMLElement) => void;
-    onmanage: (opener: HTMLElement) => void;
+    onprepared: (setup: PrepSetup) => void;
+    active: boolean;
+    roster: GearRoster;
+    baits: readonly BaitChoice[];
+    prior: PrepSetup | null;
     canEnd: boolean;
     onend: () => void;
-    endedTrip: boolean;
+    endedUncollected: number | null;
     onviewended: () => void;
     attachEndButton: Attachment<HTMLButtonElement>;
-    attachRosterButton: Attachment<HTMLButtonElement>;
     heading?: HTMLHeadingElement;
   } = $props();
 
@@ -55,7 +77,44 @@
   const ready = $derived(
     board.available.filter((slot) => slot.state === 'ready').length
   );
-  const inWaterByDay = $derived(dayGroups(board.extraInWater));
+  const available = $derived(board.available.length - ready);
+  const empty = $derived(!board.configured && !gear);
+  let adding = $state(false);
+  let names = $state('');
+  let kind = $state<Kind>('pot');
+  type Edit = { code: string; name: string; kind: Kind };
+  const drafts = new SvelteMap<string, Edit>();
+  let editing = $state<Edit | null>(null);
+  let removing = $state.raw<BoardSlot | null>(null);
+  let removeFailed = $state(false);
+  let opener: HTMLElement | null = null;
+  let filter = $state<BoardSlot['state'] | 'all'>('all');
+  let search = $state<string | null>(null);
+  const addLabel = $derived(names ? 'Resume draft' : 'Add gear');
+  const filters = $derived([
+    {
+      value: 'all',
+      label: 'All',
+      count: board.slots.length + board.extraInWater.length
+    },
+    { value: 'available', label: 'Available', count: available },
+    { value: 'ready', label: 'Ready', count: ready },
+    { value: 'in-water', label: 'In water', count: gear?.inWater.length ?? 0 }
+  ] as const);
+  const matches = (name: string) =>
+    !search || gearCodeKey(name).includes(gearCodeKey(search));
+  const slots = $derived(
+    board.slots.filter(
+      (slot) =>
+        (filter === 'all' || slot.state === filter) && matches(slot.item.code)
+    )
+  );
+  const extras = $derived(
+    filter === 'all' || filter === 'in-water'
+      ? board.extraInWater.filter((row) => matches(row.name))
+      : []
+  );
+  const inWaterByDay = $derived(dayGroups(extras));
   const collectedByDay = $derived(dayGroups(collected));
   const soakNumbers = $derived.by(() => {
     const numbers = new SvelteMap<string, number>();
@@ -70,30 +129,109 @@
     return numbers;
   });
 
-  const manage = (event: MouseEvent) => {
-    if (event.currentTarget instanceof HTMLElement)
-      onmanage(event.currentTarget);
+  const fitKeyboard = (panel: HTMLElement) => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const place = () => {
+      const field = panel.querySelector('input:focus, textarea:focus');
+      const main = panel.closest('main');
+      const bottom = viewport.offsetTop + viewport.height;
+      panel.style.paddingBottom = `max(2rem, ${String(innerHeight - bottom)}px)`;
+      if (!main || !field) return;
+      const submit =
+        field.closest('form')?.querySelector('[type="submit"]') ?? field;
+      const delta = submit.getBoundingClientRect().bottom + 8 - bottom;
+      if (delta > 0) main.scrollTop += delta;
+    };
+    viewport.addEventListener('resize', place);
+    return () => {
+      viewport.removeEventListener('resize', place);
+    };
+  };
+
+  const focusField = async (id: string) => {
+    await tick();
+    const field = document.getElementById(id);
+    field?.closest('form')?.scrollIntoView({ block: 'nearest' });
+    field?.focus();
+    if (field instanceof HTMLInputElement) field.select();
+  };
+
+  const finishAdd = async (code?: string) => {
+    adding = false;
+    if (code) {
+      names = '';
+      search = null;
+      filter = 'all';
+    }
+    await tick();
+    if (code)
+      document
+        .querySelector<HTMLElement>(`[data-roster-code="${CSS.escape(code)}"]`)
+        ?.focus();
+    else document.getElementById('add-gear')?.focus();
+  };
+
+  const pauseEdit = () => {
+    if (!editing) return;
+    const original = roster.items.find((item) => item.code === editing?.code);
+    if (editing.name !== editing.code || editing.kind !== original?.kind)
+      drafts.set(editing.code, editing);
+    editing = null;
+  };
+
+  const startEdit = (item: RosterGear) => {
+    adding = false;
+    pauseEdit();
+    editing = drafts.get(item.code) ?? { ...item, name: item.code };
+    drafts.delete(item.code);
+    void focusField('gear-name');
+  };
+
+  const finishEdit = async (code: string) => {
+    editing = null;
+    if (!matches(code)) search = null;
+    await tick();
+    document
+      .querySelector<HTMLElement>(`[data-edit="${CSS.escape(code)}"]`)
+      ?.focus();
+  };
+
+  const askRemove = (slot: BoardSlot, button: HTMLElement) => {
+    removing = slot;
+    opener = button;
+    removeFailed = false;
+  };
+
+  const remove = () => {
+    if (!removing) return;
+    const index = slots.findIndex((slot) => slot.item === removing?.item);
+    if (!roster.remove(removing.item.code)) {
+      removeFailed = true;
+      return;
+    }
+    if (editing?.code === removing.item.code) editing = null;
+    drafts.delete(removing.item.code);
+    removing = null;
+    if (!board.configured) {
+      search = null;
+      filter = 'all';
+    }
+    const neighbor = slots.at(index) ?? slots.at(index - 1);
+    opener = neighbor
+      ? document.querySelector<HTMLElement>(
+          `[data-edit="${CSS.escape(neighbor.item.code)}"]`
+        )
+      : null;
   };
 
   const listClass =
     'divide-y divide-border overflow-hidden rounded-2xl bg-card shadow-sm';
+  const actionClass = `grid min-h-11 w-11 shrink-0 touch-manipulation place-items-center border-l border-border text-muted-foreground hover:bg-muted active:bg-secondary ${FOCUS_INSET}`;
   const groupClass = 'mb-2 text-control font-semibold tracking-tight';
 </script>
 
-{#snippet manageButton(empty = false)}
-  <UiButton
-    attach={attachRosterButton}
-    variant={empty ? 'primary' : 'outline'}
-    size={empty ? 'default' : 'compact'}
-    aria-haspopup="dialog"
-    onclick={manage}
-  >
-    <Icon name={board.configured ? 'edit' : 'plus'} size={18} />
-    {board.configured ? 'My gear' : 'Add gear'}
-  </UiButton>
-{/snippet}
-
-{#snippet gearRow(row: GearRow)}
+{#snippet gearRow(row: GearRow, deployed?: BoardSlot)}
   <GearListRow
     name={row.name}
     kind={row.gear.kind}
@@ -118,6 +256,19 @@
         >
       </span>
     {/if}
+    {#snippet action()}
+      {#if deployed}
+        <Button
+          class={actionClass}
+          aria-label="Remove {deployed.item.code}"
+          aria-haspopup="dialog"
+          onclick={(event) => {
+            if (event.currentTarget instanceof HTMLElement)
+              askRemove(deployed, event.currentTarget);
+          }}><Icon name="trash" size={18} /></Button
+        >
+      {/if}
+    {/snippet}
     {#snippet trailing()}
       {#if row.direction}
         {#if row.direction.atGear}
@@ -153,12 +304,27 @@
 
 {#snippet boardRow(slot: BoardSlot)}
   {#if slot.state === 'in-water'}
-    {@render gearRow(slot.row)}
+    {@render gearRow(slot.row, slot)}
+  {:else if editing?.code === slot.item.code}
+    <li class="rounded-xl ring-2 ring-primary-ink ring-inset">
+      <GearForm
+        {roster}
+        {gear}
+        {slot}
+        bind:name={editing.name}
+        bind:kind={editing.kind}
+        ondone={(code) => void finishEdit(code ?? slot.item.code)}
+        onremove={(button) => {
+          askRemove(slot, button);
+        }}
+      />
+    </li>
   {:else}
     <GearListRow
       kind={slot.item.kind}
       name={slot.item.code}
       state={slot.state}
+      next={board.selected === slot.item}
       onopen={(opener) => {
         onprepare(slot.item, opener);
       }}
@@ -173,11 +339,32 @@
       {:else}
         Available
       {/if}
+      {#if drafts.has(slot.item.code)}
+        <span
+          aria-hidden="true"
+          class="pl-1 text-xs font-semibold text-primary-ink">Draft</span
+        >
+      {/if}
+      {#snippet action()}
+        <Button
+          class={actionClass}
+          data-edit={slot.item.code}
+          aria-label="Edit gear {slot.item.code}"
+          aria-description={drafts.has(slot.item.code)
+            ? 'Resume draft'
+            : undefined}
+          onclick={() => {
+            startEdit(slot.item);
+          }}
+        >
+          <Icon name="edit" size={18} />
+        </Button>
+      {/snippet}
       {#snippet trailing()}
         {#if slot.state === 'ready'}
-          <span class="text-primary-ink">Edit</span>
+          <span class="font-semibold text-primary-ink">Edit prep</span>
         {:else}
-          Prepare
+          <span class="font-semibold text-primary-ink">Prepare</span>
         {/if}
       {/snippet}
     </GearListRow>
@@ -211,132 +398,239 @@
   </ul>
 {/snippet}
 
-<div class="mx-auto w-full max-w-2xl px-4 pt-4 pb-8 sm:px-5 sm:pt-6">
-  <header class="flex flex-wrap items-center justify-between gap-2">
-    <h1
-      bind:this={heading}
-      tabindex="-1"
-      class="rounded-control text-display font-bold tracking-tight {FOCUS}"
-    >
-      Gear
-    </h1>
-    {#if board.configured || gear}
-      {@render manageButton()}
-    {/if}
-  </header>
-
-  {#if board.configured || gear}
-    <div
-      class="mt-4 mb-5 flex flex-wrap items-center gap-x-6 gap-y-2 sm:gap-x-10"
-    >
-      {#if gear}
-        <ListTotal
-          count={gear.inWater.length}
-          label="in the water"
-          spoken={gear.counts.inWater}
-        />
-        <ListTotal
-          count={gear.collectedCount}
-          label="collected"
-          spoken={gear.counts.collected}
-        />
-        <UiButton
-          attach={attachEndButton}
-          variant="destructive-ghost"
-          size="compact"
-          class="ml-auto transition-opacity duration-0 aria-disabled:delay-500"
-          aria-haspopup="dialog"
-          aria-disabled={!canEnd}
-          onclick={() => {
-            if (canEnd) onend();
-          }}>End trip</UiButton
-        >
-      {:else}
-        <ListTotal count={ready} label="ready" />
-        <ListTotal count={board.available.length - ready} label="available" />
-      {/if}
-    </div>
-
-    {#if board.configured}
-      <ul aria-label="My gear" class={listClass}>
-        {#each board.slots as slot (slot.item.code)}
-          {@render boardRow(slot)}
-        {/each}
-      </ul>
-    {/if}
-    {#if board.extraInWater.length > 0}
-      <div
-        role={board.configured ? 'region' : undefined}
-        aria-labelledby={board.configured ? 'other-in-water-title' : undefined}
+{#if active}
+  <div
+    {@attach fitKeyboard}
+    class="@container mx-auto w-full max-w-2xl px-3 pt-3 pb-8 sm:px-5 sm:pt-6"
+  >
+    <header class="flex flex-wrap items-center justify-between gap-2">
+      <h1
+        bind:this={heading}
+        tabindex="-1"
+        class="rounded-control text-display font-bold tracking-tight {FOCUS}"
       >
-        {#if board.configured}
-          <h2 id="other-in-water-title" class="mt-6 {groupClass}">
-            Other in water
-          </h2>
-        {/if}
-        {#each inWaterByDay as group (group.day.number)}
-          {@const id = `${board.configured ? 'extra-' : ''}day-${String(group.day.number)}-title`}
-          <section
-            aria-labelledby={board.configured
-              ? `other-in-water-title ${id}`
-              : id}
-            class="mt-4"
+        Gear
+      </h1>
+      {#if !empty}
+        <div class="ml-auto flex flex-wrap gap-1">
+          {#if board.slots.length >= 8 || search !== null}
+            <Button
+              class="min-h-11 rounded-control px-2 text-sm font-semibold text-primary-ink {FOCUS}"
+              aria-expanded={search !== null}
+              onclick={() => {
+                search = search === null ? '' : null;
+                if (search !== null) void focusField('gear-search');
+              }}>{search === null ? 'Search' : 'Clear search'}</Button
+            >
+          {/if}
+          <UiButton
+            id="add-gear"
+            variant={adding ? 'outline' : 'primary'}
+            size="compact"
+            aria-expanded={adding}
+            onclick={() => {
+              adding = !adding;
+              if (adding) {
+                pauseEdit();
+                void focusField('gear-names');
+              }
+            }}
           >
-            {#if board.configured}
-              <h3 {id} class="mb-2 text-sm font-semibold text-muted-foreground">
-                <DayMarker day={group.day} size={16} />
-              </h3>
-            {:else}
-              <h2 {id} class={groupClass}>
-                <DayMarker day={group.day} size={18} />
-              </h2>
-            {/if}
-            {@render gearRows(group.rows)}
-          </section>
-        {:else}
-          {@render gearRows(board.extraInWater)}
-        {/each}
+            <Icon name={adding ? 'close' : 'plus'} size={18} />
+            {adding ? 'Hide' : addLabel}
+          </UiButton>
+        </div>
+      {/if}
+    </header>
+    {#if endedUncollected !== null}
+      <div
+        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-card p-3"
+      >
+        {#if endedUncollected > 0}
+          <p class="flex items-center gap-2 font-semibold">
+            <UncollectedMark />{endedUncollected} uncollected
+          </p>
+        {/if}
+        <UiButton variant="outline" size="compact" onclick={onviewended}
+          >View ended trip <Icon name="forward" size={18} /></UiButton
+        >
+      </div>
+    {:else if empty}
+      <p class="mt-1 text-base text-muted-foreground">Nothing in the water</p>
+    {/if}
+    {#if empty || adding}
+      <div class="mt-4 overflow-hidden rounded-2xl bg-card shadow-sm">
+        <GearForm
+          {roster}
+          {gear}
+          bind:name={names}
+          bind:kind
+          ondone={finishAdd}
+        />
       </div>
     {/if}
-
-    {#if collected.length > 0}
-      <section aria-labelledby="collected-title" class="mt-6">
-        <h2 id="collected-title" class={groupClass}>Collected</h2>
-        {#each collectedByDay as group (group.day.number)}
-          <section
-            aria-labelledby="collected-title collected-day-{group.day
-              .number}-title"
-            class="mt-4"
+    {#if !empty}
+      <div class="my-2 flex flex-wrap items-center gap-2">
+        {#if available >= 2}
+          <BatchPrepare {roster} {board} {gear} {baits} {prior} {onprepared} />
+        {/if}
+        {#if gear}
+          {#if !board.configured}
+            <ListTotal
+              count={gear.inWater.length}
+              label="in the water"
+              spoken={gear.counts.inWater}
+            />
+            <ListTotal
+              count={gear.collectedCount}
+              label="collected"
+              spoken={gear.counts.collected}
+            />
+          {/if}
+          <UiButton
+            attach={attachEndButton}
+            variant="destructive-ghost"
+            size="compact"
+            class="ml-auto transition-opacity duration-0 aria-disabled:delay-500"
+            aria-haspopup="dialog"
+            aria-disabled={!canEnd}
+            onclick={() => {
+              if (canEnd) onend();
+            }}>End trip</UiButton
           >
-            <h3
-              id="collected-day-{group.day.number}-title"
-              class="mb-2 text-sm font-semibold text-muted-foreground"
+        {/if}
+      </div>
+      {#if board.configured}
+        {#if search !== null}
+          <UiInput
+            id="gear-search"
+            aria-label="Search gear"
+            placeholder="Search gear"
+            bind:value={search}
+            autocomplete="off"
+          />
+        {/if}
+        <div
+          role="group"
+          aria-label="Gear status"
+          class="my-2 grid grid-cols-2 gap-1 @min-[17rem]:grid-cols-[0.7fr_1.2fr_1fr_1.1fr]"
+        >
+          {#each filters as option (option.value)}
+            <Button
+              class="flex min-h-12 flex-col-reverse items-center justify-center rounded-control py-1 text-sm font-semibold text-muted-foreground tabular-nums hover:bg-muted aria-pressed:bg-primary aria-pressed:text-primary-foreground {FOCUS}"
+              aria-pressed={filter === option.value}
+              onclick={() => {
+                filter = option.value;
+              }}
             >
-              <DayMarker day={group.day} size={16} />
-            </h3>
-            {@render collectedRows(group.rows)}
-          </section>
-        {:else}
-          {@render collectedRows(collected)}
-        {/each}
-      </section>
+              {option.label}
+              <strong class="text-control">{option.count}</strong>
+            </Button>
+          {/each}
+        </div>
+        {#if slots.length === 0 && extras.length === 0}
+          <p class="py-6 text-center text-base text-muted-foreground">
+            No matching gear
+          </p>
+        {/if}
+      {/if}
+      {#if slots.length}
+        <ul aria-label="My gear" class={listClass}>
+          {#each slots as slot (slot.item.code)}
+            {@render boardRow(slot)}
+          {/each}
+        </ul>
+      {/if}
+      {#if extras.length > 0}
+        <div
+          role={board.configured ? 'region' : undefined}
+          aria-labelledby={board.configured
+            ? 'other-in-water-title'
+            : undefined}
+        >
+          {#if board.configured}
+            <h2 id="other-in-water-title" class="mt-6 {groupClass}">
+              Other in water
+            </h2>
+          {/if}
+          {#each inWaterByDay as group (group.day.number)}
+            {@const id = `${board.configured ? 'extra-' : ''}day-${String(group.day.number)}-title`}
+            <section
+              aria-labelledby={board.configured
+                ? `other-in-water-title ${id}`
+                : id}
+              class="mt-4"
+            >
+              {#if board.configured}
+                <h3
+                  {id}
+                  class="mb-2 text-sm font-semibold text-muted-foreground"
+                >
+                  <DayMarker day={group.day} size={16} />
+                </h3>
+              {:else}
+                <h2 {id} class={groupClass}>
+                  <DayMarker day={group.day} size={18} />
+                </h2>
+              {/if}
+              {@render gearRows(group.rows)}
+            </section>
+          {:else}
+            {@render gearRows(extras)}
+          {/each}
+        </div>
+      {/if}
+
+      {#if collected.length > 0 && filter === 'all' && !search}
+        <section aria-labelledby="collected-title" class="mt-6">
+          <h2 id="collected-title" class={groupClass}>
+            Collected
+            {#if board.configured}<span
+                class="text-muted-foreground tabular-nums"
+                aria-hidden="true">{collected.length}</span
+              >{/if}
+          </h2>
+          {#each collectedByDay as group (group.day.number)}
+            <section
+              aria-labelledby="collected-title collected-day-{group.day
+                .number}-title"
+              class="mt-4"
+            >
+              <h3
+                id="collected-day-{group.day.number}-title"
+                class="mb-2 text-sm font-semibold text-muted-foreground"
+              >
+                <DayMarker day={group.day} size={16} />
+              </h3>
+              {@render collectedRows(group.rows)}
+            </section>
+          {:else}
+            {@render collectedRows(collected)}
+          {/each}
+        </section>
+      {/if}
     {/if}
-  {:else}
-    <div
-      class="flex flex-col items-center gap-4 pt-16 text-center compact:pt-4"
-    >
-      <Icon name="pot" size={56} class="text-muted-foreground" />
-      <p class="text-title font-semibold tracking-tight">
-        Nothing in the water
-      </p>
-      {@render manageButton(true)}
-    </div>
-  {/if}
-  {#if !gear && endedTrip}
-    <div class="mt-4 flex justify-center">
-      <UiButton variant="outline" onclick={onviewended}
-        >View ended trip <Icon name="forward" size={18} /></UiButton
-      >
-    </div>
-  {/if}
-</div>
+  </div>
+
+  <Confirm
+    open={removing !== null}
+    title="Remove {removing?.item.code ?? ''}?"
+    keep="Keep gear"
+    go="Remove"
+    onkeep={() => {
+      removing = null;
+    }}
+    ongo={remove}
+    returnFocus={() => opener ?? document.getElementById('add-gear') ?? heading}
+  >
+    {#if removing?.state === 'in-water'}
+      <p>Still in the water</p>
+      <p>Trip keeps the drop</p>
+    {:else if removing?.state === 'ready'}
+      <p>Also removes saved preparation</p>
+    {/if}
+    {#if removeFailed}
+      <p role="alert" class={PROBLEM}>Couldn't remove gear</p>
+    {/if}
+  </Confirm>
+{/if}

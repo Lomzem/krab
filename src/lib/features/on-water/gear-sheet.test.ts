@@ -1,5 +1,5 @@
 import { Effect } from 'effect';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBDatabase, IDBFactory } from 'fake-indexeddb';
 import { afterEach, assert, expect, it, vi } from 'vitest';
 import { tripBook, type Drop, type Trip } from '#lib/features/trip/index.js';
 import type { CatchDraft } from './details-draft';
@@ -70,7 +70,7 @@ const sessionWith = (overrides: Partial<SheetCommands> = {}) => {
     remove: vi.fn(() => Promise.resolve(true)),
     undoCollect: vi.fn(() => Promise.resolve()),
     saving: () => false,
-    placing: () => false,
+    placementBlocked: () => false,
     observeStored: vi.fn(),
     dropAgain: vi.fn(),
     saveLost: vi.fn(),
@@ -86,14 +86,20 @@ const positionsAt = (here: { lat: number }) => ({
   subscribe: () => () => undefined
 });
 
-const onWaterSheet = async ({ collected }: { collected: boolean }) => {
+const onWaterSheet = async ({
+  collected,
+  code
+}: {
+  collected: boolean;
+  code?: string;
+}) => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   const here = { lat: 0 };
   const water = new OnWater(positionsAt(here));
   await vi.waitFor(() => {
     expect(water.load).toBe('ready');
   });
-  await water.drop('pot');
+  await water.drop('pot', code);
   const dropId = water.trip?.drops[0]?.id;
   assert(dropId);
   if (collected) await water.collect(dropId);
@@ -106,7 +112,7 @@ const onWaterSheet = async ({ collected }: { collected: boolean }) => {
     remove: (id) => water.remove(id),
     undoCollect: (id, name) => water.undoCollect(id, name),
     saving: (id) => water.saving(id),
-    placing: () => water.pending !== null,
+    placementBlocked: (code, id) => water.placementBlocked(code, id),
     observeStored: (observer) => {
       water.observeStored(observer);
     },
@@ -398,8 +404,55 @@ it('retries details after collecting in the same sheet without losing the catch'
   });
 });
 
+it.each([undefined, 'Red'])(
+  'keeps the draft open for a reserved repeat of %s but allows Save and unrelated gear',
+  async (code) => {
+    const { water, session, dropId, stored } = await onWaterSheet({
+      collected: true,
+      code
+    });
+    const transaction = vi
+      .spyOn(IDBDatabase.prototype, 'transaction')
+      .mockImplementationOnce(() =>
+        Effect.runSync(
+          Effect.die(new DOMException('Full', 'QuotaExceededError'))
+        )
+      );
+    if (code) await water.drop('pot', 'RED');
+    else await water.dropAgain(dropId);
+    transaction.mockRestore();
+    const failed = water.unsaved.at(0);
+    assert(failed);
+    session.show(origin(dropId));
+    assert(session.draft);
+    session.draft.details.notes = 'repaired';
+    session.dropAgain();
+    expect(session.busy).toBe(false);
+    expect(session.repeatBlocked).toBe(true);
+    expect(session.dirty).toBe(true);
+    expect(session.open).toBe(true);
+    session.save();
+    await vi.waitFor(() => {
+      expect(session.open).toBe(false);
+    });
+    expect(stored()?.notes).toBe('repaired');
+    expect(water.unsaved).toEqual([failed]);
+
+    await water.drop('net');
+    const net = water.trip?.drops.at(-1);
+    assert(net);
+    await water.collect(net.id);
+    session.show(origin(net.id));
+    expect(session.repeatBlocked).toBe(false);
+    session.show(origin(dropId));
+    expect(session.repeatBlocked).toBe(true);
+    water.discard(failed.key);
+    expect(session.repeatBlocked).toBe(false);
+  }
+);
+
 it('refuses a second placement before saving or closing the draft', () => {
-  const { session, commands } = sessionWith({ placing: () => true });
+  const { session, commands } = sessionWith({ placementBlocked: () => true });
   session.show(origin('d1'));
   assert(session.draft);
   session.draft.details.notes = 'tangled';
