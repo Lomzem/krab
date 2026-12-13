@@ -33,11 +33,79 @@ const dockRow = (region: Element) =>
     return { top: box.top, height: box.height, right: box.right };
   });
 
+const FOURTEEN_TRAPS = [
+  'Alder',
+  'Birch',
+  'Cedar',
+  'Drift',
+  'Eddy',
+  'Fjord',
+  'Gull',
+  'Harbor',
+  'Inlet',
+  'Jetty',
+  'Kelp',
+  'Ledge',
+  'Moor',
+  'Narrows'
+] as const;
+
 const prepare = async (page: Page, label: string) => {
   await nextDrop(page).click();
   await sheetOf(page).getByLabel('Label').fill(label);
-  await sheetOf(page).getByRole('button', { name: 'Save' }).click();
+  await sheetOf(page)
+    .getByRole('button', { name: 'Save', exact: true })
+    .click();
   await expect(sheetOf(page)).toBeHidden();
+};
+
+const addRoster = async (page: Page, names: readonly string[]) => {
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'Add gear' }).click();
+  const sheet = sheetOf(page);
+  const field = sheet.getByLabel('Gear name');
+  for (const name of names) {
+    await field.fill(name);
+    await field.press('Enter');
+  }
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+};
+
+const blockPrepStorage = async (
+  page: Page,
+  keys: readonly string[],
+  blocked: boolean
+) => {
+  await page.evaluate(
+    ({ blockedKeys, fail }) => {
+      const target = window as unknown as {
+        __origSetItem?: PropertyDescriptor;
+      };
+      target.__origSetItem ??= Object.getOwnPropertyDescriptor(
+        Storage.prototype,
+        'setItem'
+      );
+      const descriptor = target.__origSetItem;
+      if (!descriptor) return;
+      if (!fail) {
+        Object.defineProperty(Storage.prototype, 'setItem', descriptor);
+        return;
+      }
+      const original = descriptor.value as (key: string, value: string) => void;
+      Object.defineProperty(Storage.prototype, 'setItem', {
+        ...descriptor,
+        value(this: Storage, key: string, value: string) {
+          Reflect.apply(
+            original,
+            blockedKeys.includes(key) ? ({} as Storage) : this,
+            [key, value]
+          );
+        }
+      });
+    },
+    { blockedKeys: [...keys], fail: blocked }
+  );
 };
 
 test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and notes survives a reload, goes onto the next drop in one tap with its kind, and its mark clears', async ({
@@ -74,7 +142,8 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await expect(sheet).toBeHidden();
   await expect(nextDrop(page)).toBeFocused();
   await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
-  await expect(bar.getByRole('button', { name: 'Drop net' })).toBeVisible();
+  const drop = bar.getByRole('button', { name: 'Drop net', exact: true });
+  await expect(drop.getByText('Squid · 40 ft')).toBeVisible();
 
   const row = await bar.evaluate(dockRow);
   expect(new Set(row.map(({ top }) => top)).size, 'one row').toBe(1);
@@ -85,8 +154,9 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
   await expect(page.getByText('Finding position')).toBeHidden();
+  await expect(drop).toHaveAccessibleDescription('Squid · 40 ft');
   const dropTaps = await tapsDuring(page, async () => {
-    await bar.getByRole('button', { name: 'Drop net' }).tap();
+    await drop.tap();
     await expect(toastOf(page)).toContainText('Net 1 dropped');
   });
   expect(dropTaps, 'taps to drop a prepared next drop').toBe(1);
@@ -116,6 +186,18 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await expect(
     sheet.getByRole('option', { name: PREPARED.Bait })
   ).toBeVisible();
+  const repeat = sheet.getByRole('button', {
+    name: `Repeat setup ${PREPARED.Bait} · ${PREPARED.Depth} ft`
+  });
+  await expect(repeat).toBeVisible();
+  await repeat.click();
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    PREPARED.Bait
+  );
+  await expect(sheet.getByLabel('Depth')).toHaveValue(PREPARED.Depth);
+  await expect(sheet.getByLabel('Label')).toHaveValue('');
+  await expect(sheet.getByLabel('Notes')).toHaveValue('');
+  await expect(repeat).toHaveCount(0);
 });
 
 test('Undo restores the prepared drop unless replaced, Discard changes keeps the saved preparation and Clear removes it', async ({
@@ -160,4 +242,238 @@ test('Undo restores the prepared drop unless replaced, Discard changes keeps the
 
   await page.reload();
   await expect(nextDrop(page)).toHaveAccessibleName('Next drop');
+});
+
+test('14-name batch prep wraps and skips ready or deployed gear, reuses prior setup in fewer taps, keeps first ready selection and resets empty notes', async ({
+  page,
+  context
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const sheet = sheetOf(page);
+  const bar = page.getByRole('region', { name: 'Drop gear' });
+  const board = page.getByRole('list', { name: 'My gear' });
+  const gearTab = page.getByRole('tab', { name: 'Gear', exact: true });
+  const mapTab = page.getByRole('tab', { name: 'Map', exact: true });
+  const bait = sheet.getByRole('combobox', { name: 'Bait' });
+  const save = sheet.getByRole('button', { name: 'Save', exact: true });
+  const saveAndNext = sheet.getByRole('button', {
+    name: 'Save and next',
+    exact: true
+  });
+
+  await start(page);
+  await addRoster(page, FOURTEEN_TRAPS);
+
+  await board.getByRole('button', { name: /Narrows/ }).click();
+  await expect(sheet.getByRole('heading', { name: 'Narrows' })).toBeVisible();
+  await expect(bait).toHaveAttribute('autocorrect', 'off');
+  await expect(bait).toHaveAttribute('spellcheck', 'false');
+  await bait.fill('  Fresh   herring ');
+  await sheet.getByRole('button', { name: '70 ft', exact: true }).tap();
+  await sheet.getByRole('button', { name: 'Add notes' }).click();
+  await expect(sheet.getByLabel('Notes')).toBeVisible();
+  await saveAndNext.tap();
+
+  await expect(sheet.getByRole('heading', { name: 'Alder' })).toBeVisible();
+  await expect(sheet.getByRole('button', { name: 'Add notes' })).toBeVisible();
+  await expect(sheet.getByLabel('Notes')).toHaveCount(0);
+  await expect(
+    sheet.getByRole('option', { name: 'Fresh herring' })
+  ).toBeVisible();
+  const repeat = sheet.getByRole('button', {
+    name: 'Repeat setup Fresh herring · 70 ft'
+  });
+  await expect(repeat).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+
+  const batchTaps = await tapsDuring(page, async () => {
+    await repeat.tap();
+    await saveAndNext.tap();
+    await expect(sheet.getByRole('heading', { name: 'Birch' })).toBeVisible();
+    await sheet
+      .getByRole('button', { name: 'Repeat setup Fresh herring · 70 ft' })
+      .tap();
+    await save.tap();
+    await expect(sheet).toBeHidden();
+  });
+  expect(batchTaps, 'taps to repeat and save two named traps').toBe(4);
+  await expect(board.getByRole('button', { name: /Birch/ })).toBeFocused();
+
+  await board.getByRole('button', { name: /Cedar/ }).click();
+  await bait.fill('Discarded bait');
+  await page.keyboard.press('Escape');
+  await page
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Discard changes' })
+    .click();
+  await expect(sheet).toBeHidden();
+
+  await mapTab.click();
+  await expect(bar.getByRole('button', { name: 'Drop Narrows' })).toBeVisible();
+  await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
+
+  await page.reload();
+  await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
+  await expect(page.getByText('Finding position')).toBeHidden();
+  await expect(bar.getByRole('button', { name: 'Drop Narrows' })).toBeVisible();
+  await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
+
+  await bar.getByRole('button', { name: 'Drop Narrows' }).tap();
+  await expect(toastOf(page)).toContainText('Narrows dropped');
+  await expect(bar.getByRole('button', { name: 'Drop Alder' })).toBeVisible();
+  await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
+
+  await gearTab.click();
+  await board.getByRole('button', { name: /Moor/ }).click();
+  await expect(
+    sheet.getByRole('option', { name: 'Fresh herring' })
+  ).toBeVisible();
+  await expect(
+    sheet.getByRole('option', { name: 'Discarded bait' })
+  ).toHaveCount(0);
+  await bait.fill('FRESH  HERRING');
+  await sheet.getByRole('button', { name: '140 ft', exact: true }).tap();
+  await saveAndNext.tap();
+  await expect(sheet.getByRole('heading', { name: 'Cedar' })).toBeVisible();
+  await save.tap();
+  await expect(sheet).toBeHidden();
+  await expect(board.getByRole('button', { name: /Moor/ })).toContainText(
+    'Fresh herring · 140 ft'
+  );
+
+  await mapTab.click();
+  await expect(bar.getByRole('button', { name: 'Drop Alder' })).toBeVisible();
+  await bar.getByRole('radio', { name: 'Birch, ready' }).click();
+  await expect(bar.getByRole('button', { name: 'Drop Birch' })).toBeVisible();
+
+  await gearTab.click();
+  await board.getByRole('button', { name: /Drift/ }).click();
+  for (const expected of [
+    'Eddy',
+    'Fjord',
+    'Gull',
+    'Harbor',
+    'Inlet',
+    'Jetty',
+    'Kelp',
+    'Ledge'
+  ]) {
+    await saveAndNext.tap();
+    await expect(sheet.getByRole('heading', { name: expected })).toBeVisible();
+  }
+  await expect(saveAndNext).toHaveCount(0);
+  await save.tap();
+  await expect(sheet).toBeHidden();
+
+  await mapTab.click();
+  await expect(bar.getByRole('button', { name: 'Drop Birch' })).toBeVisible();
+});
+
+test('generic kind is staged until save while dock selection stays immediate, and failed save or clear stays open for retry', async ({
+  page
+}) => {
+  const sheet = sheetOf(page);
+  const bar = page.getByRole('region', { name: 'Drop gear' });
+  const save = sheet.getByRole('button', { name: 'Save', exact: true });
+  const saveAndNext = sheet.getByRole('button', {
+    name: 'Save and next',
+    exact: true
+  });
+
+  await start(page);
+  await expect(bar.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+
+  await nextDrop(page).click();
+  await sheet.getByRole('radio', { name: 'Net', exact: true }).click();
+  await expect(bar.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Discard changes' })
+    .click();
+  await expect(sheet).toBeHidden();
+  await expect(bar.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+
+  await nextDrop(page).click();
+  await sheet.getByRole('radio', { name: 'Net', exact: true }).click();
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Clam');
+  await blockPrepStorage(page, ['krab.next-drop'], true);
+  await save.click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole('alert')).toHaveText(
+    "Couldn't save preparation"
+  );
+  await expect(
+    sheet.getByRole('radio', { name: 'Net', exact: true })
+  ).toBeChecked();
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Clam'
+  );
+  await expect(bar.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+
+  await blockPrepStorage(page, ['krab.next-drop'], false);
+  await save.click();
+  await expect(sheet).toBeHidden();
+  await expect(bar.getByRole('button', { name: 'Drop net' })).toBeVisible();
+  await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
+
+  await page.reload();
+  await expect(bar.getByRole('button', { name: 'Drop net' })).toBeVisible();
+  await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
+  await bar.getByRole('radio', { name: 'Pot', exact: true }).click();
+  await expect(bar.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+
+  await addRoster(page, ['Red pot', 'Blue net']);
+  const board = page.getByRole('list', { name: 'My gear' });
+  await board.getByRole('button', { name: /Red pot/ }).click();
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Sardine');
+  await sheet.getByRole('button', { name: '70 ft', exact: true }).click();
+  await blockPrepStorage(
+    page,
+    ['krab.gear-roster', 'krab.next-drop-gear'],
+    true
+  );
+  await saveAndNext.click();
+  await expect(sheet.getByRole('heading', { name: 'Red pot' })).toBeVisible();
+  await expect(sheet.getByRole('alert')).toHaveText(
+    "Couldn't save preparation"
+  );
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Sardine'
+  );
+
+  await blockPrepStorage(
+    page,
+    ['krab.gear-roster', 'krab.next-drop-gear'],
+    false
+  );
+  await saveAndNext.click();
+  await expect(sheet.getByRole('heading', { name: 'Blue net' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(board.getByRole('button', { name: /Red pot/ })).toContainText(
+    'Ready'
+  );
+
+  await board.getByRole('button', { name: /Red pot/ }).click();
+  await blockPrepStorage(
+    page,
+    ['krab.gear-roster', 'krab.next-drop-gear'],
+    true
+  );
+  await sheet.getByRole('button', { name: 'Clear', exact: true }).click();
+  await expect(sheet).toBeVisible();
+  await expect(sheet.getByRole('alert')).toHaveText(
+    "Couldn't clear preparation"
+  );
+  await blockPrepStorage(
+    page,
+    ['krab.gear-roster', 'krab.next-drop-gear'],
+    false
+  );
+  await sheet.getByRole('button', { name: 'Clear', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await expect(board.getByRole('button', { name: /Red pot/ })).toContainText(
+    'Available'
+  );
 });

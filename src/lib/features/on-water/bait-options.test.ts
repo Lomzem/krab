@@ -117,3 +117,24 @@ it('preserves existing spelling, reuses saved spelling, and accepts new bait dir
   );
   expect(savedBait('  ', 'Chicken', choices)).toBe('');
 });
+
+it('includes normalized saved preparation baits before trip history and deduplicates variants', () => {
+  const prior = trip('past', [
+    ['p1', 100, 'Squid'],
+    ['p2', 200, 'Chicken']
+  ]);
+
+  expect(
+    labels(
+      baitChoices([prior], '', [
+        '  Fresh   herring ',
+        'fresh herring',
+        '  ',
+        'SQUiD'
+      ])
+    )
+  ).toEqual(['Fresh herring', 'SQUiD', 'Chicken']);
+  expect(
+    labels(baitChoices([], '', ['Jalapen\u0303o', 'jalape\u00f1o']))
+  ).toEqual(['Jalapen\u0303o']);
+});

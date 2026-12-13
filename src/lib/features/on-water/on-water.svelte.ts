@@ -62,6 +62,7 @@ const unsavedText = (count: number) =>
 export type Load = 'opening' | 'ready' | 'failed';
 
 export type SaveProblem =
+  | 'changed'
   | 'label'
   | 'depth'
   | 'catch'
@@ -75,6 +76,7 @@ type FailureTag<
 > = Effect.Error<ReturnType<TripBook[Action]>>['_tag'];
 
 const PROBLEMS: Record<FailureTag<'saveDrop'>, SaveProblem> = {
+  DropChanged: 'changed',
   InvalidDepth: 'depth',
   InvalidCatch: 'catch',
   NotCollected: 'uncollected',
@@ -384,7 +386,10 @@ export class OnWater {
       [dropId],
       this.#book.saveDrop(dropId, edit, kind)
     );
-    if (Result.isFailure(saved)) return PROBLEMS[saved.failure._tag];
+    if (Result.isFailure(saved)) {
+      if (saved.failure._tag === 'DropChanged') await this.reload();
+      return PROBLEMS[saved.failure._tag];
+    }
     if (saved.success.catchRecorded) this.#retireCollectUndo(dropId);
     return null;
   }

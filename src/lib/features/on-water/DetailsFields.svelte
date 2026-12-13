@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import { Button } from '@ui-sdk/svelte/button';
   import Icon from '#lib/shared/Icon.svelte';
   import { FOCUS, PRESS } from '#lib/shared/control-states.js';
@@ -21,6 +21,7 @@
     draft = $bindable(emptyDraft()),
     baits,
     idPrefix,
+    session = 0,
     onescape,
     hideLabel = false,
     gear
@@ -28,12 +29,20 @@
     draft?: DetailsDraft;
     baits: readonly BaitChoice[];
     idPrefix: string;
+    session?: number;
     onescape: () => void;
     gear?: Snippet;
     hideLabel?: boolean;
   } = $props();
 
   let addingNotes = $state(false);
+
+  $effect.pre(() => {
+    if (session === 0) return;
+    untrack(() => {
+      addingNotes = false;
+    });
+  });
 
   const depthError = $derived(
     depthAccepted(draft.depth) ? null : DEPTH_PROBLEM
@@ -109,7 +118,13 @@
       {/if}
     </div>
   {/if}
-  <BaitField bind:bait={draft.bait} choices={baits} {idPrefix} {onescape} />
+  <BaitField
+    bind:bait={draft.bait}
+    choices={baits}
+    {idPrefix}
+    {session}
+    {onescape}
+  />
   {#if addingNotes || draft.notes}
     <div class="grid min-w-0 gap-1.5">
       <label class={label} for="{idPrefix}-notes">Notes</label>

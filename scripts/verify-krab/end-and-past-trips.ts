@@ -38,7 +38,7 @@ const fishOneMorning = async (page: Page) => {
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
   await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
 };
 

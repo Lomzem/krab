@@ -19,7 +19,9 @@
   import {
     activeGear,
     type Drop,
-    type DropAttempt
+    type DropAttempt,
+    type DropDetails,
+    type Kind
   } from '#lib/features/trip/index.js';
   import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
@@ -46,6 +48,13 @@
   import { DEFAULT_MAP_FILTER, filterToShow } from './map-filter';
   import MapTab from './MapTab.svelte';
   import NextDropSheet from './NextDropSheet.svelte';
+  import {
+    latestDropSetup,
+    nextUnpreparedTarget,
+    priorSetup,
+    setupOf,
+    type PrepSetup
+  } from './next-drop-prep';
   import PastTrips from './PastTrips.svelte';
   import { OnWater, type Undo } from './on-water.svelte';
   import {
@@ -89,6 +98,11 @@
   let nextOpen = $state(false);
   let nextTarget = $state.raw<RosterGear | null>(null);
   let nextOpener: HTMLElement | null = null;
+  let lastPrepared = $state.raw<{
+    setup: PrepSetup;
+    at: number;
+    code: string | null;
+  } | null>(null);
   let rosterOpen = $state(false);
   let rosterButton = $state<HTMLButtonElement>();
   let rosterOpener: HTMLElement | null = null;
@@ -99,6 +113,8 @@
   let stepsOpen = $state(false);
   let stepsOpener: HTMLElement | null = null;
   let showOnMap = $state<string | null>(null);
+  let mapSelection = $state.raw<Drop | null>(null);
+  let dropNoticeOnShow = $state<number | null>(null);
   let mapFilter = $state({ ...DEFAULT_MAP_FILTER });
   let mapTabButton = $state<HTMLButtonElement>();
   let endButton = $state<HTMLButtonElement>();
@@ -133,6 +149,7 @@
     remove: (dropId) => water.remove(dropId),
     undoCollect: (dropId, name) => water.undoCollect(dropId, name),
     saving: (dropId) => water.saving(dropId),
+    placing: () => busy,
     observeStored: (observer) => {
       water.observeStored(observer);
     },
@@ -164,7 +181,11 @@
       : null
   );
   const board = $derived(roster.board(gear));
-  const nearest = $derived(gear?.nearest ?? null);
+  const selectedRow = $derived(
+    mapSelection?.collectedAt === null
+      ? gear?.inWater.find((row) => row.drop.id === mapSelection?.id)
+      : null
+  );
   const panelShown = $derived(
     tab === 'map' ||
       (tab === 'gear' && (water.pending?.phase === 'acquiring' || savingShown))
@@ -190,6 +211,20 @@
       ? (water.past.find((item) => item.id === endedTripId) ?? null)
       : null
   );
+
+  const clearMapSelection = () => {
+    showOnMap = null;
+    mapSelection = null;
+  };
+
+  $effect(() => {
+    if (!mapSelection) return;
+    const visible =
+      mapSelection.collectedAt === null
+        ? Boolean(selectedRow?.drop.position)
+        : mapFilter.collected;
+    if (!visible || !gear?.inDays.has(mapSelection.id)) clearMapSelection();
+  });
 
   $effect(() => {
     if (water.trip) endedTripId = null;
@@ -269,7 +304,7 @@
   const switchTo = async (next: Tab) => {
     if (next === tab) return;
     if (main) scrolls[tab] = main.scrollTop;
-    if (next !== 'map') showOnMap = null;
+    if (next !== 'map') clearMapSelection();
     tab = next;
     await tick();
     if (main) main.scrollTop = scrolls[next];
@@ -352,6 +387,11 @@
     now = Date.now();
     if (!gear) return;
     mapFilter = filterToShow(mapFilter, gear.inDays, target);
+    mapSelection = target;
+    dropNoticeOnShow =
+      target.collectedAt === null && water.notice?.offer.action === 'undo-drop'
+        ? water.notice.key
+        : null;
     showOnMap = target.id;
     void switchTo('map');
   };
@@ -377,11 +417,35 @@
     pastTrips?.heading()?.focus();
   };
 
+  const allTrips = $derived(
+    water.trip ? [water.trip, ...water.past] : water.past
+  );
+
+  const preparedBaits = $derived.by(() => {
+    const saved: string[] = [];
+    if (water.next.details.bait) saved.push(water.next.details.bait);
+    for (const item of roster.items) {
+      const bait = water.next.detailsFor(item.code).bait;
+      if (bait) saved.push(bait);
+    }
+    if (lastPrepared?.setup.bait && saved.includes(lastPrepared.setup.bait)) {
+      return [lastPrepared.setup.bait, ...saved];
+    }
+    return saved;
+  });
+
   const nextBaits = $derived(
-    baitChoices(
-      water.trip ? [water.trip, ...water.past] : water.past,
-      water.trip?.id ?? ''
-    )
+    baitChoices(allTrips, water.trip?.id ?? '', preparedBaits)
+  );
+
+  const nextPrep = $derived(roster.prepare(nextTarget, board.selected));
+
+  const nextAdvanceTarget = $derived(
+    nextUnpreparedTarget(board.slots, nextTarget)
+  );
+
+  const nextPrior = $derived(
+    priorSetup(lastPrepared, latestDropSetup(allTrips))
   );
 
   const openPrepare = (
@@ -391,6 +455,32 @@
     nextTarget = target;
     nextOpener = opener;
     nextOpen = true;
+  };
+
+  const savePrepare = (details: DropDetails, nextKind: Kind) => {
+    const target = nextTarget;
+    const select = target !== null ? !board.prepared : true;
+    if (!nextPrep.onsave(details, select)) return false;
+    if (target === null) kind = nextKind;
+    const setup = setupOf(details);
+    if (setup) {
+      lastPrepared = { setup, at: Date.now(), code: target?.code ?? null };
+    }
+    return true;
+  };
+
+  const advancePrepare = () => {
+    const upcoming = nextAdvanceTarget;
+    if (!upcoming) return;
+    if (nextOpener !== prepareButton) nextOpener = null;
+    nextTarget = upcoming;
+  };
+
+  const clearPrepare = () => {
+    const targetCode = nextTarget?.code ?? null;
+    if (!nextPrep.onclear()) return false;
+    if (lastPrepared?.code === targetCode) lastPrepared = null;
+    return true;
   };
 
   const openRoster = (opener: HTMLElement) => {
@@ -473,6 +563,12 @@
             bind:camera
             bind:filter={mapFilter}
             show={showOnMap}
+            bind:selected={
+              () => mapSelection?.id ?? null,
+              (id) => {
+                if (id === null) clearMapSelection();
+              }
+            }
             onshown={() => {
               showOnMap = null;
             }}
@@ -590,9 +686,15 @@
   <NextDropSheet
     open={nextOpen}
     target={nextTarget}
-    bind:kind
-    {...roster.prepare(nextTarget)}
+    nextTarget={nextAdvanceTarget}
+    {kind}
+    details={nextPrep.details}
+    prepared={nextPrep.prepared}
     baits={nextBaits}
+    prior={nextPrior}
+    onsave={savePrepare}
+    onnext={advancePrepare}
+    onclear={clearPrepare}
     onclose={() => {
       nextOpen = false;
     }}
@@ -685,6 +787,9 @@
     >
       <DockRow
         notice={water.notice}
+        showStatus={tab === 'map' &&
+          dockStatus?.kind === 'ready' &&
+          water.notice?.key === dropNoticeOnShow}
         onundo={undo}
         blocked={water.undoBlocked}
         onretry={retry}
@@ -698,7 +803,8 @@
             status={dockStatus}
             loaded={water.load === 'ready'}
             {gear}
-            {nearest}
+            selected={selectedRow ?? null}
+            onclear={clearMapSelection}
             compass={$compass}
             onopen={opensFrom('map')}
             onsteps={(opener: HTMLElement) => {

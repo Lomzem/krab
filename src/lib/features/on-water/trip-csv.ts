@@ -58,12 +58,18 @@ function* rows(trip: Trip) {
   }
 }
 
-export const tripsCsv = (trips: readonly Trip[]) => {
+const COORDINATES = new Set(['latitude', 'longitude', 'accuracy_m']);
+
+export const tripsCsv = (trips: readonly Trip[], coordinates = true) => {
   const lines: string[] = [];
   for (const trip of trips) {
     for (const row of rows(trip)) {
-      if (lines.length === 0) lines.push(Object.keys(row).join(','));
-      lines.push(Object.values(row).map(cell).join(','));
+      const cells = Object.entries(row).filter(
+        ([column]) => coordinates || !COORDINATES.has(column)
+      );
+      if (lines.length === 0)
+        lines.push(cells.map(([column]) => column).join(','));
+      lines.push(cells.map(([, value]) => cell(value)).join(','));
     }
   }
   return lines.join('\r\n') + '\r\n';

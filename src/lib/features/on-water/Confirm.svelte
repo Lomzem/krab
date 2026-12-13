@@ -17,6 +17,7 @@
     title,
     keep,
     go,
+    goVariant = 'destructive',
     busy = false,
     onkeep,
     ongo,
@@ -28,6 +29,7 @@
     title: string;
     keep: string;
     go: string;
+    goVariant?: 'destructive' | 'primary';
     busy?: boolean;
     onkeep: () => void;
     ongo: () => void;
@@ -117,7 +119,7 @@
         onclick={keepUnlessBusy}>{keep}</UiButton
       >
       <UiButton
-        variant="destructive"
+        variant={goVariant}
         class="flex-1 basis-36"
         aria-disabled={busy}
         onclick={() => {

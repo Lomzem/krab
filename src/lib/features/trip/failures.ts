@@ -5,6 +5,10 @@ export class DropNotFound extends Data.TaggedError('DropNotFound')<{
   readonly dropId: string;
 }> {}
 
+export class DropChanged extends Data.TaggedError('DropChanged')<{
+  readonly dropId: string;
+}> {}
+
 export class InvalidDepth extends Data.TaggedError('InvalidDepth')<{
   readonly depthFt: number;
 }> {}

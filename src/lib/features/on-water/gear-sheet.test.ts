@@ -70,6 +70,7 @@ const sessionWith = (overrides: Partial<SheetCommands> = {}) => {
     remove: vi.fn(() => Promise.resolve(true)),
     undoCollect: vi.fn(() => Promise.resolve()),
     saving: () => false,
+    placing: () => false,
     observeStored: vi.fn(),
     dropAgain: vi.fn(),
     saveLost: vi.fn(),
@@ -105,6 +106,7 @@ const onWaterSheet = async ({ collected }: { collected: boolean }) => {
     remove: (id) => water.remove(id),
     undoCollect: (id, name) => water.undoCollect(id, name),
     saving: (id) => water.saving(id),
+    placing: () => water.pending !== null,
     observeStored: (observer) => {
       water.observeStored(observer);
     },
@@ -294,6 +296,117 @@ it('ignores a late Save of a closed sheet in the newer sheet and reports it lost
   expect(session.busy).toBe(false);
   expect(session.problem).toBe(null);
   expect(commands.saveLost).toHaveBeenCalledWith('Pot 1');
+  session.show(origin('d1'));
+  expect(session.draft?.details.notes).toBe('tangled');
+  expect(session.dismiss()).toBe('asked');
+  session.discard();
+  session.show(origin('d1'));
+  expect(session.draft?.details.notes).toBe('');
+});
+
+it('does not replace a newer edit when a closed Save fails or recover it on the next visit', async () => {
+  const late = deferred<SaveProblem | null>();
+  const { session } = sessionWith({ save: () => late.promise });
+  session.show(origin('d1'));
+  assert(session.draft);
+  session.draft.details.notes = 'tangled';
+  session.save();
+  session.dismiss();
+  session.show(origin('d1'));
+  session.draft.details.notes = 'mended';
+  late.resolve('storage');
+  await settled();
+  expect(session.draft.details.notes).toBe('mended');
+  session.dismiss();
+  session.discard();
+  session.show(origin('d1'));
+  expect(session.dirty).toBe(false);
+});
+
+it('drops a failed correction if the stored drop changed before reopening', async () => {
+  const { water, session, dropId } = await collectedOnWater();
+  vi.spyOn(water, 'save').mockResolvedValueOnce('storage');
+  session.show(origin(dropId));
+  assert(session.draft);
+  session.draft.details.notes = 'tangled';
+  session.save();
+  session.dismiss();
+  await settled();
+  await water.undoCollect(dropId, 'Pot 1');
+  session.show(origin(dropId));
+  expect(session.draft.details.notes).toBe('');
+  expect(session.dirty).toBe(false);
+});
+
+it('keeps the original drop across failed saves even if the open sheet refreshes before a retry', async () => {
+  const { water, session, dropId, stored } = await collectedOnWater();
+  session.show(origin(dropId));
+  const drop = stored();
+  assert(drop && session.draft);
+  session.draft.details.notes = 'tangled';
+  const save = vi.spyOn(water, 'save').mockRejectedValueOnce(new Error());
+  session.save();
+  await settled();
+  expect(session.problem).toBe('storage');
+
+  const details = { ...drop, notes: 'mended' };
+  expect(await water.save(dropId, { details, catch: null }, null)).toBeNull();
+  await water.reload();
+  save.mockResolvedValueOnce('storage');
+  session.dropAgain();
+  await settled();
+  expect(session.problem).toBe('storage');
+  expect(session.draft.details.notes).toBe('tangled');
+  session.save();
+  await vi.waitFor(() => {
+    expect(session.busy).toBe(false);
+  });
+  expect(session.problem).toBe('changed');
+  expect(session.draft.details.notes).toBe('mended');
+  expect(session.dirty).toBe(false);
+  await water.reload();
+  expect(stored()?.notes).toBe('mended');
+});
+
+it('retries details after collecting in the same sheet without losing the catch', async () => {
+  const { water, session, dropId, stored } = await onWaterSheet({
+    collected: false
+  });
+  session.show(origin(dropId));
+  assert(session.draft);
+  session.draft.details.notes = 'ledge';
+  vi.spyOn(water, 'save').mockResolvedValueOnce('storage');
+  session.save();
+  await settled();
+  expect(session.problem).toBe('storage');
+  session.collect();
+  await vi.waitFor(() => {
+    expect(session.busy).toBe(false);
+  });
+  const drop = stored();
+  assert(drop && drop.collectedAt !== null);
+  session.draft.typeCatch(drop, { ...ZEROS, 'dungeness-kept': '2' });
+  session.save();
+  await vi.waitFor(() => {
+    expect(session.busy).toBe(false);
+  });
+  expect(session.problem).toBeNull();
+  await water.reload();
+  expect(stored()).toMatchObject({
+    notes: 'ledge',
+    catch: { dungeness: { kept: 2 } }
+  });
+});
+
+it('refuses a second placement before saving or closing the draft', () => {
+  const { session, commands } = sessionWith({ placing: () => true });
+  session.show(origin('d1'));
+  assert(session.draft);
+  session.draft.details.notes = 'tangled';
+  session.dropAgain();
+  expect(commands.save).not.toHaveBeenCalled();
+  expect(session.dirty).toBe(true);
+  expect(session.open).toBe(true);
 });
 
 it('saves the edits before Drop again starts placing, and places nothing when the save is refused', async () => {

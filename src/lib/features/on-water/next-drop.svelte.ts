@@ -4,16 +4,29 @@ import {
   checkedDetails,
   gearCodeKey,
   hasDetails,
+  KINDS,
   NO_DETAILS,
   type CheckedDetails,
   type DropDetails
 } from '#lib/features/trip/index.js';
 import { readSetting, writeSetting } from '#lib/shared/local-setting.js';
+import { setupSummary } from './next-drop-prep';
+import type { RosterGear } from './roster-board';
 
 const KEY = 'krab.next-drop';
-const GEAR_KEY = 'krab.next-drop-gear';
+const ROSTER_KEY = 'krab.gear-roster';
 const GENERIC = Symbol('generic');
 type DraftKey = string | typeof GENERIC;
+type Taken = { dropId: string; details: CheckedDetails };
+type Roster = {
+  readonly items: ReadonlyMap<string, RosterGear>;
+  readonly selected: string;
+};
+type DraftChange = {
+  details?: DropDetails;
+  selected?: string;
+  tripCommitted?: boolean;
+};
 
 const DetailsSchema = Schema.Struct({
   label: Schema.String,
@@ -21,27 +34,96 @@ const DetailsSchema = Schema.Struct({
   depthFt: Schema.NullOr(Schema.Number),
   notes: Schema.String
 });
-
-const parse = Schema.decodeUnknownResult(Schema.fromJsonString(DetailsSchema));
-const parseByCode = Schema.decodeUnknownResult(
-  Schema.fromJsonString(Schema.Record(Schema.String, DetailsSchema))
+const Items = Schema.Array(
+  Schema.Struct({ code: Schema.String, kind: Schema.Literals(KINDS) })
 );
+const Drafts = Schema.Record(Schema.String, DetailsSchema);
+const parse = Schema.decodeUnknownResult(Schema.fromJsonString(DetailsSchema));
+const parseRoster = Schema.decodeUnknownResult(
+  Schema.fromJsonString(
+    Schema.Struct({ items: Items, selected: Schema.String, drafts: Drafts })
+  )
+);
+const parseItems = Schema.decodeUnknownResult(Schema.fromJsonString(Items));
+const parseDrafts = Schema.decodeUnknownResult(Schema.fromJsonString(Drafts));
 
-type Taken = { dropId: string; details: CheckedDetails };
+const storedGear = () => {
+  const raw = readSetting(ROSTER_KEY);
+  const roster = parseRoster(raw);
+  if (Result.isSuccess(roster)) return roster.success;
+  const items = parseItems(raw);
+  const drafts = parseDrafts(readSetting('krab.next-drop-gear'));
+  return {
+    items: Result.isSuccess(items) ? items.success : [],
+    selected: readSetting('krab.drop-gear') ?? '',
+    drafts: Result.isSuccess(drafts) ? drafts.success : {}
+  };
+};
+
+const prepare = (
+  drafts: Map<DraftKey, CheckedDetails>,
+  key: DraftKey,
+  details: DropDetails
+) => {
+  if (!key) return false;
+  const checked = checkedDetails(
+    key === GENERIC ? details : { ...details, label: '' }
+  );
+  if (Result.isFailure(checked)) return false;
+  if (key === GENERIC && !hasDetails(checked.success)) drafts.delete(key);
+  else drafts.set(key, checked.success);
+  return true;
+};
+
+const move = <T>(map: Map<DraftKey, T>, previous: string, key: string) => {
+  const value = map.get(previous);
+  map.delete(previous);
+  if (key && value !== undefined) map.set(key, value);
+  else map.delete(key);
+};
 
 export class NextDrop {
-  readonly #drafts = new SvelteMap<DraftKey, CheckedDetails>();
+  #roster = $state.raw<Roster>({ items: new SvelteMap(), selected: '' });
+  #drafts = $state.raw(new SvelteMap<DraftKey, CheckedDetails>());
   readonly #taken = new SvelteMap<DraftKey, Taken>();
 
   constructor() {
     const generic = parse(readSetting(KEY));
-    if (Result.isSuccess(generic)) this.#prepare(GENERIC, generic.success);
-
-    const named = parseByCode(readSetting(GEAR_KEY));
-    if (Result.isFailure(named)) return;
-    for (const [code, details] of Object.entries(named.success)) {
-      this.#prepare(gearCodeKey(code), details);
+    if (Result.isSuccess(generic))
+      prepare(this.#drafts, GENERIC, generic.success);
+    const stored = storedGear();
+    const items = new SvelteMap<string, RosterGear>();
+    for (const entry of stored.items) {
+      const code = entry.code.trim();
+      const key = gearCodeKey(code);
+      if (key && !items.has(key)) items.set(key, { code, kind: entry.kind });
     }
+    this.#roster = { items, selected: gearCodeKey(stored.selected) };
+    for (const [code, details] of Object.entries(stored.drafts)) {
+      prepare(this.#drafts, gearCodeKey(code), details);
+    }
+  }
+
+  get roster() {
+    return this.#roster;
+  }
+
+  select(selected: string) {
+    this.#roster = { ...this.#roster, selected };
+    this.#writeRoster(this.#roster, this.#drafts);
+  }
+
+  saveRoster(items: Roster['items'], previous?: string, key = '') {
+    const drafts = new SvelteMap(this.#drafts);
+    if (previous) move(drafts, previous, key);
+    const selected =
+      this.#roster.selected === previous ? key : this.#roster.selected;
+    const roster = { items, selected };
+    if (!this.#writeRoster(roster, drafts)) return false;
+    this.#roster = roster;
+    this.#drafts = drafts;
+    if (previous) move(this.#taken, previous, key);
+    return true;
   }
 
   get details() {
@@ -61,83 +143,69 @@ export class NextDrop {
   }
 
   summaryFor(code: string) {
-    const { bait, depthFt } = this.detailsFor(code);
-    const parts: string[] = [];
-    if (bait) parts.push(bait);
-    if (depthFt !== null) parts.push(`${String(depthFt)} ft`);
-    return parts.join(' · ');
+    return setupSummary(this.detailsFor(code));
   }
 
   save(details: DropDetails) {
-    return this.#save(GENERIC, details);
+    return this.#save(GENERIC, { details });
   }
 
-  saveFor(code: string, details: DropDetails) {
-    return this.#save(gearCodeKey(code), details);
+  saveFor(code: string, details: DropDetails, selected?: string) {
+    return this.#save(gearCodeKey(code), { details, selected });
   }
 
   clear() {
-    this.#save(GENERIC);
+    return this.#save(GENERIC);
   }
 
   clearFor(code: string) {
-    this.#save(gearCodeKey(code));
-  }
-
-  renameFor(previous: string, key: string) {
-    const draft = this.#drafts.get(previous);
-    const taken = this.#taken.get(previous);
-    this.#drafts.delete(previous);
-    this.#taken.delete(previous);
-    if (draft) this.#drafts.set(key, draft);
-    else this.#drafts.delete(key);
-    this.#persist(key);
-    if (taken) this.#taken.set(key, taken);
+    return this.#save(gearCodeKey(code));
   }
 
   placed(used: CheckedDetails, dropId: string, code?: string) {
     const key = code === undefined ? GENERIC : gearCodeKey(code);
     if (this.#drafts.get(key) !== used) return;
-    this.#save(key);
+    this.#save(key, { tripCommitted: true });
     this.#taken.set(key, { dropId, details: used });
   }
 
   undone(dropId: string) {
     for (const [key, taken] of this.#taken) {
       if (taken.dropId !== dropId) continue;
-      this.#drafts.set(key, taken.details);
-      this.#persist(key);
+      this.#save(key, { details: taken.details, tripCommitted: true });
       return;
     }
   }
 
-  #prepare(key: DraftKey, details: DropDetails) {
-    if (!key) return false;
-    const checked = checkedDetails(
-      key === GENERIC ? details : { ...details, label: '' }
-    );
-    if (Result.isFailure(checked)) return false;
-    if (key === GENERIC && !hasDetails(checked.success)) {
-      this.#drafts.delete(key);
-    } else {
-      this.#drafts.set(key, checked.success);
-    }
-    return true;
-  }
-
-  #save(key: DraftKey, details?: DropDetails) {
-    if (!details) this.#drafts.delete(key);
-    else if (!this.#prepare(key, details)) return false;
-    this.#persist(key);
-    return true;
-  }
-
-  #persist(key: DraftKey) {
+  #save(key: DraftKey, { details, selected, tripCommitted }: DraftChange = {}) {
+    const drafts = new SvelteMap(this.#drafts);
+    if (!details) drafts.delete(key);
+    else if (!prepare(drafts, key, details)) return false;
+    const roster = selected
+      ? { ...this.#roster, selected: gearCodeKey(selected) }
+      : this.#roster;
+    const saved =
+      key === GENERIC
+        ? writeSetting(KEY, JSON.stringify(drafts.get(key) ?? NO_DETAILS))
+        : this.#writeRoster(roster, drafts);
+    if (!saved && !tripCommitted) return false;
+    this.#roster = roster;
+    this.#drafts = drafts;
     this.#taken.delete(key);
-    if (key === GENERIC) {
-      writeSetting(KEY, JSON.stringify(this.details));
-    } else {
-      writeSetting(GEAR_KEY, JSON.stringify(Object.fromEntries(this.#drafts)));
-    }
+    return true;
+  }
+
+  #writeRoster(
+    { items, selected }: Roster,
+    drafts: Map<DraftKey, CheckedDetails>
+  ) {
+    return writeSetting(
+      ROSTER_KEY,
+      JSON.stringify({
+        items: [...items.values()],
+        selected,
+        drafts: Object.fromEntries(drafts)
+      })
+    );
   }
 }

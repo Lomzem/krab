@@ -30,6 +30,7 @@
     locate = true,
     headingDeg = null,
     show,
+    selected: selectedId = $bindable(null),
     onshown,
     keepClear = null,
     fitLabel,
@@ -45,6 +46,7 @@
     locate?: boolean;
     headingDeg?: number | null;
     show: string | null;
+    selected?: string | null;
     onshown: () => void;
     keepClear?: string | null;
     fitLabel?: string;
@@ -133,6 +135,9 @@
       {locate}
       {headingDeg}
       {show}
+      bind:selected={selectedId}
+      keepSelectionOnPan={selectedId !== null &&
+        byId.get(selectedId)?.layer === 'in-water'}
       {onshown}
       {keepClear}
       {fitLabel}

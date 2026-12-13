@@ -2021,7 +2021,7 @@ test('drops that share a spot stay in one group at every zoom, and a group that 
   await expect.poll(sharedSpot).toMatch(SHARED);
 });
 
-test('Show on map rings and leads the gear it shows, alone or in its group, after focus moves on and after its sheet closes, until I move the map myself or show all gear, when the gear groups and sits as it did before', async ({
+test('Show on map keeps the selected gear ringed and leading its group through focus changes, opening a sheet, zooming and panning until I show all gear or go back to nearest', async ({
   page
 }) => {
   const map = mapArea(page);
@@ -2103,12 +2103,8 @@ test('Show on map rings and leads the gear it shows, alone or in its group, afte
   await expect(shownOnMap).toHaveCount(1);
 
   await panAway(page, pair);
-  await expect(shownOnMap).toHaveCount(0);
-  await expect(pair).toHaveAccessibleName(/^Pot 1 \+1 more here/);
-  expect(await ringed(pair)).toBe(false);
-
-  await showFromGear('Pot 2');
   await expect(ledByPot2).toHaveAttribute('aria-current', 'true');
+  expect(await ringed(ledByPot2)).toBe(true);
   await map.getByRole('button', { name: 'Show all gear' }).click();
   await expect(shownOnMap).toHaveCount(0);
   await expect(pair).toHaveAccessibleName(/^Pot 1 \+1 more here/);
@@ -2126,6 +2122,8 @@ test('Show on map rings and leads the gear it shows, alone or in its group, afte
   await settled(all);
   const shownAt = await fromMe(all);
   await panAway(page, myPosition(page));
+  await expect(all).toHaveAccessibleName(/^Pot 2 \+2 more/);
+  await page.getByRole('button', { name: 'Back to nearest' }).click();
   await expect(shownOnMap).toHaveCount(0);
   await expect(all).toHaveAccessibleName(/^Pot 3 \+2 more/);
   await settled(all);
@@ -2170,6 +2168,15 @@ test('on a 320 by 640 screen, the newest drop and its time label stay above Undo
     .getByRole('button', { name: 'Show on map' })
     .click();
   await expect(potOnMap(page)).toBeFocused();
+  await expect(
+    page.getByRole('button', { name: /^Selected gear: Pot 1/ })
+  ).toBeVisible();
+  const back = page.getByRole('button', { name: 'Back to nearest' });
+  const undo = toastOf(page).getByRole('button', { name: 'Undo' });
+  for (const control of [back, undo]) {
+    await expect(control).toBeInViewport({ ratio: 1 });
+    expect(await control.evaluate(missedInterior)).toEqual([]);
+  }
   await expect
     .poll(() => page.evaluate(framesWatched))
     .toBeGreaterThanOrEqual(90);

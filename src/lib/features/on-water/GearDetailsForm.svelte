@@ -60,8 +60,8 @@
   );
   const detailsCue = $derived(
     [
-      draft.details.depth.trim() && `${draft.details.depth.trim()} ft`,
       draft.details.bait,
+      draft.details.depth.trim() && `${draft.details.depth.trim()} ft`,
       subject.gear.code ? '' : draft.details.label
     ]
       .filter(Boolean)
@@ -100,6 +100,7 @@
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     session.save();
+    if (session.writing) event.submitter?.focus({ preventScroll: true });
   };
 </script>
 
@@ -185,6 +186,7 @@
         {/if}
       </p>
       <CatchField
+        disabled={session.writing}
         value={draft.catchOf(drop)}
         {idPrefix}
         invalid={catchRefused}
@@ -194,16 +196,20 @@
         }}
       />
       {#if canDropAgain(subject.trip, drop) && roster.canRepeat(subject.gear)}
+        {@const name = subject.gear.code ?? KIND_NAMES[stored].toLowerCase()}
         <UiButton
           variant="accent-outline"
           class="w-full [overflow-wrap:anywhere]"
-          aria-disabled={busy || session.saving}
+          aria-disabled={session.repeatBlocked}
           onclick={() => {
             session.dropAgain();
           }}
         >
-          Drop {subject.gear.code ?? KIND_NAMES[stored].toLowerCase()} again
-          {denied ? 'without position' : 'here'}
+          {#if session.dirty}
+            Save & drop {name} {denied ? 'without position' : 'again here'}
+          {:else}
+            Drop {name} again {denied ? 'without position' : 'here'}
+          {/if}
         </UiButton>
       {/if}
       {#if session.from === 'list' && drop.position}
@@ -247,7 +253,11 @@
       </Button>
     {/if}
     {#if detailsShown}
-      <div id="{idPrefix}-details" class="grid gap-4">
+      <fieldset
+        id="{idPrefix}-details"
+        disabled={session.writing}
+        class="grid min-w-0 gap-4"
+      >
         <ChangeLabel {session} roster={roster.items} />
         {#snippet kindField()}
           <KindField
@@ -267,7 +277,7 @@
             session.dismiss();
           }}
         />
-      </div>
+      </fieldset>
     {/if}
   </div>
 </form>

@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Equal, Result, Schema } from 'effect';
 import {
   startDrop,
   type DropAttempt,
@@ -8,6 +8,7 @@ import {
 } from './drop';
 import {
   type AnotherTripActive,
+  DropChanged,
   DropNotFound,
   type DroppedAgain,
   type InvalidCatch,
@@ -137,6 +138,19 @@ type NamedTrip = { trip: Trip; name: string };
 
 type Saved = NamedTrip & { catchRecorded: boolean };
 
+type SaveError =
+  | DropNotFound
+  | DropChanged
+  | InvalidDepth
+  | InvalidCatch
+  | NotCollected
+  | KindLocked;
+
+export const sameDrop = (
+  { drop, gear }: FoundDrop,
+  expected: NonNullable<DropEdit['expected']>
+) => Equal.equals(drop, expected.drop) && Equal.equals(gear, expected.gear);
+
 type Collection = NamedTrip & { changed: boolean };
 
 type Uncollection = NamedTrip &
@@ -164,15 +178,7 @@ export type TripBook = {
     dropId: string,
     edit: DropEdit,
     kind: Kind | null
-  ) => Effect.Effect<
-    Saved,
-    | DropNotFound
-    | InvalidDepth
-    | InvalidCatch
-    | NotCollected
-    | KindLocked
-    | StorageFailed
-  >;
+  ) => Effect.Effect<Saved, SaveError | StorageFailed>;
   collect: (
     dropId: string
   ) => Effect.Effect<Collection, DropNotFound | StorageFailed>;
@@ -276,10 +282,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
       );
     }),
   saveDrop: (dropId, edit, kind) =>
-    storage.readModifyWrite<
-      Saved,
-      DropNotFound | InvalidDepth | InvalidCatch | NotCollected | KindLocked
-    >((trips) => {
+    storage.readModifyWrite<Saved, SaveError>((trips) => {
       const found = findDrop(trips, dropId);
       if (!found) return Result.fail(new DropNotFound({ dropId }));
       const edited = Result.flatMap(
@@ -289,6 +292,12 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
             ? Result.succeed({ trip, gear: found.gear })
             : switchKind(trip, found.drop, kind)
       );
+      if (
+        Result.isSuccess(edited) &&
+        edit.expected &&
+        !sameDrop(found, edit.expected)
+      )
+        return Result.fail(new DropChanged({ dropId }));
       return Result.map(edited, (next) => ({
         put: [next.trip],
         remove: [],

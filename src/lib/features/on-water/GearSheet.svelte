@@ -17,6 +17,7 @@
   import type { Notice, SaveProblem } from './on-water.svelte';
 
   const PROBLEMS: Record<Exclude<SaveProblem, 'depth'>, string> = {
+    changed: "Couldn't save, drop changed",
     label: "Couldn't change label",
     catch: 'Catch needs whole numbers',
     uncollected: "Couldn't save, gear in water",
@@ -269,7 +270,10 @@
       form={FORM_ID}
       variant={saveAction.variant}
       aria-disabled={busy || session.saving}
-      class="flex-[1_1_8rem]">{saveAction.label}</UiButton
+      class="flex-[1_1_8rem]"
+      >{session.draft?.recovered && session.dirty
+        ? 'Retry save'
+        : saveAction.label}</UiButton
     >
   {/snippet}
 </Sheet>

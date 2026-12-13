@@ -9,6 +9,7 @@
     type GearRow
   } from '#lib/features/trip/index.js';
   import { FOCUS, FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
+  import { elementRef } from '#lib/shared/element-ref.js';
   import Icon from '#lib/shared/Icon.svelte';
   import GearIcon from './GearIcon.svelte';
 
@@ -17,7 +18,8 @@
     status,
     loaded = true,
     gear,
-    nearest,
+    selected,
+    onclear,
     compass,
     onopen,
     onsteps
@@ -26,7 +28,8 @@
     status: Availability | null;
     loaded?: boolean;
     gear: ActiveGear | null;
-    nearest: GearRow | null;
+    selected: GearRow | null;
+    onclear: () => void;
     compass: CompassState;
     onopen: (dropId: string, opener: HTMLElement) => void;
     onsteps: (opener: HTMLElement) => void;
@@ -39,13 +42,16 @@
     return gear?.counts.inWater ?? 'Nothing in the water';
   });
   const rough = $derived(status?.kind === 'ready' && roughness(status.fix));
+  const target = $derived(selected ?? gear?.nearest);
+  const label = $derived(selected ? 'Selected' : 'Nearest');
   const direction = $derived(
-    status?.kind === 'ready' ? (nearest?.direction ?? null) : null
+    status?.kind === 'ready' ? (target?.direction ?? null) : null
   );
+  let targetButton: HTMLButtonElement | undefined;
   let pressedDropId: string | null = null;
 
   $effect(() => {
-    if (!nearest) pressedDropId = null;
+    if (!target) pressedDropId = null;
   });
 </script>
 
@@ -104,49 +110,56 @@
       Finding position
     </span>
   </p>
-{:else if nearest && direction}
+{:else if target && direction}
   <Button
-    class="@container flex min-h-14 w-full touch-manipulation items-center gap-2.5 py-1 pr-2.5 pl-3 text-left {FOCUS_INSET} {PRESS} hover:bg-secondary/60 active:bg-muted"
+    {@attach elementRef<HTMLButtonElement>((node) => {
+      targetButton = node;
+    })}
+    class="@container flex min-h-14 min-w-0 flex-1 touch-manipulation flex-wrap items-center gap-x-2.5 py-1 pr-2.5 pl-3 text-left {FOCUS_INSET} {PRESS} hover:bg-secondary/60 active:bg-muted"
     onpointerdown={() => {
-      pressedDropId = nearest.drop.id;
+      pressedDropId = target.drop.id;
     }}
     onpointercancel={() => {
       pressedDropId = null;
     }}
     onclick={(event) => {
-      const target =
-        event.detail > 0 && pressedDropId ? pressedDropId : nearest.drop.id;
+      const dropId =
+        event.detail > 0 && pressedDropId ? pressedDropId : target.drop.id;
       pressedDropId = null;
       if (event.currentTarget instanceof HTMLElement)
-        onopen(target, event.currentTarget);
+        onopen(dropId, event.currentTarget);
     }}
   >
     <span
-      class="flex h-8 flex-none items-center border-l-3 border-action pl-2 text-action"
+      class="flex h-8 flex-none items-center border-l-3 border-action pl-2 text-action @max-[17rem]:hidden"
     >
-      <GearIcon kind={nearest.gear.kind} size={20} />
+      <GearIcon kind={target.gear.kind} size={20} />
     </span>
-    <span class="flex min-w-0 flex-1 flex-col">
+    <span class="flex min-w-0 flex-1 flex-col @max-[13rem]:basis-full">
       <span class="flex min-w-0 items-baseline gap-1.5 {LINE_1}">
-        <span class="sr-only">Nearest gear: </span>
-        <span class="truncate">{nearest.name}</span>
-        {#if nearest.drop.label}
+        <span class="sr-only">{label} gear: </span>
+        <span class={selected ? '[overflow-wrap:anywhere]' : 'truncate'}
+          >{target.name}</span
+        >
+        {#if target.drop.label}
           <span
             class="truncate text-sm font-normal text-muted-foreground @max-[20rem]:hidden"
-            aria-hidden="true">· {nearest.drop.label}</span
+            aria-hidden="true">· {target.drop.label}</span
           >
         {/if}
       </span>
       {#if rough}
+        {#if selected}<span class={LINE_2} aria-hidden="true">Selected</span
+          >{/if}
         {@render roughLine()}
       {:else}
         <span class="{LINE_2} whitespace-nowrap">
-          <span aria-hidden="true">Nearest</span>
+          <span aria-hidden="true">{label}</span>
           <span class="font-medium text-muted-foreground tabular-nums"
             ><span class="@max-[20rem]:hidden" aria-hidden="true"
-              >· {nearest.timeInWater.short}</span
+              >· {target.timeInWater.short}</span
             ><span class="sr-only"
-              >, in the water for {nearest.timeInWater.spoken}</span
+              >, in the water for {target.timeInWater.spoken}</span
             ></span
           >
         </span>
@@ -158,22 +171,38 @@
         ><span class="sr-only">, </span>At gear</span
       >
     {:else}
-      <span class="flex flex-none items-center gap-1.5">
+      <span class="flex flex-wrap items-center gap-1.5">
         <span
-          class="text-title font-bold whitespace-nowrap text-foreground tabular-nums"
+          class="text-title font-bold text-foreground tabular-nums @max-[13rem]:text-control"
           ><span aria-hidden="true"
             >{direction.distance} {direction.pointShort}</span
           ><span class="sr-only"
             >, {direction.distanceSpoken} {direction.point}</span
           ></span
         >
-        <span class="size-5.5 flex-none text-foreground">
+        <span class="size-5.5 flex-none text-foreground @max-[7rem]:hidden">
           <BearingArrow degrees={arrowDeg(direction.bearingDeg, compass)} />
         </span>
       </span>
     {/if}
-    <Icon name="forward" size={16} class="flex-none text-muted-foreground" />
+    <Icon
+      name="forward"
+      size={16}
+      class="flex-none text-muted-foreground @max-[17rem]:hidden"
+    />
   </Button>
+  {#if selected}
+    <Button
+      aria-label="Back to nearest"
+      class="mr-1 flex size-11 flex-none touch-manipulation items-center justify-center rounded-control text-foreground {FOCUS_INSET} {PRESS} active:bg-muted"
+      onclick={() => {
+        onclear();
+        targetButton?.focus();
+      }}
+    >
+      <Icon name="close" />
+    </Button>
+  {/if}
 {:else}
   <p class="flex min-h-14 w-full flex-col justify-center px-4 py-1">
     {#if count}

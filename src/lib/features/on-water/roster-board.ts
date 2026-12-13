@@ -5,13 +5,14 @@ import {
   type Kind
 } from '#lib/features/trip/index.js';
 import type { NextDrop } from './next-drop.svelte';
+import { setupSummary } from './next-drop-prep';
 
 export type RosterGear = {
   readonly code: string;
   readonly kind: Kind;
 };
 
-type Rename = (rawCode: string) => 'empty' | 'duplicate' | 'renamed';
+type Rename = (rawCode: string) => 'empty' | 'duplicate' | 'renamed' | 'failed';
 
 export type BoardSlot = { readonly item: RosterGear } & (
   | { readonly state: 'in-water'; readonly row: GearRow }
@@ -59,6 +60,7 @@ export const buildGearBoard = (
     available.find((slot) => slot.state === 'ready') ??
     available.at(0);
   const configured = items.size > 0;
+  const ready = selected?.state === 'ready' ? selected : null;
   return {
     configured,
     allInWater: configured && !selected,
@@ -66,7 +68,8 @@ export const buildGearBoard = (
     extraInWater,
     available,
     selected: selected?.item ?? null,
-    prepared: configured ? selected?.state === 'ready' : next.ready
+    prepared: configured ? ready !== null : next.ready,
+    summary: configured ? (ready?.summary ?? '') : setupSummary(next.details)
   };
 };
 

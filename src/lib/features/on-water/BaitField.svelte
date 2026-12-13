@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { Button } from '@ui-sdk/svelte/button';
   import {
     Command,
@@ -16,11 +17,13 @@
     bait = $bindable(''),
     choices,
     idPrefix,
+    session = 0,
     onescape
   }: {
     bait?: string;
     choices: readonly BaitChoice[];
     idPrefix: string;
+    session?: number;
     onescape: () => void;
   } = $props();
 
@@ -28,6 +31,14 @@
   let filtering = $state(false);
   let highlighted = $state<string | null>(null);
   const suggestions = $derived(baitMatches(choices, bait, filtering));
+
+  $effect.pre(() => {
+    if (session === 0) return;
+    untrack(() => {
+      filtering = false;
+      highlighted = null;
+    });
+  });
 
   const choose = (label: string) => {
     highlighted = null;
@@ -71,7 +82,12 @@
         autocomplete="off"
       >
         {#snippet render({ props })}
-          <input {...props} aria-expanded={suggestions.length > 0} />
+          <input
+            {...props}
+            autocorrect="off"
+            spellcheck={false}
+            aria-expanded={suggestions.length > 0}
+          />
         {/snippet}
       </CommandInput>
       {#if bait}

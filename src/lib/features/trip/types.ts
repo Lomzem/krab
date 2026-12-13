@@ -127,7 +127,11 @@ export type Move = { dropId: string; placedAt: number; moves: number };
 
 export type DropDetails = Pick<Drop, 'label' | 'bait' | 'depthFt' | 'notes'>;
 
-export type DropEdit = { details: DropDetails; catch: Catch | null };
+export type DropEdit = {
+  details: DropDetails;
+  catch: Catch | null;
+  expected?: { drop: Drop; gear: Gear };
+};
 
 export type Deletion = {
   trip: Omit<Trip, 'gear' | 'drops'>;

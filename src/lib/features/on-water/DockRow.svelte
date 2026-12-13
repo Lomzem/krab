@@ -29,6 +29,7 @@
 
   let {
     notice,
+    showStatus,
     onundo,
     onretry,
     ondismiss,
@@ -36,6 +37,7 @@
     children
   }: {
     notice: Notice | null;
+    showStatus: boolean;
     onundo: (undo: Undo) => Promise<unknown>;
     onretry: (key: number) => void;
     ondismiss: (key: number) => void;
@@ -55,6 +57,7 @@
   const touches = new SvelteSet<number>();
   let left = $state(1);
   const showing = $derived(notice !== null);
+  const coveredStatus = $derived(showing && !showStatus);
   const covered = $derived(modalOpen());
 
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -154,19 +157,26 @@
   };
 </script>
 
-<div
-  class="mx-auto grid min-h-14 w-full max-w-2xl grid-cols-1 bg-card"
-  bind:this={row}
->
+<div class="mx-auto grid min-h-14 w-full max-w-2xl grid-cols-2 bg-card">
   <div
     class={[
-      'col-start-1 row-start-1 flex min-w-0 items-center',
-      notice && 'invisible'
+      'col-span-2 col-start-1 row-start-1 flex min-w-0 items-center',
+      showStatus && 'min-[36rem]:col-span-1',
+      coveredStatus && 'invisible'
     ]}
-    inert={notice !== null}
+    inert={coveredStatus}
   >
     {@render children?.()}
   </div>
+  <div
+    bind:this={row}
+    class={[
+      'pointer-events-none col-span-2',
+      showStatus
+        ? 'row-start-2 min-h-14 min-[36rem]:col-span-1 min-[36rem]:col-start-2 min-[36rem]:row-start-1'
+        : 'col-start-1 row-start-1'
+    ]}
+  ></div>
 </div>
 
 <ToastRegion

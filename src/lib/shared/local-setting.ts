@@ -8,12 +8,13 @@ export const readSetting = (key: string) =>
     )
   );
 
-export const writeSetting = (key: string, value: string) => {
+export const writeSetting = (key: string, value: string) =>
   Effect.runSync(
-    Effect.ignore(
+    Effect.orElseSucceed(
       Effect.try(() => {
         localStorage.setItem(key, value);
-      })
+        return true;
+      }),
+      () => false
     )
   );
-};

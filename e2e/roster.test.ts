@@ -185,14 +185,13 @@ test('configures arbitrary named gear, prepares and renames without a duplicate 
   await sheet.getByRole('button', { name: 'Add notes' }).click();
   await sheet.getByLabel('Notes').fill('by rock');
   await expectAccessibleInBothThemes(page);
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(sheet).toBeHidden();
 
   await expect(items.nth(0)).toContainText('Big red');
   await expect(items.nth(1)).toContainText('North hoop');
   await expect(items.nth(1)).toContainText('Ready');
-  await expect(items.nth(1)).toContainText('Squid');
-  await expect(items.nth(1)).toContainText('45 ft');
+  await expect(items.nth(1)).toContainText('Squid · 45 ft');
 
   await page.getByRole('button', { name: 'My gear' }).click();
   const rename = sheet.getByRole('button', { name: 'Rename North hoop' });
@@ -275,6 +274,7 @@ test('configures arbitrary named gear, prepares and renames without a duplicate 
   await expect(items.nth(0)).toContainText('in the water');
   await expect(items.nth(1)).toContainText('North ring');
   await expect(items.nth(1)).toContainText('in the water');
+  await expect(items.nth(1)).toContainText('Squid · 45 ft');
   await expectAccessibleInBothThemes(page);
 
   await board.getByRole('button', { name: /North ring/ }).click();
@@ -296,7 +296,7 @@ test('configures arbitrary named gear, prepares and renames without a duplicate 
   await expect(items.nth(1)).toContainText('Available');
   const collected = page.getByRole('region', { name: 'Collected' });
   await expect(collected.getByRole('button')).toHaveAccessibleName(
-    'North ring Catch not recorded 45 ft · Squid'
+    'North ring Catch not recorded Squid · 45 ft'
   );
 
   await mapTab.click();
@@ -450,7 +450,7 @@ test('clears prepared gear, guards active gear removal, and keeps the distance v
   const board = page.getByRole('list', { name: 'My gear' });
   await board.getByRole('button', { name: /West ring/ }).click();
   await sheet.getByLabel('Depth').fill('30');
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(sheet).toBeHidden();
   await expect(board.getByRole('button', { name: /West ring/ })).toContainText(
     'Ready'

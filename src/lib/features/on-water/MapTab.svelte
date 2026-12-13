@@ -40,6 +40,7 @@
     camera = $bindable(null),
     filter = $bindable({ ...DEFAULT_MAP_FILTER }),
     show,
+    selected = $bindable(null),
     onshown,
     onopen,
     newest
@@ -55,6 +56,7 @@
     camera?: Camera | null;
     filter?: MapFilter;
     show: string | null;
+    selected?: string | null;
     onshown: () => void;
     onopen: (dropId: string, returnFocus: () => HTMLElement | null) => void;
     newest: string | null;
@@ -325,6 +327,7 @@
   {me}
   headingDeg={fix ? headingDeg : null}
   {show}
+  bind:selected
   {onshown}
   keepClear={newest}
   fitLabel={hides ? 'Fit shown gear' : 'Show all gear'}
