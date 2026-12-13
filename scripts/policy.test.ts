@@ -181,6 +181,26 @@ const cases: Record<string, PolicyCase> = {
     `${readyProp}<p>{ready ? 'Tap' : 'Here'}</p>`,
     `${readyProp}<p>{ready ? 'Ready' : 'Tap'} <strong>here</strong>?</p>`
   ),
+  'static account explanation and live status': sharedMarkup(
+    'explanatory',
+    `${readyProp}<dl><dt>Trip backup</dt><dd>{ready ? 'Synced' : 'Waiting for connection'}</dd><dd>Synced</dd><dd role="status">Offline</dd></dl>`,
+    '<dl><div><dt>Cloud backup after sign-in</dt><dd>Trips and drop locations</dd></div></dl>'
+  ),
+  'definition in a snippet and inline data': sharedMarkup(
+    'explanatory',
+    `${countProps}<dl><dt>{ready ? 'Trips' : 'Backup'}</dt><dd><strong>{count}</strong> trips saved</dd></dl>`,
+    '<dl>{@render local()}</dl>{#snippet local()}<div><dt>On this phone only</dt><dd>Gear list and unused setups</dd></div>{/snippet}'
+  ),
+  'literal definition and empty or interactive values': sharedMarkup(
+    'explanatory',
+    '<dl><dt>Account</dt><dd> </dd><dd><a href="#settings">Edit account settings</a></dd></dl>',
+    "<dl><dt>Backup</dt><dd><strong>{'Trip and gear history'}</strong></dd></dl>"
+  ),
+  'short values and marked statuses': sharedMarkup(
+    'explanatory',
+    '<dl><dt>Backup</dt><dd>Pending changes</dd><dd role="status">Waiting for connection</dd></dl>',
+    '<dl><dt>Backup</dt><dd>Includes <span>trip history</span></dd></dl>'
+  ),
   'status badge component': sharedMarkup(
     'badge or pill',
     '<span>Ready</span>',

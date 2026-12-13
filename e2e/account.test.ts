@@ -88,9 +88,12 @@ const expectSignIn = async (sheet: Locator) => {
       .toBe(true);
   }
 
-  const email = sheet.getByRole('textbox', { name: /email/i });
+  const email = sheet.getByRole('textbox', { name: 'Email', exact: true });
   const send = sheet.getByRole('button', { name: 'Send code' });
   await expect(send).toBeVisible();
+  await expect(sheet).not.toContainText(
+    /Cloud backup after sign-in|On this phone only/
+  );
   expect(
     await email.evaluate((field) =>
       parseFloat(getComputedStyle(field).fontSize)

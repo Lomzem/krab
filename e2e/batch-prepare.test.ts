@@ -23,6 +23,7 @@ const addGear = async (page: Page) => {
   await page.getByRole('button', { name: 'Turn on location' }).tap();
   await expect(page.getByText('Finding position')).toBeHidden();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'Add several' }).tap();
   await page
     .getByRole('textbox', { name: 'Gear names' })
     .fill(names.join('\n'));

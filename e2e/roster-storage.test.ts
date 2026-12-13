@@ -30,7 +30,7 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   const gear = page.getByRole('tab', { name: 'Gear', exact: true });
   const main = page.getByRole('main');
   const add = main.getByRole('button', { name: 'Add net', exact: true });
-  const name = main.getByLabel('Gear names');
+  const name = main.getByLabel('Gear name', { exact: true });
   const rows = main.getByRole('listitem');
   await gear.click();
   await main.getByRole('radio', { name: 'Net' }).tap();
@@ -47,13 +47,12 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   ).toHaveAccessibleDescription(/Net/);
 
   await main.getByRole('button', { name: 'Edit gear North' }).tap();
-  const rename = main.getByLabel('Gear name');
   const save = main.getByRole('button', { name: 'Save' });
-  await rename.fill('Blue');
+  await name.fill('Blue');
   await refuseWrite(page);
   await save.tap();
   await expect(main.getByRole('alert')).toContainText("Couldn't save");
-  await expect(rename).toHaveValue('Blue');
+  await expect(name).toHaveValue('Blue');
   await expect(main.getByText('North', { exact: true })).toBeVisible();
   await save.tap();
   await expect(main.getByRole('alert')).toBeHidden();

@@ -5,7 +5,7 @@ import type { AST } from 'svelte-eslint-parser';
 const SLOT = '\uE000';
 const SHORTEN = 'Shorten the text or delete it.';
 const MESSAGES = {
-  explanation: 'Remove explanatory instructions. Keep the action or status.',
+  explanation: 'Remove explanatory text. Keep the action or status.',
   words: `UI copy has {{count}} words; the limit is 5. ${SHORTEN}`,
   punctuation: `UI copy uses sentence punctuation: no period or ! between phrases or at the end, and ? only at the end. ${SHORTEN}`,
   secondPerson: `UI copy addresses the reader as you or your. ${SHORTEN}`,
@@ -172,11 +172,14 @@ const most = <S>(choices: Choices, check: Check<S>) => {
   return Math.max(...best.values());
 };
 
-export const copyProblems = (choices: Choices): Problem[] => {
+export const copyProblems = (
+  choices: Choices,
+  staticDescription = false
+): Problem[] => {
   const problems: Problem[] = [];
-  if (most(choices, explanation) > 0)
-    problems.push({ messageId: 'explanation' });
   const count = most(choices, wordCount);
+  if ((staticDescription && count > 2) || most(choices, explanation) > 0)
+    problems.push({ messageId: 'explanation' });
   if (count > 5) problems.push({ messageId: 'words', count });
   if (most(choices, punctuation) > 0)
     problems.push({ messageId: 'punctuation' });
@@ -390,6 +393,34 @@ const phrases = (children: readonly Child[]): Run[] => {
   return runs;
 };
 
+const isStaticText = (node: Child): boolean => {
+  if (node.type === 'SvelteText' || node.type === 'SvelteHTMLComment')
+    return true;
+  if (node.type === 'SvelteMustacheTag') {
+    const options = partRenderings(node);
+    return options.length === 1 && !options[0].includes(SLOT);
+  }
+  return (
+    isInline(node) &&
+    !['a', 'data', 'time'].includes(node.name.name) &&
+    node.children.every(isStaticText)
+  );
+};
+
+const isStaticDescription = (node: Child) =>
+  node.type === 'SvelteElement' &&
+  node.kind === 'html' &&
+  node.name.name === 'dd' &&
+  !node.startTag.attributes.some(
+    (attribute) =>
+      attribute.type === 'SvelteAttribute' &&
+      attribute.key.name === 'role' &&
+      attribute.value.some(
+        (part) => part.type === 'SvelteLiteral' && part.value === 'status'
+      )
+  ) &&
+  node.children.every(isStaticText);
+
 const rule: Rule.RuleModule = {
   meta: {
     type: 'problem',
@@ -409,13 +440,15 @@ const rule: Rule.RuleModule = {
           data: { count: String(count) }
         });
     };
-    const container = (node: { children: readonly Child[] }) => {
-      for (const run of phrases(node.children))
-        report(run.node, copyProblems(run.parts));
+    const container = (
+      children: readonly Child[],
+      staticDescription = false
+    ) => {
+      for (const run of phrases(children))
+        report(run.node, copyProblems(run.parts, staticDescription));
     };
-    const containerNode = (node: Parented & { children: readonly Child[] }) => {
-      if (isInline(node as unknown as Child)) return;
-      container(node);
+    const containerNode = (node: Child & { children: readonly Child[] }) => {
+      if (!isInline(node)) container(node.children, isStaticDescription(node));
     };
     const literal = (node: Rule.Node, text: string) => {
       if (!isRendered(node) && !isCode(node))
@@ -438,7 +471,7 @@ const rule: Rule.RuleModule = {
         report(node, copyProblems(node.value.map(partRenderings)));
       },
       Program(node: { body: unknown[] }) {
-        container({ children: node.body as Child[] });
+        container(node.body as Child[]);
       },
       ...Object.fromEntries(
         [...CONTAINERS]

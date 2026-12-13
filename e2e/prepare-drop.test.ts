@@ -61,6 +61,7 @@ const prepare = async (page: Page, label: string) => {
 
 const addRoster = async (page: Page, names: readonly string[]) => {
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'Add several' }).click();
   const field = page.getByRole('textbox', { name: 'Gear names', exact: true });
   await field.fill(names.join('\n'));
   await page

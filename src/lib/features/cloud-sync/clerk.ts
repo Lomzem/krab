@@ -6,6 +6,7 @@ export type AuthProblem =
   | 'email'
   | 'email-required'
   | 'different-account'
+  | 'session-conflict'
   | 'code'
   | 'expired'
   | 'busy'
@@ -14,7 +15,6 @@ export type AuthProblem =
 
 export class AuthFailed extends Data.TaggedError('AuthFailed')<{
   readonly problem: AuthProblem;
-  readonly existingSession?: boolean;
 }> {}
 
 export type Identity = { userId: string; email: string };
@@ -48,6 +48,7 @@ type Loaded = {
 };
 
 const PROBLEMS: Record<string, AuthProblem> = {
+  session_exists: 'session-conflict',
   form_identifier_not_found: 'email',
   form_param_format_invalid: 'email',
   form_code_incorrect: 'code',
@@ -76,9 +77,16 @@ const loadClerk = async (publishableKey: string): Promise<Loaded> => {
   };
 };
 
-const identityOf = (clerk: Clerk): Identity | null => {
-  const user = clerk.user;
-  if (!user || clerk.session?.status !== 'active') return null;
+const identityOf = (clerk: Clerk, sessionId: string): Identity | null => {
+  const { session, user } = clerk;
+  if (
+    clerk.status !== 'ready' ||
+    session?.id !== sessionId ||
+    session.status !== 'active' ||
+    !user ||
+    session.user.id !== user.id
+  )
+    return null;
   return {
     userId: user.id,
     email: user.primaryEmailAddress?.emailAddress ?? ''
@@ -91,10 +99,7 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
   let missingEmail: SignUp | null = null;
 
   const fail = (code: string | null) =>
-    new AuthFailed({
-      problem: problemOf(code),
-      existingSession: code === 'session_exists'
-    });
+    new AuthFailed({ problem: problemOf(code) });
 
   const load = Effect.suspend(() => {
     loading ??= Effect.runPromise(
@@ -191,7 +196,7 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
       : Effect.flatMap(
           call(loaded, () => loaded.clerk.setActive({ session: sessionId })),
           () => {
-            const identity = identityOf(loaded.clerk);
+            const identity = identityOf(loaded.clerk, sessionId);
             return identity
               ? Effect.succeed(identity)
               : Effect.fail(fail(null));
@@ -249,25 +254,35 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
     );
   };
 
-  const refresh = async (loaded: Loaded) => {
-    const client = await loaded.client.reload();
-    const active = client.sessions.find(
-      (session) =>
-        session.id === client.lastActiveSessionId && session.status === 'active'
-    );
-    if (!active) return null;
-    if (loaded.clerk.session?.id !== active.id)
-      await loaded.clerk.setActive({ session: active.id });
-    return identityOf(loaded.clerk);
+  const resolveSession = (loaded: Loaded, reload: boolean) =>
+    Effect.gen(function* () {
+      const client = reload
+        ? yield* call(loaded, () => loaded.client.reload())
+        : loaded.client;
+      if (loaded.clerk.status !== 'ready')
+        return yield* Effect.fail(fail(null));
+      const active = client.sessions.filter(
+        (session) => session.status === 'active'
+      );
+      if (!active.length) return null;
+      const selected =
+        active.length === 1
+          ? active[0]
+          : active.find((session) => session.id === client.lastActiveSessionId);
+      if (!selected) return yield* Effect.fail(fail('session_exists'));
+      const identity = identityOf(loaded.clerk, selected.id);
+      return identity ?? (yield* activate(loaded, selected.id));
+    });
+
+  const restoreSession = () => {
+    const cached = loading !== null;
+    return Effect.flatMap(load, (loaded) => resolveSession(loaded, cached));
   };
 
-  const restoreSession = () =>
-    loading
-      ? Effect.flatMap(load, (loaded) => call(loaded, () => refresh(loaded)))
-      : Effect.map(load, ({ clerk }) => identityOf(clerk));
-
   const revoke = async (loaded: Loaded) => {
-    await loaded.clerk.signOut(() => undefined);
+    if (loaded.client.sessions.length)
+      await loaded.clerk.signOut(() => undefined);
+    else await loaded.client.removeSessions();
     const client = await loaded.client.reload();
     if (client.signedInSessions.length)
       return Promise.reject(new Error('Sign-out incomplete'));
@@ -280,16 +295,16 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
     const cached = loading !== null;
     return Effect.gen(function* () {
       const loaded = yield* load;
-      const reload = () => refresh(loaded);
-      let active = identityOf(loaded.clerk);
-      if (active && cached) active = yield* call(loaded, reload);
+      let active = yield* resolveSession(loaded, cached);
       if (!active) {
         const sent = yield* Effect.result(run(loaded));
         if (Result.isSuccess(sent)) return null;
-        if (!sent.failure.existingSession)
+        if (sent.failure.problem !== 'session-conflict')
           return yield* Effect.fail(sent.failure);
-        active = yield* call(loaded, reload);
-        if (!active) return yield* Effect.fail(sent.failure);
+        const recovered = yield* Effect.result(resolveSession(loaded, true));
+        if (Result.isFailure(recovered) || !recovered.success)
+          return yield* Effect.fail(sent.failure);
+        active = recovered.success;
       }
       if (
         email !== undefined &&
