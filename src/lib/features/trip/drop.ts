@@ -30,6 +30,8 @@ export class DropCancelled extends Data.TaggedError('DropCancelled') {}
 
 export class DropNotSaved extends Data.TaggedError('DropNotSaved')<{
   readonly cause: StorageFailed;
+  readonly tapAt: number;
+  readonly hasPosition: boolean;
   readonly retry: Effect.Effect<PlacedDrop, DropNotSaved | CannotDropAgain>;
 }> {}
 
@@ -91,6 +93,8 @@ const store = (
         Effect.fail(
           new DropNotSaved({
             cause,
+            tapAt: command.tapAt,
+            hasPosition: where.position !== null,
             retry: Effect.suspend(() => store(storage, command, where))
           })
         )

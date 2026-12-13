@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { LatLon } from '#lib/shared/lat-lon.js';
 import { Compass } from './compass';
 import { arrowDeg } from './heading';
@@ -12,6 +12,14 @@ import type {
 const NOAA_ARCTIC = { lat: 80, lon: 0 };
 const NOAA_ARCTIC_D_2025 = 1.28;
 const JAN_2025 = Date.UTC(2025, 0, 1);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 type PhoneOptions = {
   access?: Access;
@@ -87,8 +95,8 @@ const phone = ({
     }
     return delivered;
   };
-  const hide = () => {
-    for (const listener of listeners) listener.paused();
+  const visibility = (visible: boolean) => {
+    for (const listener of listeners) listener.visibility(visible);
   };
   const answer = async (access: Access) => {
     for (const resolve of answers) resolve(access);
@@ -100,7 +108,7 @@ const phone = ({
     world,
     shown,
     read,
-    hide,
+    visibility,
     answer,
     refuse: false,
     holding: false
@@ -108,10 +116,7 @@ const phone = ({
   return subject;
 };
 
-const settle = () =>
-  new Promise((resolve) => {
-    setTimeout(resolve, 0);
-  });
+const settle = () => vi.advanceTimersByTimeAsync(0);
 
 const turnedOn = async (options?: PhoneOptions) => {
   const subject = phone(options);
@@ -286,11 +291,45 @@ test('remembered on but needing access again, it waits north-up until a tap', as
 });
 
 test('a sensor pause waits north-up, and the next readings point again', async () => {
-  const { read, hide, shown } = await turnedOn();
+  const { read, visibility, shown } = await turnedOn();
   read(90);
-  hide();
+  visibility(false);
   expect(shown().kind).toBe('waiting');
+  visibility(true);
   expectHeading(read(180), 180 + NOAA_ARCTIC_D_2025);
+});
+
+test('unchanged readings keep the compass live until five seconds of silence, then the next heading starts fresh', () => {
+  const { compass, read, shown, world } = phone({ remembered: true });
+  compass.start();
+  read(90);
+  vi.advanceTimersByTime(4000);
+  read(90);
+  vi.advanceTimersByTime(4999);
+  expectHeading(shown(), 91.28);
+  vi.advanceTimersByTime(1);
+  expect(shown().kind).toBe('waiting');
+  expect(arrowDeg(180, shown())).toBe(180);
+  expectHeading(read(180), 181.28);
+  expect(world.asked).toBe(0);
+  expect(world.remembered).toBe(true);
+  compass.stop();
+});
+
+test('a silent start allows a tap to retry without dropping the next reading', async () => {
+  const { compass, read, shown, world } = phone();
+  compass.toggle();
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(shown().kind).toBe('starting');
+  vi.advanceTimersByTime(1);
+  expect(shown().kind).toBe('waiting');
+  expect(world.asked).toBe(1);
+  compass.toggle();
+  await settle();
+  expect(world.asked).toBe(2);
+  expect(shown().kind).toBe('starting');
+  expectHeading(read(90), 91.28);
+  compass.stop();
 });
 
 test.each([

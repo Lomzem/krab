@@ -60,7 +60,7 @@ type SheetCommands = {
   remove: (dropId: string) => Promise<boolean>;
   undoCollect: (dropId: string, name: string) => Promise<unknown>;
   saving: (dropId: string) => boolean;
-  placing: () => boolean;
+  placementBlocked: (code: string | undefined, dropId: string) => boolean;
   observeStored: (observer: () => void) => void;
   dropAgain: (dropId: string) => void;
   saveLost: (name: string) => void;
@@ -248,7 +248,13 @@ export class GearSheetSession {
   }
 
   get repeatBlocked() {
-    return this.busy || this.saving || this.#commands.placing();
+    const subject = this.#subject;
+    return (
+      !subject ||
+      this.busy ||
+      this.saving ||
+      this.#commands.placementBlocked(subject.gear.code, subject.drop.id)
+    );
   }
 
   get dirty() {

@@ -88,7 +88,11 @@
     }}
   >
     <p class="[overflow-wrap:anywhere]">
-      {session.subject?.name} and {swap?.code}
+      {session.subject?.name} becomes <strong>{swap?.code}</strong>
     </p>
+    <p class="[overflow-wrap:anywhere]">
+      {swap?.code} becomes <strong>{session.subject?.name}</strong>
+    </p>
+    <p class="text-muted-foreground">Times and positions stay unchanged</p>
   </Confirm>
 {/if}

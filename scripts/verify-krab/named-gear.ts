@@ -12,7 +12,8 @@ test('change a label to available gear and swap two in-water labels without movi
   const gear = page.getByRole('tab', { name: 'Gear', exact: true });
   const map = page.getByRole('tab', { name: 'Map', exact: true });
   const board = page.getByRole('list', { name: 'My gear' });
-  const row = (name: string) => board.getByRole('button', { name });
+  const row = (name: string) =>
+    board.getByRole('button', { name: new RegExp(`^${name} `) });
   const sheet = page.getByRole('dialog');
   const button = (name: string) =>
     sheet.getByRole('button', { name, exact: true });
@@ -31,13 +32,16 @@ test('change a label to available gear and swap two in-water labels without movi
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await gear.click();
-  await page.getByRole('button', { name: 'Add gear' }).click();
-  for (const name of ['Johnny', 'Charlie', 'Greg']) {
-    await sheet.getByLabel('Gear name').fill(name);
-    await button('Add').click();
+  const field = page.getByRole('textbox', { name: 'Gear names', exact: true });
+  for (const [index, name] of ['Johnny', 'Charlie', 'Greg'].entries()) {
+    if (index > 0)
+      await page.getByRole('button', { name: 'Add gear', exact: true }).click();
+    await expect(field).toHaveValue('');
+    await field.fill(name);
+    await page.getByRole('button', { name: 'Add pot', exact: true }).click();
+    await expect(field).toBeHidden();
+    await expect(row(name)).toContainText('Available');
   }
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
   await row('Johnny').click();
   await sheet.getByLabel('Depth').fill('45');
   await button('Save').click();
@@ -91,7 +95,9 @@ test('change a label to available gear and swap two in-water labels without movi
   await button('Change label').click();
   await button('Charlie In water').click();
   const swap = page.getByRole('alertdialog', { name: 'Swap labels' });
-  await expect(swap).toContainText('Greg and Charlie');
+  await expect(swap).toContainText('Greg becomes Charlie');
+  await expect(swap).toContainText('Charlie becomes Greg');
+  await expect(swap).toContainText('Times and positions stay unchanged');
   expect(await snapshot('pending')).toEqual(changed);
   await capture('06-confirm-swap');
   await swap.getByRole('button', { name: 'Swap labels' }).click();

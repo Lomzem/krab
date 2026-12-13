@@ -21,8 +21,9 @@ test('the drop dock shows the full selected name, bait and depth before release'
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await expect(page.getByText('Finding position')).toBeHidden();
   await gear.click();
-  await page.getByRole('button', { name: 'Add gear' }).click();
-  for (const name of [
+  const board = page.getByRole('list', { name: 'My gear' });
+  const field = page.getByRole('textbox', { name: 'Gear names', exact: true });
+  const pots = [
     'Orca',
     'Minnow',
     'Pine',
@@ -35,21 +36,25 @@ test('the drop dock shows the full selected name, bait and depth before release'
     'Ice',
     'Harbour',
     'Moss',
-    red,
-    blue
-  ]) {
-    if (name === blue)
-      await sheet.getByRole('radio', { name: 'Net', exact: true }).click();
-    const field = sheet.getByLabel('Gear name');
-    await field.fill(name);
-    await field.press('Enter');
-    await expect(field).toHaveValue('');
-  }
-  await page.keyboard.press('Escape');
+    red
+  ];
+  await field.fill(pots.join('\n'));
+  await page.getByRole('button', { name: 'Add 13 pots', exact: true }).click();
+  await expect(field).toBeHidden();
+  const rows = board.getByRole('listitem');
+  await expect(rows).toHaveCount(13);
+  await expect(rows).toContainText(pots);
+  await page.getByRole('button', { name: 'Add gear', exact: true }).click();
+  await expect(field).toHaveValue('');
+  await page.getByRole('radio', { name: 'Net', exact: true }).click();
+  await field.fill(blue);
+  await page.getByRole('button', { name: 'Add net', exact: true }).click();
+  await expect(field).toBeHidden();
+  await expect(rows).toHaveCount(14);
+  await expect(rows).toContainText([...pots, blue]);
   const prepare = async (name: string, bait: string, depth: string) => {
-    await page
-      .getByRole('list', { name: 'My gear' })
-      .getByRole('button', { name })
+    await board
+      .getByRole('button', { name: `${name} Available Prepare`, exact: true })
       .click();
     await sheet.getByRole('combobox', { name: 'Bait' }).fill(bait);
     await sheet.getByLabel('Depth').fill(depth);
@@ -128,8 +133,7 @@ test('Show on map follows the selected gear past nearer gear until cleared or co
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();
     await page
       .getByRole('main')
-      .getByRole('button')
-      .filter({ hasText: 'Pot 1' })
+      .getByRole('button', { name: /^Pot 1 / })
       .click();
     await sheet.getByRole('button', { name: 'Show on map' }).click();
     await expect(sheet).toBeHidden();

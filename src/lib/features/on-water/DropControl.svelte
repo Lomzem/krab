@@ -8,8 +8,10 @@
   import { KIND_NAMES, KINDS, type Kind } from '#lib/features/trip/index.js';
   import { KIND_CHOICE } from './controls';
   import { doublePressGuard } from './double-press';
+  import DropChoices from './DropChoices.svelte';
+  import { gearMarks } from './pin-chip';
   import GearIcon from './GearIcon.svelte';
-  import type { GearBoard } from './roster.svelte';
+  import type { GearBoard, RosterGear } from './roster.svelte';
 
   let {
     kind = $bindable('pot'),
@@ -33,14 +35,26 @@
     busy?: boolean;
     ondrop: () => void;
     onprepare: () => void;
-    onselect: (code: string) => void;
+    onselect: (code: string) => boolean;
     onopengear: () => void;
   } = $props();
 
   const selected = $derived(board.selected);
-  const summary = $derived(denied || finding ? '' : board.summary);
+  const summary = $derived(board.summary);
   const name = $derived(selected?.code ?? KIND_NAMES[kind].toLowerCase());
+  const marks = $derived(
+    gearMarks(
+      board.slots.map(({ item }) => item.code),
+      'strip'
+    )
+  );
   const presses = doublePressGuard();
+  let pressed: RosterGear | Kind | null = null;
+  let feedback = $state('');
+
+  const select = (code: string) => {
+    feedback = onselect(code) ? '' : 'Selected for this session only';
+  };
 
   $effect(() => () => {
     presses.stop();
@@ -85,44 +99,61 @@
     </UiButton>
   </div>
 {:else}
-  <div class={['@container', selected && 'flex flex-wrap gap-2']}>
+  {#if feedback}
+    <p role="alert" class="pb-1 text-sm font-semibold text-foreground">
+      {feedback}
+    </p>
+  {/if}
+  <div class={['@container', selected && 'flex flex-wrap gap-x-1 gap-y-2']}>
     {#if selected}
-      <RadioGroup
-        aria-label="Gear to drop"
-        name="drop-gear"
-        class="relative flex w-full min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 @max-[13rem]:flex-1 compact:flex-1 compact:pb-0"
-        value={selected.code}
-        onValueChange={(next: string | null) => {
-          if (next) onselect(next);
-        }}
+      <div
+        class="flex w-full min-w-0 items-center gap-1.5 @max-[13rem]:flex-1 @max-[13rem]:gap-0 compact:flex-1"
       >
-        {#each board.available as { item, state } (item.code)}
-          {@const itemReady = state === 'ready'}
-          <Radio
-            {@attach selected.code === item.code ? revealSelection : undefined}
-            value={item.code}
-            aria-label={itemReady ? `${item.code}, ready` : item.code}
-            class={[
-              'relative flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]:px-2',
-              FOCUS_INSET,
-              itemReady
-                ? 'border-primary-ink bg-accent text-accent-foreground'
-                : 'border-border bg-secondary text-foreground'
-            ]}
-          >
-            <span class="contents @max-[13rem]:hidden"
-              ><GearIcon kind={item.kind} size={16} /></span
+        <RadioGroup
+          aria-label="Gear to drop"
+          name="drop-gear"
+          class="relative flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 compact:pb-0"
+          value={selected.code}
+          onValueChange={(next: string | null) => {
+            if (next) select(next);
+          }}
+        >
+          {#each board.available as { item, state } (item.code)}
+            {@const itemReady = state === 'ready'}
+            <Radio
+              {@attach selected.code === item.code
+                ? revealSelection
+                : undefined}
+              value={item.code}
+              aria-label={itemReady ? `${item.code}, ready` : item.code}
+              class={[
+                'relative flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]:px-0.5 @max-[13rem]:text-sm',
+                FOCUS_INSET,
+                itemReady
+                  ? 'border-primary-ink bg-accent text-accent-foreground'
+                  : 'border-border bg-secondary text-foreground'
+              ]}
             >
-            <span class="truncate">{item.code}</span>
-            {#if itemReady}
-              <span
-                class="size-2 flex-none rounded-full bg-action"
-                aria-hidden="true"
-              ></span>
-            {/if}
-          </Radio>
-        {/each}
-      </RadioGroup>
+              <span class="contents @max-[13rem]:hidden"
+                ><GearIcon kind={item.kind} size={16} /></span
+              >
+              <bdi
+                class="truncate @max-[13rem]:[overflow-wrap:anywhere] @max-[13rem]:whitespace-normal"
+                >{marks.get(item.code)}</bdi
+              >
+              {#if itemReady}
+                <span
+                  class="size-2 flex-none rounded-full bg-action @max-[13rem]:absolute @max-[13rem]:top-0 @max-[13rem]:right-0"
+                  aria-hidden="true"
+                ></span>
+              {/if}
+            </Radio>
+          {/each}
+        </RadioGroup>
+        {#if board.available.length > 4}
+          <DropChoices {board} onselect={select} />
+        {/if}
+      </div>
     {/if}
     <div
       class={[
@@ -152,7 +183,7 @@
         {@attach attachPrepare}
         aria-label={board.prepared ? 'Next drop ready' : 'Next drop'}
         class={[
-          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]:w-13 compact:min-h-14',
+          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]:w-13 @max-[13rem]:w-11 compact:min-h-14',
           FOCUS,
           PRESS,
           board.prepared
@@ -182,9 +213,21 @@
             ? 'basis-36 @max-[21rem]:text-control compact:max-w-[min(20rem,50vw)] compact:grow-0 compact:basis-auto compact:text-control'
             : 'basis-28'
         ]}
-        onpointerdown={presses.note}
+        onpointerdown={(event) => {
+          pressed = selected ?? kind;
+          presses.note(event);
+        }}
+        onpointercancel={() => {
+          pressed = null;
+          presses.forget();
+        }}
         onkeydown={presses.forget}
-        onclick={() => {
+        onclick={(event) => {
+          if (event.detail > 0 && pressed !== (selected ?? kind)) {
+            feedback = 'Gear changed, Drop canceled';
+            return;
+          }
+          feedback = '';
           if (selected && !busy) presses.absorb();
           ondrop();
         }}
@@ -203,12 +246,17 @@
           <span class="text-sm font-medium @max-[21rem]:text-xs"
             >Finding position</span
           >
-        {:else if summary}
+        {/if}
+        {#if summary}
           <span
             id="drop-summary"
             aria-hidden="true"
-            class="line-clamp-2 max-w-full text-sm font-medium [overflow-wrap:anywhere] compact:line-clamp-1"
-            >{summary}</span
+            class={[
+              'max-w-full text-sm font-medium [overflow-wrap:anywhere]',
+              denied || finding
+                ? 'sr-only'
+                : 'line-clamp-2 compact:line-clamp-1'
+            ]}>{summary}</span
           >
         {/if}
       </Button>

@@ -7,8 +7,15 @@ import {
   type Kind
 } from '#lib/features/trip/index.js';
 import type { NextDrop } from './next-drop.svelte';
-import { buildGearBoard, type RosterGear } from './roster-board';
+import type { PrepSetup } from './next-drop-prep';
+import {
+  batchSelection,
+  buildGearBoard,
+  gearEntry,
+  type RosterGear
+} from './roster-board';
 
+export { gearEntry };
 export type { BoardSlot, GearBoard, RosterGear } from './roster-board';
 export type AddRosterOutcome = 'added' | 'empty' | 'duplicate' | 'failed';
 
@@ -31,12 +38,15 @@ export class GearRoster {
   }
 
   add(rawCode: string, kind: Kind): AddRosterOutcome {
-    const code = rawCode.trim();
-    const key = gearCodeKey(code);
-    if (!key) return 'empty';
+    return this.addMany(rawCode, kind, null);
+  }
+
+  addMany(text: string, kind: Kind, gear: ActiveGear | null): AddRosterOutcome {
+    const { names, duplicates } = gearEntry(text, this.items, gear);
+    if (!names.length) return 'empty';
+    if (duplicates.length) return 'duplicate';
     const items = new SvelteMap(this.#next.roster.items);
-    if (items.has(key)) return 'duplicate';
-    items.set(key, { code, kind });
+    for (const code of names) items.set(gearCodeKey(code), { code, kind });
     return this.#next.saveRoster(items) ? 'added' : 'failed';
   }
 
@@ -48,34 +58,57 @@ export class GearRoster {
 
   select(code: string) {
     const key = gearCodeKey(code);
-    if (this.#next.roster.items.has(key)) this.#next.select(key);
+    return this.#next.roster.items.has(key) && this.#next.select(key);
   }
 
   board(gear: ActiveGear | null) {
     const { items, selected } = this.#next.roster;
-    return buildGearBoard(items, selected, gear, this.#next, (item, rawCode) =>
-      this.#rename(item, rawCode, gear)
+    return buildGearBoard(
+      items,
+      selected,
+      gear,
+      this.#next,
+      (item, rawCode, kind) => this.#rename(item, rawCode, kind, gear)
     );
   }
 
-  #rename(item: RosterGear, rawCode: string, gear: ActiveGear | null) {
+  #rename(
+    item: RosterGear,
+    rawCode: string,
+    kind: Kind,
+    gear: ActiveGear | null
+  ) {
     const code = rawCode.trim();
     const key = gearCodeKey(code);
     const previous = gearCodeKey(item.code);
     if (!key) return 'empty';
+    if (this.#next.roster.items.get(previous) !== item) return 'failed';
     if (
       key !== previous &&
       (this.#next.roster.items.has(key) ||
-        gear?.inWater.some((row) => gearCodeKey(row.gear.code ?? '') === key))
+        this.#next.isReadyFor(code) ||
+        gear?.inWater.some((row) => gearCodeKey(row.name) === key))
     )
       return 'duplicate';
 
     const items = new SvelteMap<string, RosterGear>();
     for (const entry of this.items) {
-      if (entry === item) items.set(key, { code, kind: item.kind });
+      if (entry === item) items.set(key, { code, kind });
       else items.set(gearCodeKey(entry.code), entry);
     }
     return this.#next.saveRoster(items, previous, key) ? 'renamed' : 'failed';
+  }
+
+  prepareMany(
+    targets: readonly RosterGear[],
+    setup: PrepSetup,
+    gear: ActiveGear | null
+  ): 'saved' | 'stale' | 'failed' {
+    const selected = batchSelection(this.board(gear), targets);
+    if (!selected) return 'stale';
+    return this.#next.saveManyFor(targets, setup, selected.code)
+      ? 'saved'
+      : 'failed';
   }
 
   prepare(target: RosterGear | null, current?: RosterGear | null) {

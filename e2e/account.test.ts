@@ -106,6 +106,17 @@ const expectSignIn = async (sheet: Locator) => {
   await send.click();
   await expect(sheet.getByRole('alert')).toBeVisible();
   await expect(email).toBeFocused();
+  await expect(email).toHaveAttribute('aria-invalid', 'true');
+  await email.fill('crew');
+  await expect(sheet.getByRole('alert')).toBeHidden();
+  await email.press('Enter');
+  await expect(email).toHaveAttribute('aria-invalid', 'true');
+  await expect(sheet.getByRole('alert')).toBeVisible();
+  await email.fill('crew@example.com');
+  await expect(email).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(
+    sheet.getByRole('button', { name: 'Check existing session' })
+  ).toBeVisible();
 };
 
 test('a phone nobody signed in on makes no Clerk or Convex request and loads no Clerk JS through a drop, a reload and the Account sheet', async ({

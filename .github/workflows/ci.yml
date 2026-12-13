@@ -96,8 +96,8 @@ jobs:
   browser:
     name: ${{ matrix.script }} ${{ matrix.shard }}
     env:
-      PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ matrix.script == 'test:e2e' && 'fictional-clerk' || '' }}
-      PUBLIC_CONVEX_URL: ${{ matrix.script == 'test:e2e' && 'https://convex.invalid' || '' }}
+      PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ matrix.script == 'test:e2e' && 'pk_test_ZmljdGlvbmFsLWNyZXctNDIuY2xlcmsuYWNjb3VudHMuZGV2JA==' || '' }}
+      PUBLIC_CONVEX_URL: ${{ matrix.script == 'test:e2e' && 'https://fictional-crew-42.convex.cloud' || '' }}
       PUBLIC_GOOGLE_SIGN_IN: ${{ matrix.script == 'test:e2e' && 'true' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

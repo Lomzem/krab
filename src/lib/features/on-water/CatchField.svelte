@@ -95,10 +95,21 @@
   const showReleased = $derived(expanded || releaseRequired);
 
   const noteId = $derived(`${idPrefix}-catch-note`);
+  const totals = $derived.by(() => {
+    if (!value) return null;
+    const result = {
+      kept: BigInt(value.unspecified?.kept ?? 0),
+      released: BigInt(value.unspecified?.released ?? 0)
+    };
+    for (const { key, fate } of COUNTS) {
+      const count = countOf(value[key]);
+      if (count === null) return null;
+      result[fate] += BigInt(count);
+    }
+    return result;
+  });
   const nothing = $derived(
-    value !== null &&
-      !value.unspecified &&
-      COUNTS.every(({ key }) => countOf(value[key]) === 0)
+    !value?.unspecified && totals?.kept === 0n && totals.released === 0n
   );
   const wrong = $derived(
     value === null
@@ -126,11 +137,11 @@
 </script>
 
 <section
-  class="grid gap-3 aria-busy:opacity-60"
+  class="@container grid min-w-0 grid-cols-1 gap-3 aria-busy:opacity-60"
   aria-busy={disabled}
   aria-labelledby="{idPrefix}-catch-title"
 >
-  <div class="flex items-center justify-between gap-3">
+  <div class="flex items-center justify-between gap-3 @max-[18rem]:flex-wrap">
     <div class="min-w-0">
       <h3
         id="{idPrefix}-catch-title"
@@ -160,7 +171,7 @@
       {disabled}
       aria-pressed={nothing}
       class={[
-        `flex min-h-11 w-[11rem] shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-control px-2 text-base font-semibold select-none ${FOCUS} ${PRESS}`,
+        `flex min-h-11 w-[11rem] max-w-full shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-control px-2 text-base font-semibold select-none ${FOCUS} ${PRESS}`,
         nothing
           ? 'bg-accent text-accent-foreground'
           : 'bg-secondary text-foreground active:bg-muted'
@@ -186,12 +197,17 @@
   <p
     id={noteId}
     class={[
-      '-my-2 min-h-7 text-sm leading-5',
-      refused &&
-        'rounded-md bg-destructive/10 px-2 py-1 font-medium text-destructive'
+      '-my-2 min-h-7 py-1 text-sm leading-5 font-medium [overflow-wrap:anywhere]',
+      refused
+        ? 'rounded-md bg-destructive/10 px-2 text-destructive'
+        : 'text-muted-foreground'
     ]}
   >
-    {guidance}
+    {#if totals}
+      {totals.kept} kept · {totals.released} released
+    {:else}
+      {guidance}
+    {/if}
   </p>
   <div class="flex min-h-11 items-center">
     {#if releaseRequired}
@@ -226,7 +242,7 @@
     <div
       role="group"
       aria-labelledby="{idPrefix}-{key}"
-      class="flex touch-manipulation items-center justify-between gap-3"
+      class="flex touch-manipulation items-center justify-between gap-3 @max-[18rem]:flex-wrap @max-[18rem]:gap-1"
     >
       <label
         id="{idPrefix}-{key}"
@@ -235,7 +251,7 @@
         >{SPECIES_NAMES[species]}<span class="sr-only"> {fate}</span></label
       >
       <div
-        class="grid w-[11rem] shrink-0 grid-cols-[3rem_minmax(0,1fr)_3rem] items-center rounded-control bg-secondary"
+        class="grid w-[11rem] shrink-0 grid-cols-[3rem_minmax(0,1fr)_3rem] items-center rounded-control bg-secondary @max-[11rem]:-mx-2 @max-[11rem]:w-[calc(100%+1rem)]"
       >
         <Button
           {disabled}
@@ -260,7 +276,7 @@
           aria-invalid={wrong.some((each) => each.key === key)
             ? 'true'
             : undefined}
-          aria-describedby={noteId}
+          aria-describedby={refused ? noteId : undefined}
           class="h-12 w-full min-w-0 rounded-control border-2 border-input bg-card px-1 text-center {countSize(
             text ?? ''
           )} font-bold text-foreground tabular-nums {FOCUS} aria-invalid:border-destructive"

@@ -1,19 +1,20 @@
 import type { Locator, Page } from '@playwright/test';
 import { MADE_UP_SEA } from '../playwright.config';
 import { expect, test, toastOf } from './fixtures';
+import { deliverFix, holdFixes } from './held-geolocation';
 
 const MOTION_OFF = 'Motion access off';
 
-const denyMotion = (page: Page) =>
-  page.addInitScript(() => {
+const motionAccess = (page: Page, access: 'denied' | 'granted') =>
+  page.addInitScript((answer) => {
     Object.defineProperty(DeviceOrientationEvent, 'requestPermission', {
-      value: () => Promise.resolve('denied')
+      value: () => Promise.resolve(answer)
     });
     for (const field of ['webkitCompassHeading', 'webkitCompassAccuracy'])
       Object.defineProperty(DeviceOrientationEvent.prototype, field, {
         get: () => null
       });
-  });
+  }, access);
 
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -32,11 +33,18 @@ const centreOf = ({ x, y, width, height }: Box) => ({
   y: y + height / 2
 });
 
-const openMapDenied = async (page: Page, width: number, height: number) => {
-  await denyMotion(page);
+const openMap = async (
+  page: Page,
+  width: number,
+  height: number,
+  access: 'denied' | 'granted' = 'denied'
+) => {
+  await motionAccess(page, access);
+  if (access === 'granted') await holdFixes(page);
   await page.setViewportSize({ width, height });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
+  if (access === 'granted') await deliverFix(page, MADE_UP_SEA);
   await expect(page.getByText('Finding position')).toBeHidden();
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
@@ -59,7 +67,7 @@ test('tapping Turn on compass in the gear sheet shows No compass when motion acc
   page,
   context
 }) => {
-  const { map } = await openMapDenied(page, 320, 568);
+  const { map } = await openMap(page, 320, 568);
   await map.getByRole('button', { name: /^Pot 1,/ }).tap();
   await context.setGeolocation({
     ...MADE_UP_SEA,
@@ -81,6 +89,45 @@ test('tapping Turn on compass in the gear sheet shows No compass when motion acc
   await expect(sheet.getByText('No compass', { exact: true })).toBeVisible();
 });
 
+test('the focused gear direction returns to North up during sensor silence and recovers without a tap', async ({
+  page
+}) => {
+  await page.clock.install({ time: new Date('2026-06-01T10:00:00Z') });
+  const { map } = await openMap(page, 320, 568, 'granted');
+  await map.getByRole('button', { name: /^Pot 1,/ }).tap();
+  await deliverFix(page, {
+    ...MADE_UP_SEA,
+    latitude: MADE_UP_SEA.latitude + 0.00008
+  });
+  const compass = page
+    .getByRole('dialog')
+    .getByRole('button', { name: /^29 ft S / });
+  await expect(compass).toHaveAccessibleName('29 ft S Turn on compass');
+  await compass.press('Enter');
+  await expect(compass).toHaveAccessibleName('29 ft S Starting');
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  const orient = (heading: number) =>
+    page.evaluate((deg) => {
+      window.dispatchEvent(
+        Object.assign(new Event('deviceorientation'), {
+          webkitCompassHeading: deg,
+          webkitCompassAccuracy: 5
+        })
+      );
+    }, heading);
+  await orient(90);
+  await expect(compass).toHaveAccessibleDescription(/^29 feet south, gear /);
+  const before = await boxOf(compass);
+  await page.clock.fastForward(5000);
+  await expect(compass).toHaveAccessibleName('29 ft S North up · Retry');
+  await expect(compass).toHaveAccessibleDescription('29 feet south');
+  await expect(compass).toBeFocused();
+  expect(await boxOf(compass)).toEqual(before);
+  await orient(270);
+  await expect(compass).toHaveAccessibleDescription(/^29 feet south, gear /);
+  await expect(compass).toBeFocused();
+});
+
 for (const [width, height] of [
   [402, 681],
   [320, 568],
@@ -89,7 +136,7 @@ for (const [width, height] of [
   test(`on a ${String(width)} by ${String(height)} screen, denied motion access shows Motion access off beside Compass, announces it once and moves no map control, the map or the Drop bar`, async ({
     page
   }) => {
-    const { map, compass, note } = await openMapDenied(page, width, height);
+    const { map, compass, note } = await openMap(page, width, height);
     const fixed = [
       map.getByRole('region', { name: 'Map view' }),
       page.getByRole('button', { name: 'Drop pot' }),
@@ -179,7 +226,7 @@ for (const [width, height] of [
   test(`on a ${String(width)} by ${String(height)} screen, gear panned to where Motion access off shows moves clear of it when motion access is denied, staying in the map view`, async ({
     page
   }) => {
-    const { map, compass, note } = await openMapDenied(page, width, height);
+    const { map, compass, note } = await openMap(page, width, height);
     const view = map.getByRole('region', { name: 'Map view' });
     const pot = map.getByRole('button', { name: /^Pot 1,/ });
     await compass.click();

@@ -61,15 +61,20 @@ const prepare = async (page: Page, label: string) => {
 
 const addRoster = async (page: Page, names: readonly string[]) => {
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-  await page.getByRole('button', { name: 'Add gear' }).click();
-  const sheet = sheetOf(page);
-  const field = sheet.getByLabel('Gear name');
-  for (const name of names) {
-    await field.fill(name);
-    await field.press('Enter');
-  }
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
+  const field = page.getByRole('textbox', { name: 'Gear names', exact: true });
+  await field.fill(names.join('\n'));
+  await page
+    .getByRole('button', {
+      name: `Add ${String(names.length)} pots`,
+      exact: true
+    })
+    .click();
+  await expect(field).toBeHidden();
+  const rows = page
+    .getByRole('list', { name: 'My gear' })
+    .getByRole('listitem');
+  await expect(rows).toHaveCount(names.length);
+  await expect(rows).toContainText([...names]);
 };
 
 const blockPrepStorage = async (
@@ -165,8 +170,7 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await page
     .getByRole('main')
-    .getByRole('button')
-    .filter({ hasText: 'Net 1' })
+    .getByRole('button', { name: /^Net 1 / })
     .click();
   await expect(sheet.getByRole('heading', { name: 'Net 1' })).toBeVisible();
   for (const field of ['Label', 'Depth', 'Notes'] as const)
@@ -264,7 +268,7 @@ test('14-name batch prep wraps and skips ready or deployed gear, reuses prior se
   await start(page);
   await addRoster(page, FOURTEEN_TRAPS);
 
-  await board.getByRole('button', { name: /Narrows/ }).click();
+  await board.getByRole('button', { name: /^Narrows / }).click();
   await expect(sheet.getByRole('heading', { name: 'Narrows' })).toBeVisible();
   await expect(bait).toHaveAttribute('autocorrect', 'off');
   await expect(bait).toHaveAttribute('spellcheck', 'false');
@@ -297,9 +301,9 @@ test('14-name batch prep wraps and skips ready or deployed gear, reuses prior se
     await expect(sheet).toBeHidden();
   });
   expect(batchTaps, 'taps to repeat and save two named traps').toBe(4);
-  await expect(board.getByRole('button', { name: /Birch/ })).toBeFocused();
+  await expect(board.getByRole('button', { name: /^Birch / })).toBeFocused();
 
-  await board.getByRole('button', { name: /Cedar/ }).click();
+  await board.getByRole('button', { name: /^Cedar / }).click();
   await bait.fill('Discarded bait');
   await page.keyboard.press('Escape');
   await page
@@ -324,7 +328,7 @@ test('14-name batch prep wraps and skips ready or deployed gear, reuses prior se
   await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
 
   await gearTab.click();
-  await board.getByRole('button', { name: /Moor/ }).click();
+  await board.getByRole('button', { name: /^Moor / }).click();
   await expect(
     sheet.getByRole('option', { name: 'Fresh herring' })
   ).toBeVisible();
@@ -337,7 +341,7 @@ test('14-name batch prep wraps and skips ready or deployed gear, reuses prior se
   await expect(sheet.getByRole('heading', { name: 'Cedar' })).toBeVisible();
   await save.tap();
   await expect(sheet).toBeHidden();
-  await expect(board.getByRole('button', { name: /Moor/ })).toContainText(
+  await expect(board.getByRole('button', { name: /^Moor / })).toContainText(
     'Fresh herring · 140 ft'
   );
 
@@ -347,7 +351,7 @@ test('14-name batch prep wraps and skips ready or deployed gear, reuses prior se
   await expect(bar.getByRole('button', { name: 'Drop Birch' })).toBeVisible();
 
   await gearTab.click();
-  await board.getByRole('button', { name: /Drift/ }).click();
+  await board.getByRole('button', { name: /^Drift / }).click();
   for (const expected of [
     'Eddy',
     'Fjord',
@@ -425,7 +429,7 @@ test('generic kind is staged until save while dock selection stays immediate, an
 
   await addRoster(page, ['Red pot', 'Blue net']);
   const board = page.getByRole('list', { name: 'My gear' });
-  await board.getByRole('button', { name: /Red pot/ }).click();
+  await board.getByRole('button', { name: /^Red pot / }).click();
   await sheet.getByRole('combobox', { name: 'Bait' }).fill('Sardine');
   await sheet.getByRole('button', { name: '70 ft', exact: true }).click();
   await blockPrepStorage(
@@ -451,11 +455,11 @@ test('generic kind is staged until save while dock selection stays immediate, an
   await expect(sheet.getByRole('heading', { name: 'Blue net' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
-  await expect(board.getByRole('button', { name: /Red pot/ })).toContainText(
+  await expect(board.getByRole('button', { name: /^Red pot / })).toContainText(
     'Ready'
   );
 
-  await board.getByRole('button', { name: /Red pot/ }).click();
+  await board.getByRole('button', { name: /^Red pot / }).click();
   await blockPrepStorage(
     page,
     ['krab.gear-roster', 'krab.next-drop-gear'],
@@ -473,7 +477,7 @@ test('generic kind is staged until save while dock selection stays immediate, an
   );
   await sheet.getByRole('button', { name: 'Clear', exact: true }).click();
   await expect(sheet).toBeHidden();
-  await expect(board.getByRole('button', { name: /Red pot/ })).toContainText(
+  await expect(board.getByRole('button', { name: /^Red pot / })).toContainText(
     'Available'
   );
 });

@@ -10,6 +10,7 @@ import {
   type TripBook,
   type Trips
 } from '#lib/features/trip/index.js';
+import { AuthFailed, type Identity } from './clerk';
 import { CloudSync, type CloudParts } from './controller.svelte';
 import { convexTransport } from './convex';
 import { SyncEngine, type EngineState } from './engine';
@@ -325,6 +326,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.doUnmock('@clerk/clerk-js');
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -339,7 +341,10 @@ const storage = () => {
   };
 };
 
-const social = (verification: 'verified' | 'transferable' | 'failed') => {
+const social = (
+  verification: 'verified' | 'transferable' | 'failed',
+  existing?: 'active' | 'session_exists'
+) => {
   vi.stubEnv('PUBLIC_CLERK_PUBLISHABLE_KEY', 'public');
   vi.stubEnv('PUBLIC_CONVEX_URL', URL);
   vi.stubEnv('PUBLIC_GOOGLE_SIGN_IN', 'true');
@@ -349,24 +354,52 @@ const social = (verification: 'verified' | 'transferable' | 'failed') => {
   vi.stubGlobal('location', new globalThis.URL('https://krab.example/'));
   vi.stubGlobal('navigator', { onLine: true });
   const load = vi.fn().mockResolvedValue(undefined);
-  const redirect = vi.fn().mockResolvedValue(undefined);
+  let callback = '';
+  let strategy = '';
+  const redirect = vi.fn(
+    (params: { redirectUrl: string; strategy: string }) => {
+      callback = params.redirectUrl;
+      strategy = params.strategy;
+      return Promise.resolve();
+    }
+  );
+  const returnToKrab = () => {
+    location.search = new globalThis.URL(callback).search;
+  };
   const complete = { status: 'complete', createdSessionId: 'session' };
   const create = vi.fn().mockResolvedValue(complete);
+  const account = {
+    id: 'ana',
+    primaryEmailAddress: { emailAddress: 'ana@example.com' }
+  };
+  const sessionExists = Object.assign(new Error('session exists'), {
+    errors: [{ code: 'session_exists' }]
+  });
   class Clerk {
     load = load;
-    user: { id: string; primaryEmailAddress: { emailAddress: string } } | null =
-      null;
+    status = 'ready';
+    user = existing === 'active' ? account : null;
     client = {
+      reload: () =>
+        Promise.resolve({
+          lastActiveSessionId: 'session',
+          sessions: [{ id: 'session', status: 'active' }]
+        }),
       signIn: {
+        create: () => Promise.reject(sessionExists),
         ...(verification === 'verified'
           ? complete
           : { status: 'needs_identifier' }),
-        firstFactorVerification: { status: verification },
+        firstFactorVerification: { status: verification, strategy },
         authenticateWithRedirect: redirect
       },
       signUp: { create }
     };
-    session = { getToken: () => Promise.resolve('ana') };
+    session = {
+      status: 'active',
+      user: { id: 'ana' },
+      getToken: () => Promise.resolve('ana')
+    };
     setActive({ session }: { session: string }) {
       expect(session).toBe('session');
       this.user = {
@@ -378,12 +411,30 @@ const social = (verification: 'verified' | 'transferable' | 'failed') => {
   }
   vi.doMock('@clerk/clerk-js', () => ({
     Clerk,
-    isClerkAPIResponseError: () => false
+    isClerkAPIResponseError: (cause: unknown) => cause === sessionExists
   }));
   const phone = device(timers, 'ana');
   const launch = () => CloudSync.fromEnv(phone.book.sync);
-  return { phone, launch, redirect, create, load };
+  return { phone, launch, redirect, create, load, returnToKrab };
 };
+
+it.each(['active', 'session_exists'] as const)(
+  'does not back up to a different email when Clerk reports %s',
+  async (existing) => {
+    const { phone, launch } = social('verified', existing);
+    await drop(phone, 'pot');
+    const cloud = launch();
+    expect(await cloud.sendCode('ben@example.com')).toBe('different-account');
+    expect(cloud.status.kind).toBe('signed-out');
+    await cloud.syncNow();
+    expect(server.calls).toEqual([]);
+    cloud.openAccount(true);
+    await cloud.syncNow();
+    expect(cloud.status).toMatchObject({ email: 'ana@example.com' });
+    await cloud.syncNow();
+    expect(server.rows('ana')).toHaveLength(1);
+  }
+);
 
 it.each([
   ['google', 'verified'],
@@ -393,18 +444,23 @@ it.each([
 ] as const)(
   'backs up a local trip after %s returns a %s sign-in',
   async (provider, verification) => {
-    const { phone, launch, redirect, create } = social(verification);
+    const { phone, launch, redirect, create, returnToKrab } =
+      social(verification);
     const trip = await drop(phone, 'pot');
     const before = launch();
     expect(before.providers).toEqual(['google', 'facebook']);
     expect(await before.startSocial(provider)).toBeNull();
-    expect(redirect).toHaveBeenCalledWith({
+    expect(redirect.mock.calls[0]?.[0].redirectUrl).toMatch(
+      new RegExp(
+        `^https://krab[.]example/[?]${provider}=callback&attempt=[a-f0-9-]+$`
+      )
+    );
+    expect(redirect.mock.calls[0]?.[0]).toMatchObject({
       strategy: `oauth_${provider}`,
-      redirectUrl: `https://krab.example/?${provider}=callback`,
       redirectUrlComplete: 'https://krab.example/'
     });
     expect(server.calls).toEqual([]);
-    location.search = `?${provider}=callback`;
+    returnToKrab();
     const after = launch();
     expect(after.returningProvider).toBe(provider);
     expect(await after.finishSocial()).toBeNull();
@@ -424,13 +480,14 @@ it.each([
 it.each(['google', 'facebook'] as const)(
   'ignores a copied %s return link and leaves a cancelled attempt signed out',
   async (provider) => {
-    const { launch, load } = social('failed');
+    const { launch, load, returnToKrab } = social('failed');
     location.search = `?${provider}=callback`;
     const pasted = launch();
     expect(pasted.returningProvider).toBeNull();
     expect(await pasted.finishSocial()).toBe('failed');
     expect(load).not.toHaveBeenCalled();
     expect(await pasted.startSocial(provider)).toBeNull();
+    returnToKrab();
     const cancelled = launch();
     expect(cancelled.returningProvider).toBe(provider);
     expect(await cancelled.finishSocial()).toBe('failed');
@@ -457,14 +514,15 @@ it.each([
 );
 
 it('rejects a Facebook return link after starting Google and consumes the attempt', async () => {
-  const { launch, load } = social('verified');
+  const { launch, load, returnToKrab } = social('verified');
   expect(await launch().startSocial('google')).toBeNull();
   load.mockClear();
-  location.search = '?facebook=callback';
+  returnToKrab();
+  location.search = location.search.replace('google', 'facebook');
   const mismatch = launch();
   expect(mismatch.returningProvider).toBeNull();
   expect(await mismatch.finishSocial()).toBe('failed');
-  location.search = '?google=callback';
+  returnToKrab();
   expect(launch().returningProvider).toBeNull();
   expect(load).not.toHaveBeenCalled();
   expect(server.calls).toEqual([]);
@@ -474,13 +532,15 @@ it('clears an attempt when the redirect fails to start', async () => {
   const { launch, redirect } = social('verified');
   redirect.mockRejectedValueOnce(new Error('offline'));
   expect(await launch().startSocial('google')).toBe('failed');
-  location.search = '?google=callback';
+  location.search = new globalThis.URL(
+    redirect.mock.calls[0]?.[0].redirectUrl ?? ''
+  ).search;
   expect(launch().returningProvider).toBeNull();
   expect(server.calls).toEqual([]);
 });
 
 it('asks for an email code before syncing when Facebook supplies no email', async () => {
-  const { launch, create } = social('transferable');
+  const { launch, create, returnToKrab } = social('transferable');
   const prepare = vi.fn().mockResolvedValue({
     attemptEmailAddressVerification: vi.fn().mockResolvedValue({
       status: 'complete',
@@ -497,7 +557,7 @@ it('asks for an email code before syncing when Facebook supplies no email', asyn
     update
   });
   await launch().startSocial('facebook');
-  location.search = '?facebook=callback';
+  returnToKrab();
   const cloud = launch();
   expect(await cloud.finishSocial()).toBe('email-required');
   expect(cloud.status).toEqual({ kind: 'signed-out' });
@@ -516,12 +576,13 @@ it('asks for an email code before syncing when Facebook supplies no email', asyn
 });
 
 it('makes no Clerk or Convex call while nobody has signed in, through drops, Trip End, reconnect and resume', async () => {
+  vi.stubGlobal('localStorage', storage());
   vi.stubEnv('PUBLIC_CLERK_PUBLISHABLE_KEY', '');
   vi.stubEnv('PUBLIC_CONVEX_URL', '');
   const touched: string[] = [];
   const note = (name: string) => () => {
     touched.push(name);
-    return Effect.void;
+    return Effect.succeed(null);
   };
   const parts: CloudParts = {
     auth: {
@@ -539,7 +600,10 @@ it('makes no Clerk or Convex call while nobody has signed in, through drops, Tri
         touched.push('verifyCode');
         return Effect.succeed({ userId: 'u', email: 'e' });
       },
-      signOut: note('signOut'),
+      signOut: () => {
+        touched.push('signOut');
+        return Effect.void;
+      },
       getToken: () => {
         touched.push('getToken');
         return Effect.succeed(null);
@@ -554,9 +618,7 @@ it('makes no Clerk or Convex call while nobody has signed in, through drops, Tri
         touched.push('push');
         return Effect.succeed([]);
       }
-    },
-    remembered: () => null,
-    remember: () => undefined
+    }
   };
   const page = new EventTarget();
   vi.stubGlobal('window', page);
@@ -567,6 +629,7 @@ it('makes no Clerk or Convex call while nobody has signed in, through drops, Tri
   const phone = device(timers, 'nobody');
   const cloud = new CloudSync(phone.book.sync, parts);
   const disconnect = cloud.connect();
+  cloud.openAccount();
 
   const placed = await drop(phone, 'pot');
   cloud.wrote(await pending(phone));
@@ -583,6 +646,259 @@ it('makes no Clerk or Convex call while nobody has signed in, through drops, Tri
   expect(CloudSync.fromEnv(phone.book.sync).status).toEqual({
     kind: 'unconfigured'
   });
+});
+
+it('binds the callback to the current attempt for at most ten minutes', async () => {
+  const { launch, load, returnToKrab } = social('verified');
+  const time = vi.spyOn(Date, 'now').mockReturnValue(T0);
+  await launch().startSocial('google');
+  returnToKrab();
+  const initial = location.search;
+  await launch().startSocial('google');
+  load.mockClear();
+  expect(location.search).toBe(initial);
+  expect(launch().returningProvider).toBeNull();
+  returnToKrab();
+  time.mockReturnValue(T0 + 599_999);
+  expect(launch().returningProvider).toBe('google');
+  time.mockReturnValue(T0 + 600_000);
+  const expired = launch();
+  expect(expired.returningProvider).toBeNull();
+  expect(await expired.finishSocial()).toBe('failed');
+  expect(load).not.toHaveBeenCalled();
+  expect(server.calls).toEqual([]);
+});
+
+it('accepts only one of two tabs that receive the same provider callback', async () => {
+  const { launch, returnToKrab } = social('verified');
+  await launch().startSocial('google');
+  returnToKrab();
+  const first = launch();
+  const second = launch();
+  expect(
+    await Promise.all([first.finishSocial(), second.finishSocial()])
+  ).toEqual([null, 'failed']);
+  await vi.waitFor(() => {
+    expect(server.pulls()).toHaveLength(1);
+  });
+  expect(launch().returningProvider).toBeNull();
+});
+
+const ana = { email: 'ana@example.com', userId: 'ana' };
+const ben = { email: 'ben@example.com', userId: 'ben' };
+const offline = new AuthFailed({ problem: 'offline' });
+
+const accountPhone = () => {
+  vi.stubGlobal('localStorage', storage());
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal(
+    'document',
+    Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  );
+  const phone = device(timers, ana.userId);
+  const restore = vi.fn<CloudParts['auth']['restoreSession']>(() =>
+    Effect.succeed(ana)
+  );
+  const signOut = vi.fn<CloudParts['auth']['signOut']>(() => Effect.void);
+  const verify = vi.fn<CloudParts['auth']['verifyCode']>(() =>
+    Effect.succeed(ben)
+  );
+  const token = vi.fn<CloudParts['auth']['getToken']>((owner) =>
+    Effect.succeed(owner)
+  );
+  const parts: CloudParts = {
+    auth: {
+      restoreSession: restore,
+      sendCode: () => Effect.succeed(null),
+      startSocial: () => Effect.succeed(null),
+      finishSocial: () => Effect.succeed(ana),
+      verifyCode: verify,
+      signOut,
+      getToken: token
+    },
+    transport: convexTransport(URL)
+  };
+  const launch = () => new CloudSync(phone.book.sync, parts);
+  return { phone, launch, restore, signOut, verify, token };
+};
+
+const heldIdentity = () => {
+  let release: (identity: Identity) => void = () => undefined;
+  const response = new Promise<Identity>((resolve) => {
+    release = resolve;
+  });
+  return { release, pending: Effect.promise(() => response) };
+};
+
+it.each(['new', 'signed-out'])(
+  'preserves the account marker on a %s phone when an explicit check finds no session',
+  async (state) => {
+    const { launch, restore } = accountPhone();
+    const cloud = launch();
+    if (state === 'signed-out') await cloud.signOut();
+    const marker = localStorage.getItem('krab-cloud-account');
+    restore.mockReturnValueOnce(Effect.fail(offline));
+    cloud.openAccount(true);
+    await cloud.syncNow();
+    expect(cloud.noSession).toBe(false);
+    restore.mockReturnValueOnce(Effect.succeed(null));
+    cloud.openAccount(true);
+    await cloud.syncNow();
+    expect(cloud.noSession).toBe(true);
+    expect(localStorage.getItem('krab-cloud-account')).toBe(marker);
+    expect(cloud.expired).toBe(false);
+    expect(cloud.status.kind).toBe('signed-out');
+    expect(server.calls).toEqual([]);
+  }
+);
+
+it('checks a legacy email once, starts no backup offline and migrates only a verified session', async () => {
+  const { phone, launch, restore } = accountPhone();
+  localStorage.setItem('krab-cloud-sync', ana.email);
+  await drop(phone, 'pot');
+  restore.mockReturnValueOnce(Effect.fail(offline));
+  const cloud = launch();
+  const disconnect = cloud.connect();
+  cloud.openAccount();
+  expect(cloud.checking).toBe(true);
+  await cloud.syncNow();
+  expect(restore).toHaveBeenCalledTimes(1);
+  expect(cloud.rememberedOnly).toBe(true);
+  expect(cloud.status).toMatchObject({ email: ana.email, phase: 'offline' });
+  expect(server.calls).toEqual([]);
+  window.dispatchEvent(new Event('online'));
+  await vi.waitFor(() => {
+    expect(server.rows('ana')).toHaveLength(1);
+  });
+  expect(cloud.rememberedOnly).toBe(false);
+  disconnect();
+  localStorage.removeItem('krab-cloud-sync');
+  restore.mockReturnValueOnce(Effect.succeed(null));
+  const expired = launch();
+  expect(expired.checking).toBe(true);
+  await expired.syncNow();
+  expect(expired.expired).toBe(true);
+  expect(expired.status.kind).toBe('signed-out');
+  expect(server.pulls()).toHaveLength(1);
+});
+
+it('does not reconnect or upload from a late restore after switching users', async () => {
+  const { phone, launch, restore } = accountPhone();
+  localStorage.setItem('krab-cloud-sync', ana.email);
+  const held = heldIdentity();
+  restore.mockReturnValueOnce(held.pending);
+  const cloud = launch();
+  const old = cloud.syncNow();
+  await cloud.signOut();
+  await drop(phone, 'pot');
+  expect(await cloud.verifyCode('123456')).toBeNull();
+  held.release(ana);
+  await old;
+  await cloud.syncNow();
+  expect(cloud.status).toMatchObject({ email: ben.email, phase: 'idle' });
+  expect(server.pushes().map((call) => call.userId)).toEqual(['ben']);
+  expect(server.rows('ana')).toHaveLength(0);
+  expect((await run(phone.book.sync.readSyncState())).owner).toBe('ben');
+});
+
+it('keeps failed sign-out across reload and invalidates another tab before its storage event', async () => {
+  const { launch, restore, signOut, verify } = accountPhone();
+  const held = heldIdentity();
+  verify.mockReturnValueOnce(held.pending);
+  const tab = launch();
+  const verification = tab.verifyCode('123456');
+  const other = launch();
+  signOut.mockReturnValueOnce(Effect.fail(offline));
+  await other.signOut();
+  held.release(ana);
+  expect(await verification).toBe('failed');
+  expect(other.signOutFailed).toBe(true);
+  const reopened = launch();
+  const disconnect = reopened.connect();
+  reopened.openAccount(true);
+  expect(reopened.signOutFailed).toBe(true);
+  expect(restore).not.toHaveBeenCalled();
+  await reopened.signOut();
+  expect(reopened.signOutFailed).toBe(false);
+  expect(signOut).toHaveBeenCalledTimes(2);
+  launch().openAccount();
+  expect(restore).not.toHaveBeenCalled();
+  expect(server.calls).toEqual([]);
+  disconnect();
+});
+
+it('checks a missing token again before deciding whether the session expired', async () => {
+  const { launch, restore, token } = accountPhone();
+  localStorage.setItem('krab-cloud-sync', ana.email);
+  token.mockReturnValueOnce(Effect.succeed(null));
+  const cloud = launch();
+  await cloud.syncNow();
+  await vi.waitFor(() => {
+    expect(cloud.rememberedOnly).toBe(true);
+  });
+  expect(cloud.expired).toBe(false);
+  restore.mockReturnValueOnce(Effect.succeed(null));
+  cloud.openAccount();
+  await cloud.syncNow();
+  expect(cloud.expired).toBe(true);
+  expect(server.calls).toEqual([]);
+});
+
+it('sends no pending trips if another tab signs out before token lookup completes', async () => {
+  const { phone, launch, token } = accountPhone();
+  localStorage.setItem('krab-cloud-sync', ana.email);
+  const cloud = launch();
+  await cloud.syncNow();
+  await vi.waitFor(() => {
+    expect(cloud.status).toMatchObject({ phase: 'idle' });
+  });
+  await drop(phone, 'net');
+  const held = heldIdentity();
+  token.mockReturnValueOnce(
+    Effect.map(held.pending, (identity) => identity.userId)
+  );
+  const sync = cloud.syncNow();
+  await launch().signOut();
+  held.release(ana);
+  await sync;
+  cloud.openAccount();
+  expect(cloud.status.kind).toBe('signed-out');
+  expect(server.pulls()).toHaveLength(1);
+  expect(server.pushes()).toHaveLength(0);
+  expect(await pending(phone)).toBe(1);
+});
+
+it('stops an in-flight pull before it can apply or upload after sign-out', async () => {
+  const phone = device(timers, 'ana');
+  await drop(phone, 'pot');
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const transport = convexTransport(URL);
+  const result = Effect.promise(async () => {
+    await held;
+    return { changes: [], cursor: 44, hasMore: false };
+  });
+  const pull = vi.fn(() => result);
+  const engine = new SyncEngine({
+    trips: phone.book.sync,
+    transport: { ...transport, pull },
+    token: () => Effect.succeed('ana'),
+    timers,
+    random: () => 0,
+    batchId: () => 'old',
+    changed: () => undefined
+  });
+  const started = engine.start('ana');
+  await vi.waitFor(() => {
+    expect(pull).toHaveBeenCalled();
+  });
+  engine.stop();
+  release();
+  await started;
+  expect(server.pushes()).toEqual([]);
+  expect((await run(phone.book.sync.readSyncState())).cursor).toBe(0);
 });
 
 it('backs up all 76 local trips on sign-in without another write or resume', async () => {

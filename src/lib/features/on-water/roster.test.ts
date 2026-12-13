@@ -4,7 +4,7 @@ import { afterEach, assert, expect, it, vi } from 'vitest';
 import { activeGear } from '#lib/features/trip/index.js';
 import { NextDrop } from './next-drop.svelte';
 import { OnWater } from './on-water.svelte';
-import { GearRoster } from './roster.svelte';
+import { gearEntry, GearRoster } from './roster.svelte';
 
 const ROSTER_KEY = 'krab.gear-roster';
 
@@ -309,4 +309,206 @@ it('stages another preparation without switching the drop target after reload', 
   expect(new GearRoster(new NextDrop()).board(gear).selected?.code).toBe(
     'Second'
   );
+});
+
+it('reports selection failures but keeps the new selection until reload or retry', () => {
+  phoneStorage();
+  const roster = new GearRoster(new NextDrop());
+  roster.add('First', 'net');
+  roster.add('Second', 'pot');
+  const writes = refuseWrites();
+  expect(roster.select(' SECOND ')).toBe(false);
+  expect(roster.board(null).selected?.code).toBe('Second');
+  expect(new GearRoster(new NextDrop()).board(null).selected?.code).toBe(
+    'First'
+  );
+  writes.mockRestore();
+  expect(roster.select('Second')).toBe(true);
+  expect(roster.select('Unknown')).toBe(false);
+  expect(new GearRoster(new NextDrop()).board(null).selected?.code).toBe(
+    'Second'
+  );
+});
+
+it('changes kind with a ready name and refuses a stale edit without losing the preparation', () => {
+  phoneStorage();
+  const roster = new GearRoster(new NextDrop());
+  roster.add('South', 'pot');
+  roster.prepare(roster.items[0]).onsave(squid);
+  const slot = roster.board(null).slots[0];
+  assert(slot.state === 'ready');
+  expect(slot.rename('South', 'net')).toBe('renamed');
+  expect(roster.items).toEqual([{ code: 'South', kind: 'net' }]);
+  expect(slot.rename('Old')).toBe('failed');
+  const restored = new GearRoster(new NextDrop());
+  expect(restored.board(null).selected).toEqual({ code: 'South', kind: 'net' });
+  expect(restored.prepare(restored.items[0]).details).toEqual(squid);
+});
+
+it('previews and rejects the whole paste on repeated, saved or deployed names', async () => {
+  phoneStorage();
+  const water = await onWater();
+  const roster = water.roster;
+  roster.add('Big red', 'pot');
+  await water.drop('net', 'Blue');
+  await water.drop('pot');
+  assert(water.trip);
+  const gear = activeGear(water.trip, null, Date.now(), 'all');
+  const writes = vi.spyOn(localStorage, 'setItem');
+  const text = ' New\r\n big RED \nNEW\rnew\n Blue \n\t';
+  expect(gearEntry(text, roster.items, gear)).toEqual({
+    names: ['New', 'big RED', 'NEW', 'new', 'Blue'],
+    duplicates: ['big RED', 'NEW', 'Blue']
+  });
+  expect(roster.addMany(' \n\t ', 'net', gear)).toBe('empty');
+  for (const conflict of [' new ', ' BIG red', ' blue ', ' POT 1 ']) {
+    expect(roster.addMany(`New\n${conflict}`, 'pot', gear)).toBe('duplicate');
+  }
+  const free = roster.board(gear).slots[0];
+  assert(free.state === 'available');
+  expect(free.rename(' BLUE ', 'net')).toBe('duplicate');
+  expect(writes).not.toHaveBeenCalled();
+  expect(roster.items).toEqual([{ code: 'Big red', kind: 'pot' }]);
+});
+
+const setup = { bait: ' Crab ', depthFt: 0 };
+const prepared = { label: '', bait: 'Crab', depthFt: 0, notes: '' };
+
+it.each(['prepared drop', 'unprepared drop', 'Drop again'])(
+  'keeps the next ready pot selected on collection after %s',
+  async (action) => {
+    phoneStorage();
+    const water = await onWater();
+    const roster = water.roster;
+    roster.addMany('Alpha\nBeta', 'pot', null);
+    const [alpha, beta] = roster.items;
+    let previous: string | undefined;
+    if (action === 'Drop again') {
+      await water.drop('pot', 'Beta');
+      assert(water.trip);
+      previous = water.trip.drops[0].id;
+      await water.collect(previous);
+    }
+    const targets = action === 'prepared drop' ? [alpha, beta] : [alpha];
+    expect(roster.prepareMany(targets, setup, null)).toBe('saved');
+    roster.select('Beta');
+    expect(roster.board(null).selected).toEqual(beta);
+
+    if (previous) await water.dropAgain(previous);
+    else await water.drop('pot', 'Beta');
+    assert(water.trip);
+    const deployed = activeGear(water.trip, null, Date.now(), 'all');
+    expect(roster.board(deployed).selected).toEqual(alpha);
+    await water.collect(deployed.inWater[0].drop.id);
+    const collected = activeGear(water.trip, null, Date.now(), 'all');
+    for (const current of [roster, new GearRoster(new NextDrop())]) {
+      const board = current.board(collected);
+      expect(board.slots.map((slot) => slot.state)).toEqual([
+        'ready',
+        'available'
+      ]);
+      expect(board.selected).toEqual(alpha);
+    }
+  }
+);
+
+it('saves each batch once, keeps request order for selection, and preserves other drafts across reload', () => {
+  phoneStorage();
+  const next = new NextDrop();
+  const roster = new GearRoster(next);
+  next.save(squid);
+  roster.add('🐙 6', 'net');
+  roster.add('Other', 'net');
+  const writes = vi.spyOn(localStorage, 'setItem');
+  expect(
+    roster.addMany(' __proto__ \r\n 南,  A \n\n constructor ', 'pot', null)
+  ).toBe('added');
+  expect(writes).toHaveBeenCalledTimes(1);
+  const items = [
+    { code: '🐙 6', kind: 'net' },
+    { code: 'Other', kind: 'net' },
+    { code: '__proto__', kind: 'pot' },
+    { code: '南,  A', kind: 'pot' },
+    { code: 'constructor', kind: 'pot' }
+  ];
+  expect(new GearRoster(new NextDrop()).items).toEqual(items);
+  const [net, other, proto, south, last] = roster.items;
+  writes.mockClear();
+  expect(roster.prepareMany([south, net, proto], squid, null)).toBe('saved');
+  expect(writes).toHaveBeenCalledTimes(1);
+  expect(new GearRoster(new NextDrop()).board(null).selected).toEqual(items[3]);
+  expect(roster.prepareMany([last], setup, null)).toBe('saved');
+  const reloaded = new NextDrop();
+  expect(new GearRoster(reloaded).board(null).selected).toEqual(items[3]);
+  for (const code of ['南,  A', '🐙 6', '__proto__']) {
+    expect(reloaded.detailsFor(code)).toEqual({ ...squid, notes: '' });
+  }
+  expect(reloaded.isReadyFor(other.code)).toBe(false);
+  expect(reloaded.detailsFor('constructor')).toEqual(prepared);
+  expect(reloaded.details).toEqual(squid);
+});
+
+it('refuses a whole preparation if a target is repeated, changed, missing, deployed or already ready', async () => {
+  phoneStorage();
+  const water = await onWater();
+  const roster = water.roster;
+  roster.addMany('Free\nRemoved\nEdited\nWet\nReady', 'net', null);
+  const [free, removed, edited, wet, ready] = roster.items;
+  const slot = roster.board(null).slots[2];
+  assert(slot.state === 'available');
+  slot.rename('Edited', 'pot');
+  roster.remove(removed.code);
+  roster.prepare(ready).onsave(squid);
+  await water.drop('net', wet.code);
+  assert(water.trip);
+  const gear = activeGear(water.trip, null, Date.now(), 'all');
+  const writes = vi.spyOn(localStorage, 'setItem');
+  expect(roster.prepareMany([], setup, gear)).toBe('stale');
+  for (const target of [
+    free,
+    removed,
+    edited,
+    wet,
+    ready,
+    { ...free, kind: 'pot' } as const
+  ]) {
+    expect(roster.prepareMany([free, target], setup, gear)).toBe('stale');
+  }
+  expect(roster.prepareMany([free], { ...setup, depthFt: -1 }, gear)).toBe(
+    'failed'
+  );
+  expect(writes).not.toHaveBeenCalled();
+  expect(roster.prepare(free).prepared).toBe(false);
+  expect(roster.prepare(ready).details).toEqual(squid);
+  expect(roster.board(gear).selected).toEqual(ready);
+});
+
+it('keeps the roster, drafts, selection and Undo intact after refused batches, then lets a newer batch replace Undo', () => {
+  phoneStorage();
+  const next = new NextDrop();
+  const roster = new GearRoster(next);
+  roster.addMany('First\nSecond\nThird', 'pot', null);
+  const [first, second] = roster.items;
+  next.saveFor('First', squid);
+  next.placed(next.detailsFor('First'), 'drop', 'First');
+  roster.select('Third');
+  const writes = refuseWrites();
+  expect(roster.addMany('Fourth\nFifth', 'net', null)).toBe('failed');
+  expect(roster.prepareMany([first, second], setup, null)).toBe('failed');
+  for (const current of [roster, new GearRoster(new NextDrop())]) {
+    const board = current.board(null);
+    expect(board.slots.map(({ item, state }) => [item.code, state])).toEqual([
+      ['First', 'available'],
+      ['Second', 'available'],
+      ['Third', 'available']
+    ]);
+    expect(board.selected?.code).toBe('Third');
+  }
+  writes.mockRestore();
+  next.undone('drop');
+  expect(new NextDrop().detailsFor('First')).toEqual(squid);
+  next.placed(next.detailsFor('First'), 'again', 'First');
+  expect(roster.prepareMany([first, second], setup, null)).toBe('saved');
+  next.undone('again');
+  expect(new NextDrop().detailsFor('First')).toEqual(prepared);
 });

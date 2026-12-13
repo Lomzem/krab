@@ -51,38 +51,57 @@ const digits = (value: number) => String(value).length;
 
 const letters = new Intl.Segmenter();
 
-export const pinItems = <T extends ChipFace>(items: readonly T[]) => {
-  const names = new Set(
-    items.flatMap(({ mark }) => (typeof mark === 'string' ? [mark] : []))
-  );
-  const byMark = new Map<string, string[][]>();
-  for (const name of names) {
-    const text = Array.from(letters.segment(name), ({ segment }) => segment);
-    const mark =
-      text.length <= 7
-        ? name
-        : `${text.slice(0, 4).join('')}…${text.slice(-2).join('')}`;
-    const matches = byMark.get(mark) ?? [];
-    matches.push(text);
-    byMark.set(mark, matches);
-  }
+const excerpt = (text: string[]) =>
+  text.length <= 5
+    ? text.join('').trim()
+    : `${text[0]}…${text.slice(-3).join('')}`;
+
+export const gearMarks = (
+  names: readonly string[],
+  surface: 'pin' | 'strip' = 'pin'
+) => {
   const shown = new Map<string, string>();
-  for (const [mark, matches] of byMark) {
-    for (const text of matches) {
-      if (text.length <= 7) continue;
-      const start = Math.max(
-        0,
-        ...matches.map((other) =>
-          text.findIndex((letter, i) => letter !== other[i])
-        )
-      );
-      const excerpt = text
-        .slice(start, start + 5)
-        .join('')
-        .trim();
-      shown.set(text.join(''), start ? `…${excerpt}…` : mark);
+  const shortened: string[][] = [];
+  const limit = surface === 'strip' ? 10 : 7;
+  for (const name of [...new Set(names)].sort()) {
+    const text = Array.from(letters.segment(name), ({ segment }) => segment);
+    if (text.length <= limit) shown.set(name, name);
+    else shortened.push(text);
+  }
+  const groups = Map.groupBy(
+    shortened,
+    (text) => `${text.slice(0, 4).join('')}…${text.slice(-2).join('')}`
+  );
+  const used = new Set(shown.values());
+  let fallback = 0;
+  for (const [mark, group] of groups) {
+    let start = 0;
+    let end = 0;
+    if (group.length > 1) {
+      while (group.every((text) => text[start] === group[0][start])) start++;
+      while (group.every((text) => text.at(-end - 1) === group[0].at(-end - 1)))
+        end++;
+    }
+    for (const text of group) {
+      let candidate = mark;
+      if (group.length > 1)
+        candidate = excerpt(
+          text.slice(start, Math.max(start + 5, text.length - end))
+        );
+
+      while (!candidate || used.has(candidate))
+        candidate = `#${String(++fallback)}`;
+      shown.set(text.join(''), candidate);
+      used.add(candidate);
     }
   }
+  return shown;
+};
+
+export const pinItems = <T extends ChipFace>(items: readonly T[]) => {
+  const shown = gearMarks(
+    items.flatMap(({ mark }) => (typeof mark === 'string' ? [mark] : []))
+  );
   return items.map((item) => {
     const mark = typeof item.mark === 'string' && shown.get(item.mark);
     return mark ? { ...item, mark } : item;

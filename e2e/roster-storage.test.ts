@@ -28,41 +28,42 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   providers.cutOff();
   await context.setOffline(true);
   const gear = page.getByRole('tab', { name: 'Gear', exact: true });
-  const sheet = page.getByRole('dialog');
-  const add = sheet.getByRole('button', { name: 'Add', exact: true });
-  const name = sheet.getByLabel('Gear name');
-  const rows = sheet.getByRole('listitem');
+  const main = page.getByRole('main');
+  const add = main.getByRole('button', { name: 'Add net', exact: true });
+  const name = main.getByLabel('Gear names');
+  const rows = main.getByRole('listitem');
   await gear.click();
-  await page.getByRole('button', { name: 'Add gear' }).tap();
-  await sheet.getByRole('radio', { name: 'Net' }).tap();
+  await main.getByRole('radio', { name: 'Net' }).tap();
   await name.fill('North');
   await refuseWrite(page);
   await add.tap();
-  await expect(sheet.getByRole('alert')).toContainText("Couldn't save");
+  await expect(main.getByRole('alert')).toContainText("Couldn't save");
   await expect(name).toHaveValue('North');
   await expect(rows).toHaveCount(0);
   await add.tap();
   await expect(rows).toHaveCount(1);
-  await expect(rows).toContainText('Net');
+  await expect(
+    rows.getByRole('button', { name: /^North/ })
+  ).toHaveAccessibleDescription(/Net/);
 
-  await sheet.getByRole('button', { name: 'Rename North' }).tap();
-  const rename = sheet.getByLabel('New name');
-  const save = sheet.getByRole('button', { name: 'Save' });
+  await main.getByRole('button', { name: 'Edit gear North' }).tap();
+  const rename = main.getByLabel('Gear name');
+  const save = main.getByRole('button', { name: 'Save' });
   await rename.fill('Blue');
   await refuseWrite(page);
   await save.tap();
-  await expect(sheet.getByRole('alert')).toContainText("Couldn't save");
+  await expect(main.getByRole('alert')).toContainText("Couldn't save");
   await expect(rename).toHaveValue('Blue');
-  await expect(sheet.getByText('North', { exact: true })).toBeVisible();
+  await expect(main.getByText('North', { exact: true })).toBeVisible();
   await save.tap();
-  await expect(sheet.getByRole('alert')).toBeHidden();
+  await expect(main.getByRole('alert')).toBeHidden();
   await page.reload();
   await gear.click();
   const board = page.getByRole('list', { name: 'My gear' });
   await expect(board.getByRole('listitem')).toHaveCount(1);
   await expect(board).toContainText('Blue');
-  await page.getByRole('button', { name: 'My gear' }).tap();
-  await sheet.getByRole('button', { name: 'Remove Blue' }).tap();
+  await page.getByRole('button', { name: 'Edit gear Blue' }).tap();
+  await main.getByRole('button', { name: 'Remove Blue' }).tap();
   const confirmation = page.getByRole('alertdialog');
   const remove = confirmation.getByRole('button', {
     name: 'Remove',
@@ -78,5 +79,5 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   await expect(rows).toHaveCount(0);
   await page.reload();
   await gear.click();
-  await expect(page.getByRole('button', { name: 'Add gear' })).toBeVisible();
+  await expect(name).toBeVisible();
 });

@@ -475,7 +475,11 @@
   ongo={download}
   returnFocus={() => exportButton}
 >
-  <p class:invisible={!coordinates}>Includes saved drop locations</p>
+  <p class="font-semibold">
+    {coordinates ? 'GPS columns included' : 'GPS columns omitted'}
+  </p>
+  <p>Notes and other text remain</p>
+  <p class="text-muted-foreground">Text can reveal locations</p>
   <div
     class="relative mt-3 flex min-h-11 touch-manipulation items-center gap-3 rounded-xl bg-secondary px-3.5 py-2 font-medium has-data-checked:bg-accent has-data-checked:text-accent-foreground"
   >

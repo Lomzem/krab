@@ -7,7 +7,7 @@ import { MADE_UP_SEA } from '../../playwright.config';
 
 const MORNING = new Date('2031-06-10T07:30:00-04:00');
 const TRIP_DATE = 'Tuesday, June 10, 2031';
-const STILL_IN = '1 still in the water';
+const STILL_IN = '1 uncollected';
 
 test.use({ timezoneId: 'America/New_York' });
 
@@ -81,7 +81,7 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   const ask = page.getByRole('alertdialog');
   await expect(ask.getByRole('heading', { name: 'End trip?' })).toBeVisible();
   await expect(ask).toHaveAccessibleDescription(
-    '1 still in the water Kept in Past trips'
+    '1 uncollected Show names No collection in Past trips'
   );
   await expect(
     ask.getByRole('button', { name: 'Keep trip going' })
@@ -89,6 +89,8 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   await expect(
     ask.getByRole('button', { name: /^(Keep trip going|End trip)$/ })
   ).toHaveText(['Keep trip going', 'End trip']);
+  await ask.getByRole('button', { name: '1 uncollected Show names' }).click();
+  await expect(ask.getByRole('listitem')).toHaveText(['Net 1']);
   await capture('02-confirm');
   await page.mouse.click(8, 8);
   await expect(ask).toBeVisible();
@@ -116,7 +118,10 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
     page.getByRole('heading', { name: 'Gear', level: 1 })
   ).toBeFocused();
   await expect(endButton).toHaveCount(0);
-  await expect(page.getByRole('main')).toContainText('Nothing in the water');
+  await expect(page.getByRole('main')).toContainText('1 uncollected');
+  await expect(page.getByRole('main')).not.toContainText(
+    'Nothing in the water'
+  );
   await expect(
     page.getByRole('main').getByRole('button', { name: 'View ended trip' })
   ).toBeVisible();
@@ -129,7 +134,7 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   ]);
   keep('indexeddb-ended.json', ended);
   log(
-    'End trip in the confirmation; toast Trip ended; focus on the Gear heading; Gear says Nothing in the water and offers View ended trip; stored endedAt set, Net 1 still uncollected'
+    'End trip in the confirmation; toast Trip ended; focus on the Gear heading; Gear shows 1 uncollected and offers View ended trip; stored endedAt set, Net 1 still uncollected'
   );
   await capture('03-ended');
   await tab(page, 'Map').click();

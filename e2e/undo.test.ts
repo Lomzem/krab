@@ -1003,32 +1003,35 @@ const deleteStorage = (page: Page) =>
       })
   );
 
-test('a failed save offers Retry and Dismiss until one is chosen, and Retry saves the drop once storage works again', async ({
+const recovery = (page: Page) =>
+  page.getByRole('region', { name: 'Unsaved drops' });
+
+test('closing the unsaved drop review keeps Retry until the original drop saves', async ({
   page
 }) => {
-  const failedSave = toastOf(page).filter({ hasText: "Couldn't save" });
+  const failedSave = recovery(page);
   const retry = failedSave.getByRole('button', { name: 'Retry' });
-  const failDrop = async () => {
-    await page.getByRole('button', { name: 'Drop pot' }).click();
-    await expect
-      .poll(async () => {
-        await page.clock.runFor(0);
-        return failedSave.count();
-      })
-      .toBe(1);
-    await page.mouse.move(0, 0);
-    await page.clock.runFor(60_000);
-    await expect(retry).toBeVisible();
-  };
+  const review = failedSave.getByRole('button', { name: 'Review' });
+  const ask = page.getByRole('alertdialog', { name: 'Unsaved drop' });
 
   await openWithPausedClock(page);
   await openNewerStorageVersion(page);
-
-  await failDrop();
-  await failedSave.getByRole('button', { name: 'Dismiss' }).click();
-  await expect(toastOf(page)).toBeHidden();
-
-  await failDrop();
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await shownOnceStored(page, failedSave);
+  await page.clock.runFor(60_000);
+  await expect(retry).toBeVisible();
+  await review.click();
+  await expect(
+    ask.getByRole('button', { name: 'Keep for retry' })
+  ).toBeFocused();
+  await expect(ask).toContainText('No position');
+  await expect(ask).toContainText('Reloading');
+  await page.keyboard.press('Escape');
+  await expect(review).toBeFocused();
+  await expect(retry).toBeVisible();
+  await review.click();
+  await ask.getByRole('button', { name: 'Keep for retry' }).click();
+  await expect(review).toBeFocused();
   await deleteStorage(page);
   await retry.click();
   await expect
@@ -1049,9 +1052,7 @@ test('a drop that stops on an unexpected storage error offers Retry with Drop us
   page
 }) => {
   const drop = page.getByRole('button', { name: 'Drop pot' });
-  const failedSave = toastOf(page).filter({
-    hasText: "Couldn't save the drop"
-  });
+  const failedSave = recovery(page);
   const retry = failedSave.getByRole('button', { name: 'Retry' });
   const saved = toastOf(page).filter({ hasText: 'Pot 1 dropped' });
   const shownAfterStorageSettles = async (toast: Locator) => {
@@ -1073,7 +1074,10 @@ test('a drop that stops on an unexpected storage error offers Retry with Drop us
   await drop.click({ trial: true });
 
   await retry.click();
-  await shownAfterStorageSettles(failedSave);
+  await shownAfterStorageSettles(
+    toastOf(page).filter({ hasText: "Couldn't save Pot" })
+  );
+  await expect(retry).toBeEnabled();
   expect(await storedDrops(page)).toBe(0);
 
   await failStorage(page, null);
@@ -1106,12 +1110,10 @@ const openWithHeldFixesAndFaults = async (page: Page) => {
   await deliverFix(page, FIRST_FIX, PAUSED);
 };
 
-test("a failed drop's Retry comes back after a later drop's toast ends, and Retry saves it once at its own tap time and position", async ({
+test("a failed drop's Retry stays visible during a later drop's toast, and Retry saves it once at its own tap time and position", async ({
   page
 }) => {
-  const failedSave = toastOf(page).filter({
-    hasText: "Couldn't save the drop"
-  });
+  const failedSave = recovery(page);
   await openWithHeldFixesAndFaults(page);
 
   await failStorage(page, 'writes');
@@ -1130,7 +1132,8 @@ test("a failed drop's Retry comes back after a later drop's toast ends, and Retr
     page,
     toastOf(page).filter({ hasText: 'Net 1 dropped' })
   );
-  await expect(failedSave).toHaveCount(0);
+  await expect(failedSave).toContainText('1 unsaved');
+  await expect(failedSave).toContainText('Pot');
 
   await page.clock.runFor(8000);
   await failedSave.getByRole('button', { name: 'Retry' }).click();
@@ -1156,42 +1159,46 @@ test("a failed drop's Retry comes back after a later drop's toast ends, and Retr
 test('two failed drops share one Retry that saves the oldest, then offers the other', async ({
   page
 }) => {
-  const failedSave = (text: string) => toastOf(page).filter({ hasText: text });
+  const failedSave = (text: string) => recovery(page).filter({ hasText: text });
   await openWithHeldFixesAndFaults(page);
 
   await failStorage(page, 'writes');
   const dropPot = page.getByRole('button', { name: 'Drop pot' });
   await dropPot.click();
-  await shownOnceStored(page, failedSave("Couldn't save the drop"));
+  await shownOnceStored(page, failedSave('1 unsaved'));
   await page.clock.runFor(1000);
   await dropPot.click();
-  await shownOnceStored(page, failedSave("Couldn't save 2 drops"));
+  await shownOnceStored(page, failedSave('2 unsaved'));
 
   await failStorage(page, null);
-  await failedSave("Couldn't save 2 drops")
-    .getByRole('button', { name: 'Retry' })
-    .focus();
+  await failedSave('2 unsaved').getByRole('button', { name: 'Retry' }).focus();
   await page.keyboard.press('Enter');
-  await shownOnceStored(page, failedSave('Pot 1 dropped'));
+  await shownOnceStored(
+    page,
+    toastOf(page).filter({ hasText: 'Pot 1 dropped' })
+  );
   expect(await storedPlacements(page)).toEqual([
     { kind: 'pot', placedAt: PAUSED.getTime(), lat: FIRST_FIX.latitude }
   ]);
 
   await page.clock.runFor(8000);
-  await expect(failedSave("Couldn't save the drop")).toBeVisible();
-  await failedSave("Couldn't save the drop")
-    .getByRole('button', { name: 'Dismiss' })
-    .click();
+  await expect(failedSave('1 unsaved')).toBeVisible();
+  await failedSave('1 unsaved').getByRole('button', { name: 'Review' }).click();
+  const ask = page.getByRole('alertdialog', { name: 'Unsaved drop' });
+  await expect(ask).toContainText('Position captured');
+  await expect(ask).toContainText(/:00:01/);
+  await ask.getByRole('button', { name: 'Discard drop' }).click();
+  await expect(ask).toBeHidden();
+  await expect(recovery(page)).toBeHidden();
+  await expect(dropPot).toBeFocused();
   await expect(toastOf(page)).toBeHidden();
   expect(await storedDrops(page)).toBe(1);
 });
 
-test("ending the trip retires a failed drop's Retry so it never saves into the next trip, and the Trip ended notice expires after exactly 4 seconds", async ({
+test('explicitly discarding an unsaved drop when ending the trip retires Retry so it never saves into the next trip, and the Trip ended notice expires after exactly 4 seconds', async ({
   page
 }) => {
-  const failedSave = toastOf(page).filter({
-    hasText: "Couldn't save the drop"
-  });
+  const failedSave = recovery(page);
   await openWithHeldFixesAndFaults(page);
   const dropPot = page.getByRole('button', { name: 'Drop pot' });
   await dropPot.click();
@@ -1209,8 +1216,17 @@ test("ending the trip retires a failed drop's Retry so it never saves into the n
   const confirmation = page.getByRole('alertdialog', { name: 'End trip?' });
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await page.getByRole('button', { name: 'End trip' }).click();
+  await expect(confirmation).toContainText('1 unsaved drop');
+  await expect(confirmation).toContainText('Position captured');
+  await expect(confirmation).toContainText('Keep going to retry');
+  await expect(
+    confirmation.getByRole('button', { name: 'End trip', exact: true })
+  ).toHaveCount(0);
+  const discard = confirmation.getByRole('button', {
+    name: 'Discard and end trip'
+  });
   await holdStorage(page);
-  await confirmation.getByRole('button', { name: 'End trip' }).click();
+  await discard.click();
   await expect(
     confirmation.getByRole('button', { name: 'Keep trip going' })
   ).toHaveAttribute('aria-disabled', 'true');
@@ -1234,9 +1250,7 @@ test("ending the trip retires a failed drop's Retry so it never saves into the n
 test("End trip waits while a failed drop's Retry is saving, so the retried drop stays in its trip", async ({
   page
 }) => {
-  const failedSave = toastOf(page).filter({
-    hasText: "Couldn't save the drop"
-  });
+  const failedSave = recovery(page);
   await openWithHeldFixesAndFaults(page);
   const dropPot = page.getByRole('button', { name: 'Drop pot' });
   await dropPot.click();
@@ -1251,19 +1265,39 @@ test("End trip waits while a failed drop's Retry is saving, so the retried drop 
   await shownOnceStored(page, failedSave);
   await failStorage(page, null);
 
-  const confirmEnd = page
-    .getByRole('alertdialog')
-    .getByRole('button', { name: 'End trip' });
-  await holdStorage(page);
-  await failedSave.getByRole('button', { name: 'Retry' }).click();
+  const confirmation = page.getByRole('alertdialog', { name: 'End trip?' });
+  const end = page.getByRole('main').getByRole('button', { name: 'End trip' });
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-  await page.getByRole('button', { name: 'End trip' }).click();
-  await confirmEnd.click();
+  await end.click();
+  await expect(
+    confirmation.getByRole('button', { name: 'Keep trip going' })
+  ).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(end).toBeFocused();
+
+  await holdStorage(page);
+  const retry = failedSave.getByRole('button', { name: 'Retry' });
+  await retry.click();
+  await expect(failedSave).toContainText('Retrying');
+  await expect(retry).toBeDisabled();
+  await expect(
+    failedSave.getByRole('button', { name: 'Review' })
+  ).toBeDisabled();
+  await expect(end).toBeDisabled();
+  await expect(confirmation).toBeHidden();
+  await expect(page.getByRole('main')).toContainText('1 in the water');
   await releaseStorage(page);
-  await expect(toastOf(page)).toContainText('Pot 2 dropped');
-  await expect(confirmEnd).toBeVisible();
+  await shownOnceStored(
+    page,
+    toastOf(page).filter({ hasText: 'Pot 2 dropped' })
+  );
+  await expect(failedSave).toBeHidden();
   expect(await storedDrops(page)).toBe(2);
 
-  await confirmEnd.click();
+  await end.click();
+  await expect(confirmation).toContainText('2 uncollected');
+  await confirmation
+    .getByRole('button', { name: 'End trip', exact: true })
+    .click();
   await expect(toastOf(page)).toContainText('Trip ended');
 });

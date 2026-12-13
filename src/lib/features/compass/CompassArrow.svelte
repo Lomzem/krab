@@ -9,7 +9,7 @@
   const CAPTIONS: Record<CompassState['kind'], string> = {
     usable: 'Compass on',
     off: 'Turn on compass',
-    waiting: 'Paused',
+    waiting: 'North up · Retry',
     starting: 'Starting',
     calibrating: 'Compass needs calibrating',
     unavailable: 'No compass'
@@ -47,13 +47,13 @@
 </script>
 
 <Button
-  class={`grid flex-none touch-manipulation grid-cols-[auto_auto] items-center gap-x-3 ${FOCUS}`}
+  class={`flex max-w-full flex-none touch-manipulation flex-wrap items-center justify-end gap-x-3 ${FOCUS}`}
   aria-describedby={descriptionId}
   onclick={ontoggle}
 >
   <span
     class={[
-      'row-span-2 grid size-11 place-items-center rounded-full border',
+      'grid size-11 place-items-center rounded-full border',
       compass.kind === 'usable'
         ? 'border-primary bg-primary text-primary-foreground'
         : 'border-input bg-card text-foreground'
@@ -61,10 +61,12 @@
   >
     <BearingArrow degrees={shown} />
   </span>
-  {@render beside()}
-  <span
-    class="col-start-2 max-w-32 justify-self-end text-right text-xs leading-tight font-medium text-muted-foreground"
-    >{CAPTIONS[compass.kind]}</span
-  >
+  <span class="grid min-w-24 justify-items-end text-right">
+    {@render beside()}
+    <span
+      class="max-w-32 text-xs leading-tight font-medium text-muted-foreground"
+      >{CAPTIONS[compass.kind]}</span
+    >
+  </span>
   <span hidden id={descriptionId}>{description}</span>
 </Button>

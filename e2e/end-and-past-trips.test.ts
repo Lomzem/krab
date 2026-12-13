@@ -99,7 +99,9 @@ const leaveOutCoordinates = async (ask: Locator) => {
   expect(await boxes(), 'toggling coordinates moves no controls').toEqual(
     before
   );
-  await expect(ask).toHaveAccessibleDescription('Leave out coordinates');
+  await expect(ask).toHaveAccessibleDescription(
+    'GPS columns omitted Notes and other text remain Text can reveal locations Leave out coordinates'
+  );
 };
 
 test('Export CSV downloads active and ended trips offline only after confirming the locations, and can leave out coordinates for that download', async ({
@@ -117,8 +119,14 @@ test('Export CSV downloads active and ended trips offline only after confirming 
   await dropOf(page, 'Pot', 'Pot 1');
   await tab(page, 'Past trips').click();
   await expect(open).toBeVisible();
-  await endTheTrip(page, '1 still in the water');
+  await endTheTrip(page, '1 uncollected');
   await tab(page, 'Map').click();
+  await page.getByRole('button', { name: 'Next drop', exact: true }).click();
+  const setup = page.getByRole('dialog');
+  await setup.getByRole('button', { name: 'Add notes' }).click();
+  await setup.getByLabel('Notes', { exact: true }).fill('Fictional Cove');
+  await setup.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(setup).toBeHidden();
   await dropOf(page, 'Net', 'Net 1');
   await tab(page, 'Past trips').click();
   await context.setOffline(true);
@@ -133,7 +141,7 @@ test('Export CSV downloads active and ended trips offline only after confirming 
   });
   await open.click();
   await expect(ask).toHaveAccessibleDescription(
-    'Includes saved drop locations Leave out coordinates'
+    'GPS columns included Notes and other text remain Text can reveal locations Leave out coordinates'
   );
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(open).toBeFocused();
@@ -169,6 +177,7 @@ test('Export CSV downloads active and ended trips offline only after confirming 
     .split('\r\n');
   expect(bareLines).toHaveLength(3);
   expect(bareLines[0]).toContain(',status,no_position,bait,');
+  expect(bareLines.join()).toContain('Fictional Cove');
   expect(bareLines.join()).not.toMatch(/47\.12|128\.65|accuracy|latitude/);
   await open.click();
   await expect(ask.getByRole('checkbox')).not.toBeChecked();
@@ -219,7 +228,7 @@ test('a trip moved overnight keeps its first date, counts only recorded catches 
   await collect('Pot 3');
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
-  await endTheTrip(page, '1 still in the water');
+  await endTheTrip(page, '1 uncollected');
   await tab(page, 'Map').click();
   await dropOf(page, 'Net', 'Net 1');
   await context.setOffline(true);
@@ -236,7 +245,7 @@ test('a trip moved overnight keeps its first date, counts only recorded catches 
   ).toHaveCount(0);
   await open.click();
   await expect(ask).toHaveAccessibleDescription(
-    'Includes saved drop locations Leave out coordinates'
+    'GPS columns included Notes and other text remain Text can reveal locations Leave out coordinates'
   );
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(open).toBeFocused();
@@ -280,7 +289,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await page.getByRole('button', { name: 'Drop net' }).click();
   await page.getByRole('button', { name: 'Save without position' }).click();
   await expect(toastOf(page)).toContainText('Net 2 dropped');
-  await endTheTrip(page, '2 still in the water');
+  await endTheTrip(page, '2 uncollected');
   await tab(page, 'Past trips').click();
   const pastTrip = main.getByRole('button', { name: new RegExp(TRIP_DATE) });
   await expect(pastTrip).toHaveAccessibleName(
@@ -409,7 +418,7 @@ test('a past trip over two days opens on All, and Last day and Earlier days narr
   await dropPotAt(page, 0, 'Pot 1');
   await page.clock.fastForward('30:00');
   await dropPotAt(page, 0.0005, 'Pot 2');
-  await endTheTrip(page, '2 still in the water');
+  await endTheTrip(page, '2 uncollected');
 
   await tab(page, 'Past trips').click();
   await main
@@ -520,7 +529,7 @@ test('past trips show what was just written even while storage reads fail, and h
   await dropOf(page, 'Pot', 'Pot 1');
 
   await failStorage(page, 'reads');
-  await endTheTrip(page, '1 still in the water');
+  await endTheTrip(page, '1 uncollected');
   await tab(page, 'Past trips').click();
   await expect(pastTrip).toBeVisible();
   await pastTrip.click();
@@ -558,11 +567,23 @@ test('ending a trip with gear in the water says it is kept in Past trips and Vie
   await tab(page, 'Gear').click();
   await main.getByRole('button', { name: 'End trip' }).click();
   await expect(ask).toHaveAccessibleDescription(
-    '1 still in the water Kept in Past trips'
+    '1 uncollected Show names No collection in Past trips'
   );
+  await expect(
+    ask.getByRole('button', { name: 'Keep trip going' })
+  ).toBeFocused();
+  const names = ask.getByRole('button', { name: /1 uncollected/ });
+  await expect(names).toHaveAttribute('aria-expanded', 'false');
+  await expect(ask.getByRole('listitem')).toHaveCount(0);
+  await names.click();
+  await expect(names).toHaveAttribute('aria-expanded', 'true');
+  await expect(ask.getByRole('listitem')).toHaveText(['Net 1']);
+  await names.click();
+  await expect(ask.getByRole('listitem')).toHaveCount(0);
   await ask.getByRole('button', { name: 'End trip' }).click();
   await expect(ask).toBeHidden();
-  await expect(main).toContainText('Nothing in the water');
+  await expect(main).toContainText('1 uncollected');
+  await expect(main).not.toContainText('Nothing in the water');
   await expect(viewEnded).toBeVisible();
   await expectAccessibleInBothThemes(page);
 
@@ -612,12 +633,12 @@ test('two past trips on the same day show their start times, and Delete trip nam
   await expect(page.getByText('Finding position')).toBeHidden();
   await dropOf(page, 'Pot', 'Pot 1');
   await dropOf(page, 'Net', 'Net 1');
-  await endTheTrip(page, '2 still in the water');
+  await endTheTrip(page, '2 uncollected');
 
   await page.clock.fastForward('05:45:00');
   await tab(page, 'Map').click();
   await dropOf(page, 'Pot', 'Pot 1');
-  await endTheTrip(page, '1 still in the water');
+  await endTheTrip(page, '1 uncollected');
 
   await tab(page, 'Past trips').click();
   const afternoon = main.getByRole('button', {

@@ -1,9 +1,16 @@
-import { Effect, Result } from 'effect';
+import { Effect, Exit, Result } from 'effect';
 import type { TripSync } from '#lib/features/trip/index.js';
-import { readSetting, writeSetting } from '#lib/shared/local-setting.js';
+import {
+  accountChanged,
+  accountMarker,
+  clearAttempt,
+  consumeAttempt,
+  remember,
+  rememberedEmail,
+  socialReturn
+} from './account';
 import {
   clerkAuth,
-  takeSocialReturn,
   type Provider,
   type AuthFailed,
   type AuthProblem,
@@ -14,7 +21,15 @@ import { convexTransport } from './convex';
 import { SyncEngine, type EngineState, type SyncPhase } from './engine';
 import { syncFailed, type SyncTransport } from './transport';
 
-const SIGNED_IN = 'krab-cloud-sync';
+type Session =
+  | 'anonymous'
+  | 'checking'
+  | 'no-session'
+  | 'remembered'
+  | 'verified'
+  | 'expired'
+  | 'leaving'
+  | 'retry';
 
 export type CloudStatus =
   | { kind: 'unconfigured' }
@@ -26,8 +41,6 @@ export type CloudConfig = { clerkKey: string; convexUrl: string };
 export type CloudParts = {
   auth: CloudAuth;
   transport: SyncTransport;
-  remembered: () => string | null;
-  remember: (email: string | null) => void;
 };
 
 const present = (value: string | undefined) =>
@@ -41,11 +54,7 @@ export const cloudConfig = (): CloudConfig | null => {
 
 const browserParts = (config: CloudConfig): CloudParts => ({
   auth: clerkAuth(config.clerkKey),
-  transport: convexTransport(config.convexUrl),
-  remembered: () => readSetting(SIGNED_IN),
-  remember: (email) => {
-    writeSetting(SIGNED_IN, email ?? '');
-  }
+  transport: convexTransport(config.convexUrl)
 });
 
 const timers = {
@@ -62,12 +71,35 @@ const resultOf = <A, E>(effect: Effect.Effect<A, E>) =>
 export class CloudSync {
   status = $state.raw<CloudStatus>({ kind: 'unconfigured' });
   readonly providers: readonly Provider[];
-  readonly returningProvider: Provider | null;
+  #callback: ReturnType<typeof socialReturn>;
+  #session = $state<Session>('anonymous');
+  #marker = '';
+  #generation = new AbortController();
+  #checking: Promise<void> | null = null;
+
+  get returningProvider() {
+    return this.#callback?.provider ?? null;
+  }
+  get checking() {
+    return this.#session === 'checking';
+  }
+  get noSession() {
+    return this.#session === 'no-session';
+  }
+  get rememberedOnly() {
+    return this.#session === 'remembered';
+  }
+  get expired() {
+    return this.#session === 'expired';
+  }
+  get signOutFailed() {
+    return this.#session === 'retry';
+  }
+
   readonly #parts: CloudParts | null;
   readonly #trips: TripSync;
   readonly #engine: SyncEngine | null;
   #pending = 0;
-  #restored = false;
 
   constructor(trips: TripSync, parts: CloudParts | null) {
     this.#trips = trips;
@@ -79,12 +111,8 @@ export class CloudSync {
     if (parts && import.meta.env.PUBLIC_FACEBOOK_SIGN_IN === 'true')
       providers.push('facebook');
     this.providers = providers;
-    this.returningProvider = takeSocialReturn(providers);
-    if (!parts) return;
-    const email = parts.remembered();
-    this.status = email
-      ? { kind: 'signed-in', email, phase: 'syncing', pending: 0 }
-      : { kind: 'signed-out' };
+    this.#callback = parts && socialReturn(providers);
+    if (parts) this.#follow(accountMarker());
   }
 
   static fromEnv(trips: TripSync) {
@@ -93,12 +121,25 @@ export class CloudSync {
   }
 
   #engineFor(parts: CloudParts) {
+    const connected = () => this.#marker === accountMarker();
+    const stopped = Effect.fail(syncFailed('unauthorized'));
     return new SyncEngine({
       trips: this.#trips,
-      transport: parts.transport,
-      token: () =>
-        Effect.mapError(parts.auth.getToken(), (failure) =>
-          syncFailed(failure.problem === 'offline' ? 'offline' : 'failed')
+      transport: {
+        pull: (...args) =>
+          connected() ? parts.transport.pull(...args) : stopped,
+        push: (...args) =>
+          connected() ? parts.transport.push(...args) : stopped
+      },
+      token: (userId) =>
+        parts.auth.getToken(userId).pipe(
+          Effect.mapError((failure) =>
+            syncFailed(failure.problem === 'offline' ? 'offline' : 'failed')
+          ),
+          Effect.map((token) => {
+            if (token === null && connected()) this.#pause('error');
+            return token;
+          })
         ),
       timers,
       random: Math.random,
@@ -112,53 +153,130 @@ export class CloudSync {
   #show(state: EngineState) {
     this.#pending = state.pending;
     const status = this.status;
-    if (status.kind !== 'signed-in') return;
+    if (this.#session !== 'verified' || status.kind !== 'signed-in') return;
     this.status = { ...status, phase: state.phase, pending: state.pending };
   }
 
+  #invalidate() {
+    this.#generation.abort();
+    this.#generation = new AbortController();
+    this.#engine?.stop();
+    this.#checking = null;
+  }
+
+  #current(generation: AbortController) {
+    return !generation.signal.aborted && this.#marker === accountMarker();
+  }
+
+  #follow(marker: string) {
+    this.#invalidate();
+    this.#marker = marker;
+    this.#session = 'anonymous';
+    this.status = { kind: 'signed-out' };
+    if (marker.startsWith('leaving:')) this.#session = 'retry';
+    if (marker === 'expired') this.#session = 'expired';
+    if (marker === 'legacy' || marker.startsWith('active:')) {
+      this.#session = 'checking';
+      this.status = {
+        kind: 'signed-in',
+        email: rememberedEmail(),
+        phase: 'syncing',
+        pending: this.#pending
+      };
+    }
+  }
+
   connect() {
-    if (this.status.kind === 'signed-in') void this.#restore();
+    if (!this.#parts) return () => undefined;
+    this.openAccount();
     const resume = () => {
       if (document.visibilityState !== 'visible') return;
-      if (!this.#restored && this.status.kind === 'signed-in') {
-        void this.#restore();
-        return;
-      }
+      this.openAccount();
       void this.#engine?.resumed();
     };
+    const changed = (event: StorageEvent) => {
+      if (accountChanged(event.key)) this.openAccount();
+    };
+    window.addEventListener('storage', changed);
     window.addEventListener('online', resume);
     document.addEventListener('visibilitychange', resume);
     return () => {
+      window.removeEventListener('storage', changed);
       window.removeEventListener('online', resume);
       document.removeEventListener('visibilitychange', resume);
-      this.#engine?.stop();
+      this.#follow(this.#marker);
     };
   }
 
-  async #restore() {
+  openAccount(force = false) {
+    if (!this.#parts) return;
+    const marker = accountMarker();
+    if (this.#marker !== marker) {
+      this.#callback = null;
+      this.#follow(marker);
+    }
+    if (this.#callback || this.signOutFailed || this.#session === 'leaving')
+      return;
+    if (this.checking || this.rememberedOnly || force) void this.#check();
+  }
+
+  #check() {
+    if (this.#checking) return this.#checking;
+    this.#engine?.stop();
+    this.#session = 'checking';
+    const checking = this.#restore(this.#generation).finally(() => {
+      if (this.#checking === checking) this.#checking = null;
+    });
+    this.#checking = checking;
+    return checking;
+  }
+
+  #pause(phase: 'offline' | 'error') {
+    this.#engine?.stop();
+    if (this.status.kind !== 'signed-in') {
+      this.#session = 'anonymous';
+      return;
+    }
+    this.#session = 'remembered';
+    this.status = { ...this.status, phase };
+  }
+
+  async #restore(generation: AbortController) {
     const parts = this.#parts;
     if (!parts) return;
     const restored = await resultOf(parts.auth.restoreSession());
-    const status = this.status;
-    if (status.kind !== 'signed-in') return;
+    if (!this.#current(generation)) return;
     if (Result.isFailure(restored)) {
-      this.status = {
-        ...status,
-        phase: restored.failure.problem === 'offline' ? 'offline' : 'error'
-      };
+      this.#pause(restored.failure.problem === 'offline' ? 'offline' : 'error');
       return;
     }
-    if (!restored.success) {
-      parts.remember(null);
-      this.status = { kind: 'signed-out' };
+    const identity = restored.success;
+    if (!identity && this.status.kind === 'signed-out') {
+      this.#session = this.#marker === 'expired' ? 'expired' : 'no-session';
       return;
     }
-    this.#begin(restored.success.userId, restored.success.email);
+    if (
+      !identity ||
+      (this.#marker.startsWith('active:') &&
+        this.#marker.split(':')[2] !== identity.userId)
+    ) {
+      remember('expired');
+      this.#follow('expired');
+      return;
+    }
+    this.#begin(identity);
   }
 
-  #begin(userId: string, email: string) {
-    this.#restored = true;
-    this.#parts?.remember(email);
+  #begin({ userId, email }: Identity) {
+    this.#session = 'verified';
+    this.#callback = null;
+    if (!this.#marker.startsWith('active:')) {
+      const marker = `active:${crypto.randomUUID()}:${userId}`;
+      remember(marker, email);
+      this.#marker = accountMarker();
+    } else if (email !== rememberedEmail()) {
+      remember(this.#marker, email);
+    }
     this.status = {
       kind: 'signed-in',
       email,
@@ -177,37 +295,34 @@ export class CloudSync {
   }
 
   syncNow() {
-    if (!this.#restored && this.status.kind === 'signed-in') {
-      return this.#restore();
-    }
+    if (this.checking || this.rememberedOnly) return this.#check();
     return this.#engine?.syncNow() ?? Promise.resolve();
   }
 
   async sendCode(email: string): Promise<AuthProblem | null> {
     if (!this.#parts) return 'failed';
-    const sent = await resultOf(this.#parts.auth.sendCode(email));
-    return Result.isFailure(sent) ? sent.failure.problem : null;
+    return this.#signIn(this.#parts.auth.sendCode(email));
   }
 
   async startSocial(provider: Provider): Promise<AuthProblem | null> {
-    if (
-      !this.providers.includes(provider) ||
-      !this.#parts ||
-      this.status.kind !== 'signed-out'
-    )
-      return 'failed';
-    const result = await resultOf(this.#parts.auth.startSocial(provider));
-    return Result.isFailure(result) ? result.failure.problem : null;
+    if (!this.providers.includes(provider) || !this.#parts) return 'failed';
+    return this.#signIn(this.#parts.auth.startSocial(provider));
   }
 
   async finishSocial(): Promise<AuthProblem | null> {
-    if (
-      !this.returningProvider ||
-      !this.#parts ||
-      this.status.kind !== 'signed-out'
-    )
+    const callback = this.#callback;
+    if (!callback || !this.#parts || this.signOutFailed) return 'failed';
+    const generation = this.#generation;
+    const taken = await consumeAttempt(callback.provider, callback.marker);
+    if (!this.#current(generation) || !taken) {
+      this.#callback = null;
       return 'failed';
-    return this.#signIn(this.#parts.auth.finishSocial());
+    }
+    const result = await this.#signIn(
+      this.#parts.auth.finishSocial(callback.provider)
+    );
+    this.#callback = null;
+    return result;
   }
 
   async verifyCode(code: string): Promise<AuthProblem | null> {
@@ -216,22 +331,53 @@ export class CloudSync {
   }
 
   async #signIn(
-    attempt: Effect.Effect<Identity, AuthFailed>
+    attempt: Effect.Effect<Identity | null, AuthFailed>
   ): Promise<AuthProblem | null> {
-    const verified = await resultOf(attempt);
+    if (
+      this.status.kind !== 'signed-out' ||
+      this.signOutFailed ||
+      this.#session === 'leaving'
+    )
+      return 'failed';
+    this.#invalidate();
+    const generation = this.#generation;
+    const exit = await Effect.runPromiseExit(
+      Effect.result(attempt),
+      generation
+    );
+    if (!this.#current(generation) || Exit.isFailure(exit)) return 'failed';
+    const verified = exit.value;
     if (Result.isFailure(verified)) return verified.failure.problem;
-    this.#begin(verified.success.userId, verified.success.email);
+    if (verified.success) this.#begin(verified.success);
     return null;
   }
 
   async signOut() {
     const parts = this.#parts;
-    if (!parts) return;
-    this.#engine?.stop();
-    this.#restored = false;
-    parts.remember(null);
+    if (!parts || this.#session === 'leaving') return;
+    this.#invalidate();
+    this.#callback = null;
+    clearAttempt();
+    this.#session = 'leaving';
     this.status = { kind: 'signed-out' };
-    await resultOf(parts.auth.signOut());
-    await resultOf(this.#trips.resetSyncState(null));
+    const generation = this.#generation;
+    const id = crypto.randomUUID();
+    const stored = remember(`leaving:${id}`);
+    this.#marker = accountMarker();
+    const [signedOut, reset] = await Promise.all([
+      resultOf(parts.auth.signOut()),
+      resultOf(this.#trips.resetSyncState(null))
+    ]);
+    if (!this.#current(generation)) return;
+    if (
+      !stored ||
+      Result.isFailure(signedOut) ||
+      Result.isFailure(reset) ||
+      !remember(`out:${id}`)
+    ) {
+      this.#session = 'retry';
+      return;
+    }
+    this.#follow(accountMarker());
   }
 }

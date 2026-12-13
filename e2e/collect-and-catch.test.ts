@@ -78,11 +78,15 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
     'Dungeness kept: not recorded'
   );
   await expect(step('Done')).toBeVisible();
+  await expect(sheet.getByText('Not recorded', { exact: true })).toBeVisible();
   await expectAccessibleInBothThemes(page);
 
   await step('One more Dungeness kept').click();
   await expect(step('Done')).toHaveCount(0);
   await expect(step('Save catch')).toBeVisible();
+  await expect(sheet.getByText('1 kept · 0 released')).toBeInViewport({
+    ratio: 1
+  });
   await page.keyboard.press('Escape');
   await page
     .getByRole('alertdialog')
@@ -116,7 +120,15 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
   await expect(countOf(page, 'Rock released')).toContainText(
     'Rock released: 0'
   );
-  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
+  await expect(sheet.getByText('5 kept · 1 released')).toBeVisible();
+  const save = step('Save catch');
+  const ready = await save.boundingBox();
+  await holdStorage(page);
+  await save.click();
+  await expect(save.getByText('Saving…')).toBeVisible();
+  await expect(save).toBeFocused();
+  expect(await save.boundingBox()).toEqual(ready);
+  await releaseStorage(page);
   await expect(sheet).toBeHidden();
   await expect(collectedRow(page, 'Pot 1')).toBeFocused();
   await expect
@@ -238,6 +250,11 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
   await dropAgain.click();
   await expect(rock).toBeDisabled();
   await expect(counts.getByRole('button', { name: 'Released' })).toBeDisabled();
+  await expect(
+    sheet
+      .getByRole('button', { name: 'Save', exact: true })
+      .getByText('Saving…')
+  ).toBeVisible();
   expect(await opacity()).toBeLessThan(editable);
   await expect(bait).toBeDisabled();
   await releaseStorage(page);
@@ -432,6 +449,7 @@ test('rapid taps on Kept and Released count every tap once, and neither those ta
     nothing.evaluate((button) => getComputedStyle(button).backgroundColor);
   const unapplied = await fill();
   await nothing.tap();
+  await expect(sheet.getByText('0 kept · 0 released')).toBeVisible();
   await expect(countOf(page, 'Dungeness kept')).toContainText(
     'Dungeness kept: 0'
   );
@@ -445,6 +463,7 @@ test('rapid taps on Kept and Released count every tap once, and neither those ta
   await expect.poll(fill).not.toBe(unapplied);
 
   await step('Clear catch').tap();
+  await expect(sheet.getByText('0 kept · 0 released')).toBeHidden();
   await expect(countOf(page, 'Dungeness kept')).toContainText(
     'Dungeness kept: not recorded'
   );
@@ -506,6 +525,7 @@ test('an invalid kept count leaves its guidance and both catch actions in view',
   const check = async (value: string) => {
     await kept.fill(value);
     await kept.blur();
+    await expect(sheet.getByText(/kept · .* released/)).toBeHidden();
     for (const target of [guidance, undo, save])
       await expect(target).toBeInViewport({ ratio: 1 });
   };
@@ -641,6 +661,10 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
   await collectedRow(page, 'Pot 1').click();
   const largest = '9007199254740991';
   await kept.fill(largest);
+  await sheet.getByRole('textbox', { name: 'Rock kept' }).fill('2');
+  await expect(
+    sheet.getByText('9007199254740993 kept · 0 released')
+  ).toBeVisible();
   const oneMore = sheet.getByRole('button', {
     name: 'One more Dungeness kept'
   });

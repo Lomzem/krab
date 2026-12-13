@@ -1,6 +1,7 @@
 import { Effect } from 'effect';
 import { IDBDatabase, IDBFactory } from 'fake-indexeddb';
 import { afterEach, assert, expect, it, vi } from 'vitest';
+import { activeGear } from '#lib/features/trip/index.js';
 import { NextDrop } from './next-drop.svelte';
 import { OnWater } from './on-water.svelte';
 
@@ -194,7 +195,8 @@ it('refuses Drop again for removed gear and leaves a replacement net’s prepara
 it('uses the named preparation on Drop again and consumes it only on commit', async () => {
   phoneStorage();
   const water = await onWater();
-  water.roster.add('red', 'pot');
+  water.roster.addMany('Green\nred\nBlue', 'pot', null);
+  water.next.saveFor('Green', PREPARED);
   water.next.saveFor('Red', { ...NOTHING, depthFt: 70 });
   await water.drop('pot', 'Red');
   const first = water.trip?.drops[0];
@@ -202,13 +204,24 @@ it('uses the named preparation on Drop again and consumes it only on commit', as
   await water.collect(first.id);
 
   const next = { ...NOTHING, depthFt: 140, bait: 'herring', notes: 'west' };
-  water.next.saveFor('Red', next);
+  water.next.saveFor('Red', next, 'Red');
   abortNextTransaction();
   await water.dropAgain(first.id);
-  const failed = water.notice;
-  assert(failed?.offer.action === 'retry');
+  const failed = water.unsaved.at(0);
+  assert(failed);
+  expect(failed).toMatchObject({ name: 'Red', setup: 'herring · 140 ft' });
+  expect(await water.dropAgain(first.id)).toBe(false);
+  expect(await water.drop('pot', 'RED')).toBe(false);
+  water.dismiss(failed.key);
+  expect(await water.endTrip(water.trip.id)).toBe(false);
+  expect(water.unsaved).toEqual([failed]);
   expect(new NextDrop().detailsFor('Red')).toEqual(next);
-  await water.retry(failed.key);
+  expect(water.roster.board(null).selected?.code).toBe('red');
+  const retry = water.retry(failed.key);
+  water.roster.select('Blue');
+  await retry;
+  const gear = activeGear(water.trip, null, Date.now(), 'all');
+  expect(water.roster.board(gear).selected?.code).toBe('Blue');
   expect(water.trip.drops).toMatchObject([
     { depthFt: 70 },
     { ...next, gearId: first.gearId }
@@ -231,10 +244,10 @@ it('saves a failed drop on Retry with the details from its tap, and keeps a next
   abortNextTransaction();
 
   await water.drop('pot');
-  const unsaved = water.notice;
+  const unsaved = water.unsaved.at(0);
   expect(water.next.details).toEqual(PREPARED);
   water.next.save({ ...NOTHING, label: 'next one' });
-  assert(unsaved?.offer.action === 'retry');
+  assert(unsaved);
   await water.retry(unsaved.key);
 
   expect(water.trip?.drops).toMatchObject([PREPARED]);
