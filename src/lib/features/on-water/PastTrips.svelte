@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Button } from '@ui-sdk/svelte/button';
+  import { Checkbox } from '@ui-sdk/svelte/checkbox';
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
   import { elementRef } from '#lib/shared/element-ref.js';
   import Icon from '#lib/shared/Icon.svelte';
@@ -67,7 +68,8 @@
   } = $props();
 
   let selection = $state<PastDaySelection>('all');
-  let exportOpen = $state(false);
+  let exporting = $state<'all' | 'trip' | null>(null);
+  let coordinates = $state(true);
   let exportButton = $state<HTMLButtonElement>();
   let deleteOpen = $state(false);
   let deleting = $state(false);
@@ -80,6 +82,7 @@
   const uncollected = $derived(
     past.reduce((total, item) => total + inWaterCount(item), 0)
   );
+  const allTrips = $derived(active ? [active, ...past] : past);
   const summaries = $derived(pastTripSummaries(past));
   const summaryById = $derived(
     new Map(summaries.map((item) => [item.trip.id, item]))
@@ -138,16 +141,20 @@
   };
 
   const download = () => {
-    const csv = tripsCsv(active ? [active, ...past] : past);
+    const one = exporting === 'trip' ? trip : null;
+    const csv = tripsCsv(one ? [one] : allTrips, coordinates);
     const file = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(file);
-    link.download = 'krab-trips.csv';
+    const scope = one
+      ? `trip-${new Date(one.startedAt).toLocaleDateString('en-CA')}`
+      : 'trips';
+    link.download = `krab-${scope}${coordinates ? '' : '-no-coordinates'}.csv`;
     link.click();
     setTimeout(() => {
       URL.revokeObjectURL(link.href);
     }, 60_000);
-    exportOpen = false;
+    exporting = null;
   };
 
   const confirmDelete = async () => {
@@ -225,6 +232,32 @@
       </GearListRow>
     {/each}
   </ul>
+{/snippet}
+
+{#snippet exportCsv(scope: 'all' | 'trip')}
+  <UiButton
+    attach={elementRef<HTMLButtonElement>((element) => {
+      exportButton = element;
+    })}
+    size="compact"
+    aria-haspopup="dialog"
+    onclick={() => {
+      coordinates = true;
+      exporting = scope;
+    }}
+    ><svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      ><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
+    >Export CSV</UiButton
+  >
 {/snippet}
 
 {#snippet tripSummary(item: PastTripSummary)}
@@ -336,7 +369,8 @@
         {/if}
       </div>
     </div>
-    <div class="mt-6 flex justify-end">
+    <div class="mt-6 flex flex-wrap justify-between gap-2">
+      {@render exportCsv('trip')}
       <UiButton
         attach={elementRef<HTMLButtonElement>((element) => {
           deleteButton = element;
@@ -357,28 +391,7 @@
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h1 id={LIST_TITLE_ID} tabindex="-1" class={headingClass}>Past trips</h1>
       {#if !failed && (active || past.length > 0)}
-        <UiButton
-          attach={elementRef<HTMLButtonElement>((element) => {
-            exportButton = element;
-          })}
-          size="compact"
-          aria-haspopup="dialog"
-          onclick={() => {
-            exportOpen = true;
-          }}
-          ><svg
-            aria-hidden="true"
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            ><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
-          >Export CSV</UiButton
-        >
+        {@render exportCsv('all')}
       {/if}
     </div>
     {#if failed}
@@ -451,17 +464,36 @@
 {/if}
 
 <Confirm
-  open={exportOpen}
-  title="Download all trips"
+  open={exporting === 'all' || (exporting === 'trip' && trip !== null)}
+  title={exporting === 'trip' ? 'Download this trip' : 'Download all trips'}
   keep="Cancel"
   go="Download CSV"
+  goVariant="primary"
   onkeep={() => {
-    exportOpen = false;
+    exporting = null;
   }}
   ongo={download}
   returnFocus={() => exportButton}
 >
-  <p>Includes saved drop locations</p>
+  <p class:invisible={!coordinates}>Includes saved drop locations</p>
+  <div
+    class="relative mt-3 flex min-h-11 touch-manipulation items-center gap-3 rounded-xl bg-secondary px-3.5 py-2 font-medium has-data-checked:bg-accent has-data-checked:text-accent-foreground"
+  >
+    <Checkbox
+      class="peer absolute inset-0 size-full cursor-pointer rounded-xl {FOCUS_INSET}"
+      bind:checked={() => !coordinates, (next) => (coordinates = next !== true)}
+      aria-labelledby="export-coordinates"
+    />
+    <span id="export-coordinates" class="pointer-events-none flex-1"
+      >Leave out coordinates</span
+    >
+    <span
+      class="pointer-events-none flex size-6 items-center justify-center rounded-md border-2 border-input bg-card text-transparent peer-data-checked:border-primary peer-data-checked:bg-primary peer-data-checked:text-primary-foreground"
+      aria-hidden="true"
+    >
+      <Icon name="check" size={16} />
+    </span>
+  </div>
 </Confirm>
 
 <Confirm

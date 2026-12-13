@@ -1,3 +1,4 @@
+import { Effect } from 'effect';
 import { IDBDatabase, IDBFactory } from 'fake-indexeddb';
 import { afterEach, assert, expect, it, vi } from 'vitest';
 import { NextDrop } from './next-drop.svelte';
@@ -29,6 +30,11 @@ const phoneStorage = (entries: Record<string, string> = {}) => {
   });
   return kept;
 };
+
+const refuseWrites = () =>
+  vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+    Effect.runSync(Effect.die(new DOMException('Full', 'QuotaExceededError')));
+  });
 
 const onWater = async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
@@ -95,9 +101,10 @@ it.each(['constructor', '__proto__'])(
     expect(next.detailsFor(code)).toEqual(NOTHING);
     next.save(PREPARED);
     next.saveFor(code, NOTHING);
-    expect(JSON.parse(kept.get('krab.next-drop-gear') ?? 'null')).toEqual({
-      [code]: NOTHING
-    });
+    expect(JSON.parse(kept.get('krab.gear-roster') ?? 'null')).toHaveProperty(
+      'drafts',
+      { [code]: NOTHING }
+    );
     next.save(NOTHING);
 
     const restored = new NextDrop();
@@ -232,4 +239,47 @@ it('saves a failed drop on Retry with the details from its tap, and keeps a next
 
   expect(water.trip?.drops).toMatchObject([PREPARED]);
   expect(water.next.details).toEqual({ ...NOTHING, label: 'next one' });
+});
+
+it('keeps the saved generic draft on a refused edit or clear and accepts a retry', () => {
+  phoneStorage();
+  const next = new NextDrop();
+  next.save(PREPARED);
+  const writes = refuseWrites();
+  expect(next.save({ ...PREPARED, depthFt: 140 })).toBe(false);
+  expect(next.clear()).toBe(false);
+  expect(next.details).toEqual(PREPARED);
+  expect(new NextDrop().details).toEqual(PREPARED);
+  writes.mockRestore();
+  expect(next.clear()).toBe(true);
+  expect(new NextDrop().ready).toBe(false);
+});
+
+it('keeps Undo after refused preparation changes and still commits drops when settings fail', async () => {
+  phoneStorage();
+  const water = await onWater();
+  water.roster.add('North', 'pot');
+  water.next.saveFor('North', PREPARED);
+  await water.drop('pot', 'North');
+  const undo = undoOffer(water);
+  const writes = refuseWrites();
+  expect(water.next.saveFor('North', NOTHING)).toBe(false);
+  expect(water.next.clearFor('North')).toBe(false);
+  expect(water.roster.remove('North')).toBe(false);
+  writes.mockRestore();
+  await water.undo(undo);
+  expect(new NextDrop().detailsFor('North')).toEqual({
+    ...PREPARED,
+    label: ''
+  });
+
+  refuseWrites();
+  await water.drop('pot', 'North');
+  expect(water.trip?.drops).toMatchObject([{ ...PREPARED, label: '' }]);
+  expect(water.next.isReadyFor('North')).toBe(false);
+  await water.undo(undoOffer(water));
+  expect(water.next.detailsFor('North').bait).toBe('squid');
+  await water.drop('net');
+  expect(water.trip?.drops).toMatchObject([NOTHING]);
+  expect(undoOffer(water).name).toBe('Net 1');
 });

@@ -7,15 +7,24 @@ type BaitSource = {
   drops: readonly Pick<Drop, 'id' | 'placedAt' | 'bait'>[];
 };
 
-const baitLabel = (text: string) => text.trim().replace(/\s+/g, ' ');
+export const baitLabel = (text: string) => text.trim().replace(/\s+/g, ' ');
 
-const baitKey = (text: string) =>
+export const baitKey = (text: string) =>
   baitLabel(text.normalize('NFC')).toLowerCase();
 
 export const baitChoices = (
   trips: readonly BaitSource[],
-  editedTripId: string
+  editedTripId: string,
+  prepared: readonly string[] = []
 ): BaitChoice[] => {
+  const choices = new Map<string, BaitChoice>();
+  const add = (bait: string) => {
+    const key = baitKey(bait);
+    if (key !== '' && !choices.has(key)) {
+      choices.set(key, { key, label: baitLabel(bait) });
+    }
+  };
+  for (const bait of prepared) add(bait);
   const placements = trips
     .flatMap((trip) =>
       trip.drops.map((drop) => ({ ...drop, edited: trip.id === editedTripId }))
@@ -26,13 +35,7 @@ export const baitChoices = (
         b.placedAt - a.placedAt ||
         (a.id < b.id ? -1 : Number(a.id > b.id))
     );
-  const choices = new Map<string, BaitChoice>();
-  for (const { bait } of placements) {
-    const key = baitKey(bait);
-    if (key !== '' && !choices.has(key)) {
-      choices.set(key, { key, label: baitLabel(bait) });
-    }
-  }
+  for (const { bait } of placements) add(bait);
   return [...choices.values()];
 };
 

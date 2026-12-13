@@ -5,6 +5,7 @@
   import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import GearIcon from './GearIcon.svelte';
+  import { setupSummary } from './next-drop-prep';
 
   let {
     kind,
@@ -26,6 +27,7 @@
     onopen: (opener: HTMLElement) => void;
   } = $props();
 
+  const summary = $derived(drop ? setupSummary(drop) : '');
   const marks = {
     'in-water': 'border-action text-action',
     ready: 'border-primary-ink text-primary-ink',
@@ -72,10 +74,8 @@
           <span class="line-clamp-2 text-foreground">{drop.label}</span>
         {/if}
         {@render children()}
-        {#if drop && (drop.bait || drop.depthFt !== null)}
-          <span class="line-clamp-2">
-            {#if drop.depthFt !== null}{drop.depthFt} ft{/if}{#if drop.bait && drop.depthFt !== null}&nbsp;·&nbsp;{/if}{drop.bait}
-          </span>
+        {#if summary}
+          <span class="line-clamp-2">{summary}</span>
         {/if}
       </span>
     </span>

@@ -991,9 +991,9 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   await expect(groupWithPot6).toBeFocused();
   const mapView = map.getByRole('region', { name: 'Map view' });
   for (const key of ['ArrowRight', 'ArrowDown']) await mapView.press(key);
-  await expect(map.locator('[aria-current="true"]')).toHaveCount(0);
-  selection['selected-4-cleared-after-pan'] = await settledMarkers();
-  await capture('selected-4-cleared-after-pan');
+  await expect(groupWithPot6).toHaveAttribute('aria-current', 'true');
+  selection['selected-4-after-pan'] = await settledMarkers();
+  await capture('selected-4-after-pan');
   keep('show-on-map-selection.json', selection);
 
   await map.getByRole('button', { name: /^Filter/ }).click();
@@ -1032,7 +1032,7 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   const five = await released.evaluate(inputFit);
   const stepsAtFive = await stepsOf();
   await capture('catch-1-five-digit-released-blurred');
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toHaveCount(0);
   const [trip] = await readTrips(page);
   const pot2 = trip.gear.find(
@@ -1064,6 +1064,6 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
     rock: { kept: 0, released: 0 }
   });
   log(
-    'Six drops created through the UI 0.0012 N and 0.0004 E apart (five pots then a net) are each drawn once, alone or in a group of several, with no empty marker, while Undo shows, once settled, zoomed in, back, further out and after Show all gear (six-in-a-line.json). Show on map rings Pot 3 alone while focused and after focus moves on, then the group that holds Pot 6 and Pot 1 at one position; a keyboard pan clears the ring (show-on-map-selection.json). Dungeness released 12345 fits its unchanged field with steppers unmoved, is saved and reads back on reopening (five-digit-count.json).'
+    'Six drops created through the UI 0.0012 N and 0.0004 E apart (five pots then a net) are each drawn once, alone or in a group of several, with no empty marker, while Undo shows, once settled, zoomed in, back, further out and after Show all gear (six-in-a-line.json). Show on map rings Pot 3 alone while focused and after focus moves on, then the group that holds Pot 6 and Pot 1 at one position; a keyboard pan keeps the ring (show-on-map-selection.json). Dungeness released 12345 fits its unchanged field with steppers unmoved, is saved and reads back on reopening (five-digit-count.json).'
   );
 });

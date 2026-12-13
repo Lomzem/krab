@@ -60,6 +60,37 @@ it('ends each previous soak at relocation and counts the catch only at collectio
   ]);
 });
 
+it('leaves latitude, longitude and accuracy out of every soak when asked, keeping notes and no-position reasons', () => {
+  const moved: Drop = {
+    ...drop,
+    notes: 'Near -47.1',
+    moves: [
+      {
+        placedAt: 1000,
+        position: { lat: -47, lon: -128, accuracyM: 4 },
+        noPosition: null
+      }
+    ]
+  };
+  const unmapped: Drop = {
+    ...drop,
+    id: 'd2',
+    position: null,
+    noPosition: 'denied'
+  };
+  const csv = tripsCsv([{ ...trip, drops: [moved, unmapped] }], false);
+  const common = 't1,1970-01-01T00:00:00.000Z,,g1,Blue Star,net,2,';
+  expect(csv.split('\r\n')).toEqual([
+    'trip_id,trip_started_utc,trip_ended_utc,gear_id,gear_code,kind,gear_number,drop_id,soak_number,label,placed_utc,soak_ended_utc,status,no_position,bait,depth_ft,notes,dungeness_kept,dungeness_released,rock_kept,rock_released,unspecified_kept,unspecified_released',
+    common +
+      'd1,1,Reef,1970-01-01T00:00:01.000Z,1970-01-01T00:00:03.000Z,relocated,,Squid,0,Near -47.1,,,,,,',
+    common +
+      'd1,2,Reef,1970-01-01T00:00:03.000Z,,active,,Squid,0,Near -47.1,,,,,,',
+    common + 'd2,1,Reef,1970-01-01T00:00:03.000Z,,active,denied,Squid,0,,,,,,,',
+    ''
+  ]);
+});
+
 it('exports each soak’s bait and depth after reopening and keeps later edits on Undo', async () => {
   const idb = new IDBFactory();
   let at = 1000;

@@ -64,6 +64,8 @@
     locate = true,
     headingDeg = null,
     show,
+    selected = $bindable(null),
+    keepSelectionOnPan,
     onshown,
     label,
     face,
@@ -80,6 +82,8 @@
     locate?: boolean;
     headingDeg?: number | null;
     show: string | null;
+    selected?: string | null;
+    keepSelectionOnPan: boolean;
     onshown: () => void;
     label: (spot: Spot) => string;
     face: Snippet<[spot: Spot, selected: boolean]>;
@@ -126,7 +130,6 @@
   const foldCredits = () => {
     creditsFolded = true;
   };
-  let selected = $state<string | null>(null);
   const isSelected = (ids: string[]) =>
     selected !== null && ids.includes(selected);
   let latest: Accuracy = accuracyArea(null, 0, false);
@@ -708,7 +711,7 @@
     created.on('movestart', (event) => {
       if (!event.originalEvent) return;
       foldCredits();
-      selected = null;
+      if (!keepSelectionOnPan) selected = null;
       leaveOverview();
     });
     created.on('move', hideOffscreen);

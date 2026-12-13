@@ -21,7 +21,8 @@
 
   const ERRORS: Record<Exclude<AddRosterOutcome, 'added'>, string> = {
     empty: 'Enter a name',
-    duplicate: 'Name already used'
+    duplicate: 'Name already used',
+    failed: "Couldn't save gear"
   };
 
   let {
@@ -51,6 +52,7 @@
   let editing = $state.raw<{ index: number; draft: string } | null>(null);
   let problem = $state<Exclude<AddRosterOutcome, 'added'> | null>(null);
   let confirming = $state.raw<RosterGear | null>(null);
+  let removeFailed = $state(false);
   let confirmOpener: HTMLElement | null = null;
   let list: HTMLUListElement;
 
@@ -118,12 +120,15 @@
 
   const remove = (item: RosterGear) => {
     const index = slots.findIndex((slot) => slot.item === item);
+    if (!roster.remove(item.code)) {
+      removeFailed = true;
+      return;
+    }
     confirmOpener =
       rowAction(index + 1) ??
       rowAction(index - 1) ??
       document.getElementById('roster-add');
     confirming = null;
-    roster.remove(item.code);
   };
 
   const close = () => {
@@ -133,7 +138,12 @@
   };
 </script>
 
-{#snippet warning()}<p>Still in the water</p>{/snippet}
+{#snippet warning()}
+  {#if inWater}<p>Still in the water</p>{/if}
+  {#if removeFailed}
+    <p role="alert" class={PROBLEM}>Couldn't remove gear</p>
+  {/if}
+{/snippet}
 
 <Sheet
   {open}
@@ -202,7 +212,7 @@
             autocorrect="off"
             spellcheck={false}
             enterkeyhint={editing ? 'done' : 'next'}
-            aria-invalid={errorText ? 'true' : undefined}
+            aria-invalid={problem && problem !== 'failed' ? 'true' : undefined}
             aria-describedby={errorText ? 'roster-name-error' : undefined}
           />
           <UiButton
@@ -270,6 +280,7 @@
               onclick={(event) => {
                 if (event.currentTarget instanceof HTMLElement) {
                   confirmOpener = event.currentTarget;
+                  removeFailed = false;
                   confirming = item;
                 }
               }}
@@ -284,7 +295,7 @@
 
   <Confirm
     open={confirming !== null}
-    children={inWater ? warning : undefined}
+    children={inWater || removeFailed ? warning : undefined}
     title="Remove {confirming?.code ?? ''}?"
     keep="Keep gear"
     go="Remove"

@@ -198,7 +198,7 @@ test('visual inventory through a dense overnight trip', async ({
   expect(afterTaps).toEqual(beforeTaps);
   await capture('11b-catch-multi-digit');
   await released.fill('');
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(released).toBeFocused();
   await expect(released).toHaveAttribute('aria-invalid', 'true');
   await expect(released).toBeInViewport({ ratio: 0.99 });
@@ -210,7 +210,7 @@ test('visual inventory through a dense overnight trip', async ({
   await capture('11d-catch-nothing-caught');
   await kept.fill('1');
   await released.fill('1');
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
   await gear.scrollIntoViewIfNeeded();
   await capture('12-collected-and-long-label');

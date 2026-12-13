@@ -7,7 +7,7 @@ import {
 } from './format';
 import type { LatLon } from '#lib/shared/lat-lon.js';
 import { bearingDeg, distanceFt, metresToFeet } from './geo';
-import { catchText, totalCatch } from './catch';
+import { catchText, NOTHING_CAUGHT, sameCatch, totalCatch } from './catch';
 import { isInWater } from './gear';
 import { gearName } from './rules';
 import type { Drop, Gear, Position, Trip } from './types';
@@ -255,7 +255,10 @@ const latestDrop = (trip: Trip) =>
   Math.max(trip.startedAt, ...trip.drops.map((drop) => drop.placedAt));
 
 const earliestDrop = (trip: Trip) =>
-  Math.min(latestDrop(trip), ...trip.drops.map((drop) => drop.placedAt));
+  Math.min(
+    latestDrop(trip),
+    ...trip.drops.map((drop) => drop.moves?.[0]?.placedAt ?? drop.placedAt)
+  );
 
 const tripSpan = (trip: Trip) => ({
   first: earliestDrop(trip),
@@ -312,8 +315,17 @@ export type PastTripSummary = {
 };
 
 const tripCatch = (trip: Trip) => {
-  const total = totalCatch(trip.drops.map((drop) => drop.catch));
-  return total && catchText(total);
+  const collected = trip.drops.flatMap((drop) =>
+    drop.collectedAt === null ? [] : [drop.catch]
+  );
+  const total = totalCatch(collected);
+  if (!total) return collected.length === 0 ? null : catchText(null);
+  const recorded = collected.filter(Boolean).length;
+  if (recorded === collected.length) return catchText(total);
+  const coverage = `${String(recorded)}/${String(collected.length)} recorded`;
+  return sameCatch(total, NOTHING_CAUGHT)
+    ? coverage
+    : `${coverage}: ${catchText(total)}`;
 };
 
 export const pastTripSummaries = (

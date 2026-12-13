@@ -1,10 +1,12 @@
 import type { Locator, Page } from '@playwright/test';
 import { animationsSettled } from './settled';
 import {
+  crabs,
   expect,
   holdStorage,
   releaseStorage,
   storedBaits,
+  storedCollections,
   storedDrops,
   test,
   toastOf
@@ -450,7 +452,7 @@ test('deleting a drop right after closing another gear sheet returns focus to th
   ).toBeFocused();
 });
 
-test('while Drop again for one gear waits for a position, closing another gear sheet returns focus to its row', async ({
+test('while Drop again waits for a position, another gear can save its catch and regain focus but cannot repeat yet', async ({
   page
 }) => {
   const sheet = page.getByRole('dialog');
@@ -480,9 +482,26 @@ test('while Drop again for one gear waits for a position, closing another gear s
 
   await gearRow(page, 'Pot 2').click();
   await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+  const repeat = sheet.getByRole('button', { name: /drop pot again here/i });
+  await expect(repeat).toBeDisabled();
+  const kept = sheet.getByRole('textbox', { name: 'Rock kept' });
+  await kept.fill('3');
+  await repeat.click({ force: true });
+  await expect(kept).toHaveValue('3');
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await expect(gearRow(page, 'Pot 2')).toBeFocused();
+  await expect(gearRow(page, 'Pot 2')).toContainText('3 Rock kept');
+  await gearRow(page, 'Pot 2').click();
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await expect(gearRow(page, 'Pot 2')).toBeFocused();
+  await deliverFix(page, MADE_UP_SEA, new Date(paused.getTime() + 5001));
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await gearRow(page, 'Pot 2').click();
+  await repeat.click();
+  await expect(toastOf(page)).toContainText('Pot 2 dropped');
 });
 
 test('deleting a drop already deleted in another tab closes the sheet without an error and drops its row', async ({
@@ -543,6 +562,15 @@ test('while a sheet action is storing, the sheet ignores its other actions, and 
   await holdStorage(page);
   await save.click();
   await expect(save).toHaveAttribute('aria-disabled', 'true');
+  for (const control of [
+    label,
+    sheet.getByLabel('Depth'),
+    sheet.getByRole('radio', { name: 'Net' }),
+    sheet.getByRole('combobox', { name: 'Bait' }),
+    sheet.getByRole('button', { name: '70 ft' }),
+    sheet.getByRole('button', { name: 'Add notes' })
+  ])
+    await expect(control).toBeDisabled();
   await expect(deleteDrop).toHaveAttribute('aria-disabled', 'true');
   await deleteDrop.click({ force: true });
   await releaseStorage(page);
@@ -586,6 +614,107 @@ const recordWrites = (page: Page) =>
       }
     );
   });
+
+for (const { back, repeat, conflict } of [
+  { back: true, repeat: false, conflict: false },
+  { back: true, repeat: false, conflict: true },
+  { back: true, repeat: true, conflict: true },
+  { back: false, repeat: false, conflict: false },
+  { back: false, repeat: false, conflict: true },
+  { back: false, repeat: true, conflict: true }
+]) {
+  const action = repeat ? 'Save & drop pot again here' : 'Save catch';
+  const when = back ? 'after Back' : 'with the sheet open';
+  const outcome = conflict
+    ? 'protects a newer catch from another tab'
+    : 'retries offline';
+  test(`a catch Save aborted ${when} keeps the correction and ${outcome} via ${action}`, async ({
+    page,
+    context
+  }) => {
+    const sheet = page.getByRole('dialog');
+    const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
+    const save = sheet.getByRole('button', { name: 'Save catch', exact: true });
+    const pot = gearRow(page, 'Pot 1');
+    await recordWrites(page);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Turn on location' }).click();
+    await expect(page.getByText('Finding position')).toBeHidden();
+    await page.getByRole('button', { name: 'Drop pot' }).click();
+    await expect(toastOf(page)).toContainText('Pot 1 dropped');
+    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await pot.click();
+    await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+    await kept.fill('1');
+    await save.click();
+    await expect(pot).toContainText('1 Dungeness kept');
+    await pot.click();
+    await kept.fill('2');
+    await holdStorage(page);
+    const attempt = sheet.getByRole('button', { name: action, exact: true });
+    await attempt.focus();
+    await page.keyboard.press('Enter');
+    await expect(save).toBeDisabled();
+    await expect(attempt).toBeFocused();
+    await expect(kept).toBeDisabled();
+    for (const name of [
+      'One more Dungeness kept',
+      'One fewer Dungeness kept',
+      'Nothing caught',
+      'Clear catch'
+    ]) {
+      const button = sheet.getByRole('button', { name });
+      await expect(button).toBeDisabled();
+      await button.tap({ force: true });
+      await expect(kept).toHaveValue('2');
+    }
+    if (back) {
+      await page.goBack();
+      await expect(sheet).toBeHidden();
+    }
+    await page.evaluate(() => (window as LastWrite).lastWrite?.abort());
+    await releaseStorage(page);
+    if (back) await expect(toastOf(page)).toContainText("Couldn't save Pot 1");
+    else await expect(sheet.getByRole('alert')).toHaveText("Couldn't save");
+    expect(await storedCollections(page)).toEqual([
+      { collected: true, catch: crabs(1, 0) }
+    ]);
+    if (back) await pot.click();
+    await expect(kept).toHaveValue('2');
+    if (conflict) {
+      const other = await context.newPage();
+      await other.goto('/');
+      await other.getByRole('tab', { name: 'Gear', exact: true }).click();
+      await gearRow(other, 'Pot 1').click();
+      await other.getByRole('textbox', { name: 'Dungeness kept' }).fill('7');
+      await other
+        .getByRole('button', { name: 'Save catch', exact: true })
+        .click();
+      await expect(gearRow(other, 'Pot 1')).toContainText('7 Dungeness kept');
+      await other.close();
+    } else await context.setOffline(true);
+    const retry =
+      back && !repeat
+        ? sheet.getByRole('button', { name: 'Retry save' })
+        : attempt;
+    await retry.click();
+    if (conflict) {
+      await expect(sheet.getByRole('alert')).toContainText('drop changed');
+      await expect(kept).toHaveValue('7');
+      await expect(sheet.getByRole('button', { name: 'Done' })).toBeEnabled();
+      await expect(retry).toBeHidden();
+      await page.keyboard.press('Escape');
+    }
+    await expect(sheet).toBeHidden();
+    const count = conflict ? 7 : 2;
+    expect(await storedCollections(page)).toEqual([
+      { collected: true, catch: crabs(count, 0) }
+    ]);
+    await pot.click();
+    await expect(kept).toHaveValue(String(count));
+    await expect(sheet.getByRole('button', { name: 'Done' })).toBeEnabled();
+  });
+}
 
 for (const anotherSave of [false, true]) {
   const when = anotherSave

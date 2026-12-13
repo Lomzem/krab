@@ -1,3 +1,4 @@
+import { Effect } from 'effect';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, assert, expect, it, vi } from 'vitest';
 import { activeGear } from '#lib/features/trip/index.js';
@@ -22,6 +23,11 @@ const phoneStorage = (entries: Record<string, string> = {}) => {
   });
   return kept;
 };
+
+const refuseWrites = () =>
+  vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+    Effect.runSync(Effect.die(new DOMException('Full', 'QuotaExceededError')));
+  });
 
 const onWater = async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
@@ -217,4 +223,90 @@ it('renames in place without changing history, taking a deployed name or moving 
   expect(next.isReadyFor('East')).toBe(false);
   expect(next.detailsFor('__proto__')).toEqual(details);
   expect(water.trip.gear.map(({ code }) => code)).toEqual(['East', 'South']);
+});
+
+const squid = { label: '', bait: 'Squid', depthFt: 0, notes: 'ledge' };
+
+it('keeps legacy names, selection and preparations together through refused edits and retries', () => {
+  const items = [
+    { code: 'North', kind: 'pot' },
+    { code: '__proto__', kind: 'net' }
+  ];
+  phoneStorage({
+    [ROSTER_KEY]: JSON.stringify(items),
+    'krab.drop-gear': '__proto__',
+    'krab.next-drop-gear': JSON.stringify({ ['__proto__']: squid })
+  });
+  const next = new NextDrop();
+  const roster = new GearRoster(next);
+  const checkOriginal = (current: GearRoster) => {
+    expect(current.items).toEqual(items);
+    expect(current.board(null).selected?.code).toBe('__proto__');
+    expect(current.prepare(current.items[1]).details).toEqual(squid);
+    expect(current.prepare(current.items[0]).prepared).toBe(false);
+  };
+  checkOriginal(roster);
+  const slot = roster.board(null).slots[1];
+  assert(slot.state === 'ready');
+  const writes = refuseWrites();
+  expect(roster.add('West', 'net')).toBe('failed');
+  expect(slot.rename('Blue')).toBe('failed');
+  expect(roster.remove('__proto__')).toBe(false);
+  expect(roster.prepare(roster.items[0]).onsave(squid)).toBe(false);
+  expect(roster.prepare(roster.items[1]).onclear()).toBe(false);
+  checkOriginal(roster);
+  checkOriginal(new GearRoster(new NextDrop()));
+  writes.mockRestore();
+
+  expect(slot.rename('Blue')).toBe('renamed');
+  const restored = new GearRoster(new NextDrop());
+  expect(restored.board(null).selected?.code).toBe('Blue');
+  expect(restored.prepare(restored.items[1]).details).toEqual(squid);
+  expect(restored.remove('Blue')).toBe(true);
+  const fresh = new NextDrop();
+  expect(new GearRoster(fresh).items).toEqual([items[0]]);
+  expect(fresh.isReadyFor('__proto__')).toBe(false);
+  expect(fresh.isReadyFor('Blue')).toBe(false);
+});
+
+it('keeps a preparation with its selected name when storage fills after one write', () => {
+  const kept = phoneStorage();
+  const roster = new GearRoster(new NextDrop());
+  roster.add('First', 'pot');
+  roster.add('Second', 'net');
+  roster.select('First');
+  refuseWrites().mockImplementationOnce((key, value) => {
+    kept.set(key, value);
+  });
+  expect(roster.prepare(roster.items[1]).onsave(squid)).toBe(true);
+  const restored = new GearRoster(new NextDrop());
+  expect(restored.board(null).selected?.code).toBe('Second');
+  expect(restored.prepare(restored.items[1]).details).toEqual(squid);
+});
+
+it('stages another preparation without switching the drop target after reload', async () => {
+  phoneStorage();
+  const water = await onWater();
+  const roster = water.roster;
+  roster.add('First', 'pot');
+  roster.add('Second', 'net');
+  expect(roster.prepare(roster.items[1]).onsave(squid, false)).toBe(true);
+  expect(roster.board(null).selected?.code).toBe('First');
+  const restored = new GearRoster(new NextDrop());
+  expect(restored.board(null).selected?.code).toBe('First');
+  expect(restored.prepare(restored.items[1]).details).toEqual(squid);
+
+  roster.add('Third', 'net');
+  await water.drop('pot', 'First');
+  assert(water.trip);
+  const gear = activeGear(water.trip, null, Date.now(), 'all');
+  expect(roster.prepare(roster.items[1]).onclear()).toBe(true);
+  const selected = roster.board(gear).selected;
+  expect(selected?.code).toBe('Second');
+  expect(roster.prepare(roster.items[2], selected).onsave(squid, false)).toBe(
+    true
+  );
+  expect(new GearRoster(new NextDrop()).board(gear).selected?.code).toBe(
+    'Second'
+  );
 });

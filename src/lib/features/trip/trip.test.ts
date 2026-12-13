@@ -2423,40 +2423,76 @@ it.each<{ selection: PastDaySelection; names: string[] }>([
   }
 );
 
-it('totals a past trip’s recorded catch by species, as Nothing caught when every recorded catch is empty, and leaves it out when none is recorded', async () => {
+it('totals a past trip’s collected catch, says Nothing caught only when every collected drop recorded zero, and leads with recorded coverage otherwise', async () => {
   const { open } = withoutLocation();
   const book = await open();
   const ended = async (catches: (Catch | null)[]) => {
-    const drops = [];
+    const uncollected = await place(book, 'pot');
     for (const recorded of catches) {
       const placed = await place(book, 'pot');
       await run(book.collect(placed.drop.id));
       await run(
         book.saveDrop(placed.drop.id, { ...NO_DETAILS, catch: recorded }, null)
       );
-      drops.push(placed);
     }
-    return run(book.endTrip(drops[0].trip.id));
+    return run(book.endTrip(uncollected.trip.id));
   };
 
-  const mixed = await ended([
-    crabs(2, 1),
-    null,
-    crabs(0, 0, 3, 0),
-    crabs(1, 0, 0, 0)
-  ]);
-  const empty = await ended([crabs(0, 0), null]);
-  const unrecorded = await ended([null]);
+  const trips = [
+    await ended([crabs(2, 1), crabs(0, 0, 3, 0), crabs(1, 0, 0, 0)]),
+    await ended([crabs(0, 0), crabs(0, 0)]),
+    await ended([crabs(0, 0), null]),
+    await ended([crabs(2, 1), null, crabs(0, 0, 3, 0)]),
+    await ended([
+      { ...crabs(0, 0), unspecified: { kept: 1, released: 0 } },
+      null
+    ]),
+    await ended([null, null]),
+    await ended([])
+  ];
 
-  expect(
-    pastTripSummaries([mixed, empty, unrecorded]).map(
-      ({ catchTotal }) => catchTotal
-    )
-  ).toEqual([
+  expect(pastTripSummaries(trips).map(({ catchTotal }) => catchTotal)).toEqual([
     '3 Dungeness kept, 1 Dungeness released, 3 Rock kept',
     'Nothing caught',
+    '1/2 recorded',
+    '2/3 recorded: 2 Dungeness kept, 1 Dungeness released, 3 Rock kept',
+    '1/2 recorded: 1 unspecified kept',
+    'Catch not recorded',
     null
   ]);
+});
+
+it('dates a past trip from its first saved soak after an overnight move, while its day choices follow where gear was last placed', async () => {
+  const setup = harness();
+  const book = await setup.open();
+  setup.state.now = Date.parse('2031-06-10T22:00:00-04:00');
+  fixAt(setup, 0);
+  const pot = await place(book, 'pot');
+  setup.state.now = Date.parse('2031-06-11T06:00:00-04:00');
+  fixAt(setup, 0.001);
+  await run(book.moveDrop(pot.drop.id));
+  const moved = await run(book.endTrip(pot.trip.id));
+  const unmoved = {
+    ...moved,
+    drops: moved.drops.map(({ moves: _moves, ...drop }) => drop)
+  };
+
+  expect(
+    pastTripSummaries([moved, unmoved]).map(({ dates, shortDates }) => [
+      dates,
+      shortDates
+    ])
+  ).toEqual([
+    [
+      'Tuesday, June 10 to Wednesday, June 11, 2031',
+      'Jun 10\u2009–\u200911, 2031'
+    ],
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031']
+  ]);
+  expect(pastGear(moved, 'all')).toMatchObject({
+    multiDay: false,
+    rows: [{ name: 'Pot 1', day: null }]
+  });
 });
 
 it('dates a stored past trip with no drops by the day it started', async () => {

@@ -1,8 +1,10 @@
+import { SvelteMap } from 'svelte/reactivity';
 import {
   dayOf,
   findDrop,
   gearName,
   labelChoice,
+  sameDrop,
   type Day,
   type Drop,
   type DropEdit,
@@ -58,6 +60,7 @@ type SheetCommands = {
   remove: (dropId: string) => Promise<boolean>;
   undoCollect: (dropId: string, name: string) => Promise<unknown>;
   saving: (dropId: string) => boolean;
+  placing: () => boolean;
   observeStored: (observer: () => void) => void;
   dropAgain: (dropId: string) => void;
   saveLost: (name: string) => void;
@@ -101,8 +104,15 @@ const sheetSubject = (
 
 const DETAILS = ['label', 'bait', 'depth', 'notes'] as const;
 
+type Recovery = {
+  expected: NonNullable<DropEdit['expected']>;
+  value: GearDraft;
+};
+
 export class SheetDraft {
   readonly details = {} as DetailsDraft;
+  readonly recovered: boolean;
+  expected: DropEdit['expected'];
   #base: () => SheetSubject;
   #edits = $state.raw<Partial<DetailsDraft>>({});
   #kind = $state.raw<Kind | null>(null);
@@ -111,8 +121,15 @@ export class SheetDraft {
     value: CatchDraft | null;
   } | null>(null);
 
-  constructor(base: () => SheetSubject) {
+  constructor(base: () => SheetSubject, recovery?: Recovery) {
     this.#base = base;
+    this.recovered = recovery !== undefined;
+    if (recovery) {
+      this.expected = recovery.expected;
+      this.#edits = recovery.value.details;
+      this.#kind = recovery.value.kind;
+      this.typeCatch(recovery.expected.drop, recovery.value.catch);
+    }
     for (const field of DETAILS) {
       Object.defineProperty(this.details, field, {
         enumerable: true,
@@ -163,6 +180,7 @@ export class SheetDraft {
 
 export class GearSheetSession {
   #commands: SheetCommands;
+  readonly #failed = new SvelteMap<string, Recovery>();
   #origin = $state.raw<SheetOrigin | null>(null);
   #draft = $state.raw<SheetDraft | null>(null);
   #operation = $state.raw<Operation | null>(null);
@@ -225,6 +243,14 @@ export class GearSheetSession {
     return subject !== null && this.#commands.saving(subject.drop.id);
   }
 
+  get writing() {
+    return this.busy && this.#current?.action === 'save';
+  }
+
+  get repeatBlocked() {
+    return this.busy || this.saving || this.#commands.placing();
+  }
+
   get dirty() {
     const subject = this.#subject;
     const draft = this.#draft;
@@ -260,7 +286,7 @@ export class GearSheetSession {
       this.#asking = null;
       return 'kept';
     }
-    if (!this.dirty || (this.busy && this.#current?.action === 'save')) {
+    if (!this.dirty || this.writing) {
       exit();
       return 'left';
     }
@@ -319,39 +345,53 @@ export class GearSheetSession {
       choice,
       () => this.#commands.reassign(subject.drop.id, code, swapId),
       (problem) => problem,
-      this.#reportLost(subject.name)
+      (outcome) => {
+        if (outcome?.result !== null) this.#commands.saveLost(subject.name);
+      }
     );
   }
 
   save() {
-    const ready = this.#checked();
-    if (!ready) return;
-    const { subject, edit, kind } = ready;
-    void this.#operate(
-      'save',
-      () => this.#commands.save(subject.drop.id, edit, kind),
-      (problem) => {
-        if (problem === null) this.close();
-        return problem;
-      },
-      this.#reportLost(subject.name)
-    );
+    this.#save(false);
   }
 
   dropAgain() {
-    const ready = this.#checked();
-    if (!ready) return;
-    const { subject, edit, kind } = ready;
+    if (!this.repeatBlocked) this.#save(true);
+  }
+
+  #save(repeat: boolean) {
+    const subject = this.#subject;
+    const draft = this.#draft;
+    if (!subject || !draft || this.busy || this.saving) return;
+    const { drop, gear } = subject;
+    const value = draft.of(drop);
+    const checked = checkDraft(value, gear.kind);
+    if (!checked.valid) {
+      this.#refusal = { invalid: checked.invalid };
+      return;
+    }
+    draft.expected ??= { drop, gear };
+    const edit = { ...checked.edit, expected: draft.expected };
     void this.#operate(
       'save',
-      () => this.#commands.save(subject.drop.id, edit, kind),
+      () => this.#commands.save(drop.id, edit, checked.kind),
       (problem) => {
+        if (problem === 'changed') this.#startDraft();
         if (problem !== null) return problem;
         this.close();
-        this.#commands.dropAgain(subject.drop.id);
+        if (repeat) this.#commands.dropAgain(drop.id);
         return null;
       },
-      this.#reportLost(subject.name)
+      (outcome) => {
+        if (outcome?.result === null) return;
+        this.#commands.saveLost(subject.name);
+        if (outcome && outcome.result !== 'storage') return;
+        if (!draftChanged(drop, gear.kind, value)) return;
+        const reopened = this.#origin?.dropId === drop.id;
+        if (reopened && (this.dirty || this.busy)) return;
+        this.#failed.set(drop.id, { expected: edit.expected, value });
+        if (reopened) this.#startDraft();
+      }
     );
   }
 
@@ -361,7 +401,13 @@ export class GearSheetSession {
     void this.#operate(
       'other',
       () => this.#commands.collect(subject.drop.id),
-      () => null
+      () => {
+        const expected = this.#draft?.expected;
+        const collectedAt = this.#subject?.drop.collectedAt;
+        if (expected && typeof collectedAt === 'number')
+          expected.drop = { ...expected.drop, collectedAt };
+        return null;
+      }
     );
   }
 
@@ -428,25 +474,17 @@ export class GearSheetSession {
 
   #startDraft() {
     const subject = this.#subject;
-    this.#draft = subject && new SheetDraft(() => this.#subject ?? subject);
     this.#refusal = null;
-  }
-
-  #checked() {
-    const subject = this.#subject;
-    const draft = this.#draft;
-    if (!subject || !draft || this.busy || this.saving) return null;
-    const checked = checkDraft(draft.of(subject.drop), subject.gear.kind);
-    if (checked.valid)
-      return { subject, edit: checked.edit, kind: checked.kind };
-    this.#refusal = { invalid: checked.invalid };
-    return null;
-  }
-
-  #reportLost(name: string) {
-    return (outcome: { result: SaveProblem | null } | null) => {
-      if (outcome?.result !== null) this.#commands.saveLost(name);
-    };
+    if (!subject) {
+      this.#draft = null;
+      return;
+    }
+    const failed = this.#failed.get(subject.drop.id);
+    this.#failed.delete(subject.drop.id);
+    this.#draft = new SheetDraft(
+      () => this.#subject ?? subject,
+      failed && sameDrop(subject, failed.expected) ? failed : undefined
+    );
   }
 
   async #operate<A>(

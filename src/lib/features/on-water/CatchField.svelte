@@ -37,12 +37,14 @@
 
   let {
     value,
+    disabled,
     idPrefix,
     invalid,
     heading = $bindable(),
     onchange
   }: {
     value: CatchDraft | null;
+    disabled: boolean;
     idPrefix: string;
     invalid: boolean;
     heading?: HTMLHeadingElement;
@@ -50,6 +52,7 @@
   } = $props();
 
   let left = $state<CatchCount[]>([]);
+  let entering: EventTarget | null = null;
 
   const set = (side: CatchCount, text: string) => {
     if (countOf(text) !== null) left = left.filter((other) => other !== side);
@@ -122,7 +125,11 @@
   const stepper = `flex size-12 shrink-0 touch-manipulation items-center justify-center rounded-control text-foreground select-none ${FOCUS} ${PRESS} not-aria-disabled:active:bg-muted aria-disabled:text-muted-foreground/60`;
 </script>
 
-<section class="grid gap-3" aria-labelledby="{idPrefix}-catch-title">
+<section
+  class="grid gap-3 aria-busy:opacity-60"
+  aria-busy={disabled}
+  aria-labelledby="{idPrefix}-catch-title"
+>
   <div class="flex items-center justify-between gap-3">
     <div class="min-w-0">
       <h3
@@ -139,6 +146,7 @@
         </p>
       {:else}
         <Button
+          {disabled}
           class="min-h-11 touch-manipulation rounded-control text-base leading-5 font-semibold text-accent-foreground underline underline-offset-4 select-none {FOCUS} {PRESS} active:bg-muted"
           onclick={() => {
             left = [];
@@ -149,6 +157,7 @@
       {/if}
     </div>
     <Button
+      {disabled}
       aria-pressed={nothing}
       class={[
         `flex min-h-11 w-[11rem] shrink-0 touch-manipulation items-center justify-center gap-1.5 rounded-control px-2 text-base font-semibold select-none ${FOCUS} ${PRESS}`,
@@ -189,6 +198,7 @@
       <h4 class="text-base font-semibold text-muted-foreground">Released</h4>
     {:else}
       <Button
+        {disabled}
         class="-ml-1 flex min-h-11 touch-manipulation items-center gap-1 rounded-control pr-2 pl-1 text-base font-semibold text-muted-foreground {FOCUS} {PRESS}"
         aria-expanded={showReleased}
         onclick={() => {
@@ -228,6 +238,7 @@
         class="grid w-[11rem] shrink-0 grid-cols-[3rem_minmax(0,1fr)_3rem] items-center rounded-control bg-secondary"
       >
         <Button
+          {disabled}
           class={stepper}
           aria-label="One fewer {name}"
           aria-disabled={count === 0 || (text ?? '').trim() === ''
@@ -240,6 +251,7 @@
           <Icon name="minus" size={22} />
         </Button>
         <Input
+          {disabled}
           id="{idPrefix}-{key}-count"
           type="text"
           inputmode="numeric"
@@ -255,6 +267,14 @@
           onValueChange={(next) => {
             set(key, next);
           }}
+          onpointerdown={({ currentTarget }) => {
+            entering =
+              currentTarget === document.activeElement ? null : currentTarget;
+          }}
+          onclick={({ currentTarget }) => {
+            if (entering === currentTarget) currentTarget.select();
+            entering = null;
+          }}
           onkeydown={(event) => {
             const by = ARROW_STEPS[event.key];
             if (by === undefined || modified(event)) return;
@@ -266,6 +286,7 @@
           }}
         />
         <Button
+          {disabled}
           class={stepper}
           aria-label="One more {name}"
           aria-disabled={count === Number.MAX_SAFE_INTEGER ? 'true' : undefined}

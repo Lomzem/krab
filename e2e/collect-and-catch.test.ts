@@ -3,6 +3,8 @@ import { animationsSettled } from './settled';
 import {
   crabs,
   expect,
+  holdStorage,
+  releaseStorage,
   storedBaits,
   storedCollections,
   tapsDuring,
@@ -201,7 +203,7 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
   page
 }) => {
   const sheet = page.getByRole('dialog');
-  const dropAgain = sheet.getByRole('button', { name: 'Drop pot again here' });
+  const dropAgain = sheet.getByRole('button', { name: /drop pot again here/i });
   const details = sheet.getByRole('button', { name: 'Details' });
 
   await page.goto('/');
@@ -216,6 +218,8 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
   await bait.fill('herring');
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
+  const rock = sheet.getByRole('textbox', { name: 'Rock kept' });
+  await rock.fill('4');
   await expect(details).toHaveAttribute('aria-expanded', 'false');
   await expect(details).toContainText('herring');
   await details.click();
@@ -225,10 +229,25 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
     sheet.getByRole('button', { name: 'Save', exact: true })
   ).toBeVisible();
   expect(await storedBaits(page)).toEqual(['']);
+  await expect(dropAgain).toHaveAccessibleName('Save & drop pot again here');
+  const counts = sheet.getByRole('region', { name: 'Catch' });
+  const opacity = () =>
+    counts.evaluate((section) => Number(getComputedStyle(section).opacity));
+  const editable = await opacity();
+  await holdStorage(page);
   await dropAgain.click();
+  await expect(rock).toBeDisabled();
+  await expect(counts.getByRole('button', { name: 'Released' })).toBeDisabled();
+  expect(await opacity()).toBeLessThan(editable);
+  await expect(bait).toBeDisabled();
+  await releaseStorage(page);
   await expect(sheet).toBeHidden();
-  expect(await storedBaits(page)).toEqual(['squid', 'squid']);
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  expect(await storedBaits(page)).toEqual(['squid', 'squid']);
+  expect(await storedCollections(page)).toEqual([
+    { collected: true, catch: crabs(1, 0, 4) },
+    { collected: false, catch: null }
+  ]);
 
   await expect(collectedRow(page, 'Pot 1')).toContainText('1 Dungeness kept');
   await collectedRow(page, 'Pot 1').click();
@@ -438,6 +457,42 @@ test('rapid taps on Kept and Released count every tap once, and neither those ta
   }
 });
 
+test('a tap replaces the whole count once, a second tap places the caret and a failed repeat keeps the edit', async ({
+  page
+}) => {
+  await injectStorageFaults(page);
+  await collectPot(page);
+  const sheet = page.getByRole('dialog');
+  const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
+  await kept.fill('12');
+  await kept.blur();
+  await kept.tap();
+  await page.keyboard.type('3');
+  await expect(kept).toHaveValue('3');
+  await kept.tap({ position: { x: 68, y: 24 } });
+  await page.keyboard.type('4');
+  await expect(kept).toHaveValue('34');
+  const repeat = sheet.getByRole('button', {
+    name: 'Save & drop pot again here'
+  });
+  await failStorage(page, 'writes');
+  await repeat.click();
+  await expect(sheet.getByRole('alert')).toHaveText("Couldn't save");
+  await expect(kept).toBeEditable();
+  await expect(kept).toHaveValue('34');
+  expect(await storedCollections(page)).toEqual([
+    { collected: true, catch: null }
+  ]);
+  await failStorage(page, null);
+  await repeat.click();
+  await expect(sheet).toBeHidden();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  expect(await storedCollections(page)).toEqual([
+    { collected: true, catch: crabs(34, 0) },
+    { collected: false, catch: null }
+  ]);
+});
+
 test('an invalid kept count leaves its guidance and both catch actions in view', async ({
   page
 }) => {
@@ -445,7 +500,7 @@ test('an invalid kept count leaves its guidance and both catch actions in view',
   await collectPot(page);
   const sheet = page.getByRole('dialog');
   const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
-  const save = sheet.getByRole('button', { name: 'Save catch' });
+  const save = sheet.getByRole('button', { name: 'Save catch', exact: true });
   const undo = sheet.getByRole('button', { name: 'Undo collect' });
   const guidance = sheet.getByText('Whole number for Dungeness kept');
   const check = async (value: string) => {

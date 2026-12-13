@@ -65,7 +65,7 @@ const startMixedTrip = async (page: Page, afterAllow?: () => Promise<void>) => {
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
   await sheet.getByRole('button', { name: 'One more Dungeness kept' }).click();
-  await sheet.getByRole('button', { name: 'Save' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
 
   await tab(page, 'Map').click();
@@ -80,12 +80,35 @@ const hasSelectedRing = (pin: Locator) =>
     )
   );
 
-test('Export CSV downloads active and ended trips offline only after confirming the locations', async ({
+const leaveOutCoordinates = async (ask: Locator) => {
+  const leaveOut = ask.getByRole('checkbox', {
+    name: 'Leave out coordinates',
+    exact: true
+  });
+  const controls = [
+    leaveOut,
+    ask.getByRole('button', { name: 'Cancel' }),
+    ask.getByRole('button', { name: 'Download CSV', exact: true })
+  ];
+  const boxes = () =>
+    Promise.all(controls.map((control) => control.boundingBox()));
+  await expect(leaveOut).not.toBeChecked();
+  const before = await boxes();
+  await leaveOut.click();
+  await expect(leaveOut).toBeChecked();
+  expect(await boxes(), 'toggling coordinates moves no controls').toEqual(
+    before
+  );
+  await expect(ask).toHaveAccessibleDescription('Leave out coordinates');
+};
+
+test('Export CSV downloads active and ended trips offline only after confirming the locations, and can leave out coordinates for that download', async ({
   page,
   context
 }) => {
   const open = page.getByRole('button', { name: 'Export CSV' });
   const ask = page.getByRole('alertdialog', { name: 'Download all trips' });
+  await page.setViewportSize({ width: 320, height: 640 });
   await holdFixes(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
@@ -110,7 +133,7 @@ test('Export CSV downloads active and ended trips offline only after confirming 
   });
   await open.click();
   await expect(ask).toHaveAccessibleDescription(
-    'Includes saved drop locations'
+    'Includes saved drop locations Leave out coordinates'
   );
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(open).toBeFocused();
@@ -134,7 +157,115 @@ test('Export CSV downloads active and ended trips offline only after confirming 
   );
   await expect(open).toBeFocused();
   expect(downloads).toBe(1);
+
+  await open.click();
+  await leaveOutCoordinates(ask);
+  const bare = page.waitForEvent('download');
+  await ask.getByRole('button', { name: 'Download CSV' }).click();
+  const bareFile = await bare;
+  expect(bareFile.suggestedFilename()).toBe('krab-trips-no-coordinates.csv');
+  const bareLines = (await readFile(await bareFile.path(), 'utf8'))
+    .trim()
+    .split('\r\n');
+  expect(bareLines).toHaveLength(3);
+  expect(bareLines[0]).toContain(',status,no_position,bait,');
+  expect(bareLines.join()).not.toMatch(/47\.12|128\.65|accuracy|latitude/);
+  await open.click();
+  await expect(ask.getByRole('checkbox')).not.toBeChecked();
   expect(requests).toEqual([]);
+});
+
+test('a trip moved overnight keeps its first date, counts only recorded catches as recorded, and downloads alone from its page, with or without coordinates', async ({
+  page,
+  context
+}) => {
+  const sheet = page.getByRole('dialog');
+  const main = page.getByRole('main');
+  const ask = page.getByRole('alertdialog', { name: 'Download this trip' });
+  const open = main.getByRole('button', { name: 'Export CSV' });
+  const gear = (name: string) =>
+    main.getByRole('button').filter({ hasText: name });
+  const collect = async (name: string) => {
+    await gear(name).click();
+    await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+    await expect(sheet.getByRole('heading', { name: 'Catch' })).toBeVisible();
+  };
+  const csvOf = async () => {
+    const pending = page.waitForEvent('download');
+    await ask.getByRole('button', { name: 'Download CSV' }).click();
+    const file = await pending;
+    const lines = (await readFile(await file.path(), 'utf8'))
+      .trim()
+      .split('\r\n');
+    return { name: file.suggestedFilename(), lines };
+  };
+
+  await holdFixes(page);
+  await page.clock.install({ time: LATE_EVENING });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await dropPotAt(page, 0, 'Pot 1');
+  await page.clock.fastForward('30:00');
+  await dropPotAt(page, 0.001, 'Pot 2');
+  await dropPotAt(page, 0.001, 'Pot 3');
+  await tab(page, 'Gear').click();
+  await gear('Pot 1').click();
+  await sheet.getByRole('button', { name: 'Move here' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 moved');
+  await collect('Pot 2');
+  await sheet.getByRole('button', { name: 'Nothing caught' }).click();
+  await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await collect('Pot 3');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await endTheTrip(page, '1 still in the water');
+  await tab(page, 'Map').click();
+  await dropOf(page, 'Net', 'Net 1');
+  await context.setOffline(true);
+
+  await tab(page, 'Past trips').click();
+  await main
+    .getByRole('button', {
+      name: `${TWO_DAYS} 3 drops, 1 uncollected 1/2 recorded`,
+      exact: true
+    })
+    .click();
+  await expect(
+    main.getByRole('radiogroup', { name: 'Days on this trip' })
+  ).toHaveCount(0);
+  await open.click();
+  await expect(ask).toHaveAccessibleDescription(
+    'Includes saved drop locations Leave out coordinates'
+  );
+  await ask.getByRole('button', { name: 'Cancel' }).click();
+  await expect(open).toBeFocused();
+
+  await open.click();
+  const full = await csvOf();
+  expect(full.name).toBe('krab-trip-2031-06-10.csv');
+  expect(full.lines).toHaveLength(5);
+  expect(full.lines[0]).toContain(',latitude,longitude,accuracy_m,');
+  expect(full.lines.join()).not.toContain(',net,');
+  expect(full.lines.slice(1)).toEqual([
+    expect.stringMatching(/,pot,2,.*,collected,-47\.1224.*,0,0,0,0,,$/),
+    expect.stringMatching(/,pot,3,.*,collected,-47\.1224.*,,,,,,$/),
+    expect.stringMatching(
+      /,pot,1,.*,1,,2031-06-11T03:4.*,2031-06-11T04:1.*,relocated,-47\.123456,/
+    ),
+    expect.stringMatching(
+      /,pot,1,.*,2,,2031-06-11T04:1.*,uncollected,-47\.1224/
+    )
+  ]);
+  await expect(open).toBeFocused();
+
+  await open.click();
+  await leaveOutCoordinates(ask);
+  await expectAccessibleInBothThemes(page);
+  const bare = await csvOf();
+  expect(bare.name).toBe('krab-trip-2031-06-10-no-coordinates.csv');
+  expect(bare.lines).toHaveLength(5);
+  expect(bare.lines.join()).not.toMatch(/47\.12|128\.65|latitude/);
 });
 
 test('a past trip lists its collected and uncollected gear, saves an edited catch, and identifies Show on map with restored focus', async ({
