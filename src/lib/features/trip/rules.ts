@@ -12,9 +12,9 @@ import {
 } from './failures';
 import {
   canDropAgain,
-  canUndoCollect,
   gearForPlacement,
   insertDrop,
+  isInWater,
   restoreIn,
   type FoundDrop
 } from './gear';
@@ -181,7 +181,7 @@ const placeNew = (
   where: Located
 ): Result.Result<Placed, CannotDropAgain> => {
   const base = activeOf(trips) ?? newTrip(command.tapAt);
-  const assigned = gearForPlacement(base, target);
+  const assigned = gearForPlacement(base, target, command.tapAt);
   if (!assigned) {
     return Result.fail(new CannotDropAgain({ dropId: command.dropId }));
   }
@@ -206,7 +206,7 @@ const placeAgain = (
   if (
     !source ||
     (target.code !== undefined && source.gear.code !== target.code) ||
-    !canDropAgain(source.trip, source.drop)
+    !canDropAgain(source.trip, source.drop, command.tapAt)
   ) {
     return Result.fail(new CannotDropAgain({ dropId: target.again }));
   }
@@ -263,21 +263,39 @@ export const editDrop = (
   );
 };
 
-export const collectDrop = (trip: Trip, drop: Drop, at: number) =>
-  drop.collectedAt === null
-    ? replaceDrop(trip, { ...drop, collectedAt: at })
-    : null;
+export type Retrieval = 'collect' | 'lift';
 
-export const uncollectDrop = (
+export const retrieveDrop = (
   trip: Trip,
-  drop: Drop
+  drop: Drop,
+  action: Retrieval,
+  at: number
+) => {
+  if (!isInWater(drop)) return null;
+  const endedAt = Math.max(drop.placedAt, at);
+  return replaceDrop(
+    trip,
+    action === 'lift'
+      ? { ...drop, liftedAt: endedAt }
+      : { ...drop, collectedAt: endedAt }
+  );
+};
+
+export const undoRetrieval = (
+  trip: Trip,
+  drop: Drop,
+  action: Retrieval
 ): Result.Result<Trip | null, DroppedAgain> => {
-  if (drop.collectedAt === null) return Result.succeed(null);
-  if (!canUndoCollect(trip, drop)) {
+  if (
+    action === 'lift' ? drop.liftedAt === undefined : drop.collectedAt === null
+  )
+    return Result.succeed(null);
+  if (!canDropAgain(trip, drop)) {
     return Result.fail(new DroppedAgain({ dropId: drop.id }));
   }
+  const { liftedAt: _liftedAt, ...details } = drop;
   return Result.succeed(
-    replaceDrop(trip, { ...drop, collectedAt: null, catch: null })
+    replaceDrop(trip, { ...details, collectedAt: null, catch: null })
   );
 };
 
@@ -345,7 +363,7 @@ export const moveDrop = (
   at: number,
   position: Position
 ): Result.Result<{ trip: Trip; move: Move }, NotInWater> => {
-  if (trip.endedAt !== null || drop.collectedAt !== null) {
+  if (trip.endedAt !== null || !isInWater(drop)) {
     return Result.fail(new NotInWater({ dropId: drop.id }));
   }
   const moves = [...(drop.moves ?? []), placementOf(drop)];
@@ -374,7 +392,7 @@ export const unmoveDrop = (
   if (
     !prior ||
     trip.endedAt !== null ||
-    drop.collectedAt !== null ||
+    !isInWater(drop) ||
     drop.placedAt !== move.placedAt ||
     moves.length !== move.moves
   ) {

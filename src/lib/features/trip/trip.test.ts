@@ -11,11 +11,13 @@ import {
   canDropAgain,
   checkedDetails,
   canUndoCollect,
+  canUndoLift,
   dayGroups,
   dayOf,
   gearName,
   pastGear,
   pastTripSummaries,
+  timeInWater,
   tripBook,
   type DaySelection,
   type Deletion,
@@ -602,6 +604,9 @@ it('types a catch as belonging only to a collected drop', () => {
   expectTypeOf<
     Pulled<{ collectedAt: null; catch: Catch }>
   >().not.toExtend<Drop>();
+  expectTypeOf<
+    Pulled<{ liftedAt: number; collectedAt: number; catch: null }>
+  >().not.toExtend<Drop>();
 });
 
 it('fails a save on a connection that closed as not saved, and Retry saves it once on a fresh connection', async () => {
@@ -735,6 +740,8 @@ it.each([
     'a catch while its gear is in the water',
     { collectedAt: null, catch: crabs(2, 1) }
   ],
+  ['both a lift and a collection', { liftedAt: T0 + 30_000 }],
+  ['a nonfinite lift time', { collectedAt: null, liftedAt: Infinity }],
   ['a catch with no species', { catch: { kept: 2, released: 1 } }],
   ['a catch missing Rock', { catch: { dungeness: { kept: 2, released: 1 } } }],
   [
@@ -1342,6 +1349,22 @@ it('restores deleted moved gear among the other gear by the time it was first dr
 type Restoring = { book: TripBook; advance: (ms: number) => void };
 
 it.each<[string, (setup: Restoring) => Promise<Deletion>]>([
+  [
+    'its lift overlaps a later placement of the same name',
+    async ({ book, advance }) => {
+      const earlier = await coded(book, 'Red');
+      advance(60_000);
+      const overlapping = await coded(book, 'Blue');
+      advance(60_000);
+      await run(book.lift(earlier.drop.id));
+      expect(
+        (await flip(book.reassign(overlapping.drop.id, 'Red', null)))._tag
+      ).toBe('DroppedAgain');
+      const { deletion } = await run(book.deleteDrop(earlier.drop.id));
+      await run(book.reassign(overlapping.drop.id, 'Red', null));
+      return deletion;
+    }
+  ],
   [
     'its gear has been dropped again since',
     async ({ book, advance }) => {
@@ -1984,6 +2007,115 @@ const flip = <A, E>(effect: Effect.Effect<A, E>) =>
 const coded = (book: TripBook, code: string) =>
   run(book.placeDrop({ kind: 'pot', code }).result);
 
+it('never ends a soak before the latest placement when the clock goes back', async () => {
+  const setup = harness();
+  const book = await setup.open();
+  const pot = await place(book, 'pot');
+  setup.advance(60_000);
+  fixAt(setup, 0.002);
+  await run(book.moveDrop(pot.drop.id));
+  const net = await place(book, 'net');
+  setup.state.now = T0;
+  await run(book.lift(pot.drop.id));
+  await run(book.collect(net.drop.id));
+  const trip = await run(activeIn(await setup.open()));
+  expect(trip?.drops).toMatchObject([
+    { id: pot.drop.id, liftedAt: T0 + 60_000, collectedAt: null },
+    { id: net.drop.id, collectedAt: T0 + 60_000 }
+  ]);
+});
+
+it('keeps a lifted trap aboard after reload, ends its soak and lets Undo restore its original position', async () => {
+  const setup = harness();
+  const book = await setup.open();
+  const { drop } = await coded(book, 'B7');
+  setup.advance(60_000);
+  fixAt(setup, 0.002);
+  const moved = await run(book.moveDrop(drop.id));
+  setup.advance(120_000);
+  setup.state.fix = null;
+  abortNextTransaction();
+  expect((await flip(book.lift(drop.id)))._tag).toBe('StorageFailed');
+  expect(await run(activeIn(book))).toEqual(moved.trip);
+  expect((await run(book.lift(drop.id))).changed).toBe(true);
+  setup.advance(60_000);
+  const reopened = await setup.open();
+  const trip = await run(activeIn(reopened));
+  assert(trip);
+  const lifted = trip.drops[0];
+  expect(lifted).toEqual({ ...moved.trip.drops[0], liftedAt: T0 + 180_000 });
+  expect(timeInWater(lifted, setup.state.now).short).toBe('2 min');
+  expect(activeGear(trip, SEA, setup.state.now, 'all')).toMatchObject({
+    aboard: [{ name: 'B7', drop: lifted }],
+    inWater: [],
+    nearest: null,
+    collected: [],
+    collectedCount: 0
+  });
+  expect(canUndoCollect(trip, lifted)).toBe(false);
+  expect(canUndoLift(trip, lifted)).toBe(true);
+  fixAt(setup, 0.003);
+  expect((await run(book.lift(drop.id))).changed).toBe(false);
+  expect((await run(book.collect(drop.id))).changed).toBe(false);
+  expect((await flip(book.moveDrop(drop.id)))._tag).toBe('NotInWater');
+  expect((await flip(book.undoMove(moved.move)))._tag).toBe('MovedSince');
+  expect(
+    (
+      await flip(
+        book.saveDrop(drop.id, { ...NO_DETAILS, catch: crabs(1, 0) }, null)
+      )
+    )._tag
+  ).toBe('NotCollected');
+  expect(await run(book.undoDrop(drop.id))).toEqual(trip);
+  expect(await run(activeIn(reopened))).toEqual(trip);
+  expect((await run(reopened.undoLift(drop.id))).changed).toBe(true);
+  expect((await run(reopened.undoLift(drop.id))).changed).toBe(false);
+  expect(await run(activeIn(book))).toEqual(moved.trip);
+});
+
+it.each(['named', 'unnamed'])(
+  'starts a separate soak for %s gear and protects the earlier lift from stale actions',
+  async (kind) => {
+    const setup = withoutLocation();
+    const book = await setup.open();
+    const first =
+      kind === 'named' ? await coded(book, 'B7') : await place(book, 'pot');
+    setup.advance(60_000);
+    await run(book.lift(first.drop.id));
+    setup.advance(120_000);
+    const second =
+      kind === 'named'
+        ? await coded(book, 'b7')
+        : await dropAgain(book, first.drop.id);
+    expect(second.trip.drops).toMatchObject([
+      { id: first.drop.id, liftedAt: T0 + 60_000 },
+      { gearId: first.drop.gearId, placedAt: T0 + 180_000, collectedAt: null }
+    ]);
+    expect(
+      activeGear(second.trip, null, setup.state.now, 'all').aboard
+    ).toEqual([]);
+    expect((await flip(book.undoLift(first.drop.id)))._tag).toBe(
+      'DroppedAgain'
+    );
+    expect(
+      (await flip(book.placeDrop({ again: first.drop.id }).result))._tag
+    ).toBe('CannotDropAgain');
+    await run(book.collect(second.drop.id));
+    await run(
+      book.saveDrop(second.drop.id, { ...NO_DETAILS, catch: crabs(1, 0) }, null)
+    );
+    const ended = await run(book.endTrip(first.trip.id));
+    expect(pastTripSummaries([ended])[0]).toMatchObject({
+      counts: '2 drops',
+      catchTotal: '1 Dungeness kept'
+    });
+    expect(pastGear(ended, 'all').rows[0].status).toBe('Brought aboard');
+    expect((await flip(book.undoLift(first.drop.id)))._tag).toBe(
+      'DropNotFound'
+    );
+  }
+);
+
 it('reuses one gear per code across soaks without treating a personal label as a code', async () => {
   const { open } = withoutLocation();
   const book = await open();
@@ -2048,7 +2180,7 @@ it('keeps each kind when a collected pot name is reused for a net', async () => 
 });
 
 it('rejects a stale Retry, a second placement and a restore after another tab deploys the same code', async () => {
-  const { open } = withoutLocation();
+  const { open, advance } = withoutLocation();
   const book = await open();
   await place(book, 'net');
   const first = await coded(book, 'A1');
@@ -2063,6 +2195,11 @@ it('rejects a stale Retry, a second placement and a restore after another tab de
   expect((await flip(again.result))._tag).toBe('CannotDropAgain');
   expect((await flip(book.restoreDrop(deletion)))._tag).toBe('DroppedAgain');
   expect(await run(activeIn(book))).toEqual(deployed.trip);
+
+  advance(60_000);
+  const lifted = await run(book.lift(deployed.drop.id));
+  expect((await flip(failed.retry))._tag).toBe('CannotDropAgain');
+  expect(await run(activeIn(book))).toEqual(lifted.trip);
 });
 
 it('corrects an open code to new and free gear without renaming past soaks or leaving unused gear', async () => {

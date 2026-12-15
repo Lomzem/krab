@@ -21,10 +21,9 @@ import {
   TripNotEnded,
   TripNotFound
 } from './failures';
-import { reassign, withoutDrop, type FoundDrop } from './gear';
+import { isInWater, reassign, withoutDrop, type FoundDrop } from './gear';
 import {
   activeOf,
-  collectDrop,
   deletionOf,
   editDrop,
   endTrip,
@@ -32,9 +31,11 @@ import {
   findDrop,
   moveDrop,
   restoreDrop,
+  retrieveDrop,
   switchKind,
   tripsOf,
-  uncollectDrop,
+  undoRetrieval,
+  type Retrieval,
   unmoveDrop
 } from './rules';
 import { availability } from './availability';
@@ -84,6 +85,9 @@ export type { OutboxEntry, RemoteTrip, SyncAck, TripSync } from './sync';
 export {
   canDropAgain,
   canUndoCollect,
+  canUndoLift,
+  isInWater,
+  soakEndedAt,
   firstPlacedAt,
   gearCodeKey,
   labelChoice,
@@ -124,6 +128,7 @@ export {
   timeInWater,
   tripDates,
   type ActiveGear,
+  type AboardRow,
   type CollectedRow,
   type Day,
   type DaySelection,
@@ -151,9 +156,9 @@ export const sameDrop = (
   expected: NonNullable<DropEdit['expected']>
 ) => Equal.equals(drop, expected.drop) && Equal.equals(gear, expected.gear);
 
-type Collection = NamedTrip & { changed: boolean };
+type Retrieved = NamedTrip & { changed: boolean };
 
-type Uncollection = NamedTrip &
+type Restored = NamedTrip &
   ({ changed: false } | { changed: true; catchCleared: boolean });
 
 type Moved = NamedTrip & { move: Move };
@@ -181,10 +186,16 @@ export type TripBook = {
   ) => Effect.Effect<Saved, SaveError | StorageFailed>;
   collect: (
     dropId: string
-  ) => Effect.Effect<Collection, DropNotFound | StorageFailed>;
+  ) => Effect.Effect<Retrieved, DropNotFound | StorageFailed>;
+  lift: (
+    dropId: string
+  ) => Effect.Effect<Retrieved, DropNotFound | StorageFailed>;
   undoCollect: (
     dropId: string
-  ) => Effect.Effect<Uncollection, DropNotFound | DroppedAgain | StorageFailed>;
+  ) => Effect.Effect<Restored, DropNotFound | DroppedAgain | StorageFailed>;
+  undoLift: (
+    dropId: string
+  ) => Effect.Effect<Retrieved, DropNotFound | DroppedAgain | StorageFailed>;
   moveDrop: (
     dropId: string
   ) => Effect.Effect<
@@ -219,23 +230,47 @@ const activeDrop = (trips: readonly Trip[], dropId: string) => {
   return active ? findDrop([active], dropId) : null;
 };
 
-const collection = (
-  found: FoundDrop,
-  changed: Trip | null
-): Change<Collection> => {
-  const name = gearName(found.gear);
-  return changed
-    ? {
-        put: [changed],
+const retrieve =
+  (storage: TripStorage, clock: Clock, action: Retrieval) => (dropId: string) =>
+    Effect.suspend(() => {
+      const at = clock.now();
+      return storage.readModifyWrite<Retrieved, DropNotFound>((trips) => {
+        const found = activeDrop(trips, dropId);
+        if (!found) return Result.fail(new DropNotFound({ dropId }));
+        const changed = retrieveDrop(found.trip, found.drop, action, at);
+        return Result.succeed({
+          put: changed ? [changed] : [],
+          remove: [],
+          result: {
+            trip: changed ?? found.trip,
+            name: gearName(found.gear),
+            changed: changed !== null
+          }
+        });
+      });
+    });
+
+const undo = (storage: TripStorage, action: Retrieval) => (dropId: string) =>
+  storage.readModifyWrite<Restored, DropNotFound | DroppedAgain>((trips) => {
+    const found = activeDrop(trips, dropId);
+    if (!found) return Result.fail(new DropNotFound({ dropId }));
+    const name = gearName(found.gear);
+    return Result.map(
+      undoRetrieval(found.trip, found.drop, action),
+      (changed): Change<Restored> => ({
+        put: changed ? [changed] : [],
         remove: [],
-        result: { trip: changed, name, changed: true }
-      }
-    : {
-        put: [],
-        remove: [],
-        result: { trip: found.trip, name, changed: false }
-      };
-};
+        result: changed
+          ? {
+              trip: changed,
+              name,
+              changed: true,
+              catchCleared: found.drop.catch !== null
+            }
+          : { trip: found.trip, name, changed: false }
+      })
+    );
+  });
 
 const moving =
   (dropId: string, at: number, { lat, lon, accuracyM }: Fix) =>
@@ -271,7 +306,9 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
   undoDrop: (dropId) =>
     storage.readModifyWrite((trips) => {
       const active = activeOf(trips);
-      if (!active?.drops.some((drop) => drop.id === dropId)) {
+      if (
+        !active?.drops.some((drop) => drop.id === dropId && isInWater(drop))
+      ) {
         return Result.succeed({ put: [], remove: [], result: active });
       }
       const trip = withoutDrop(active, dropId);
@@ -308,45 +345,10 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
         }
       }));
     }),
-  collect: (dropId) =>
-    Effect.suspend(() => {
-      const at = deps.clock.now();
-      return storage.readModifyWrite<Collection, DropNotFound>((trips) => {
-        const found = activeDrop(trips, dropId);
-        if (!found) return Result.fail(new DropNotFound({ dropId }));
-        return Result.succeed(
-          collection(found, collectDrop(found.trip, found.drop, at))
-        );
-      });
-    }),
-  undoCollect: (dropId) =>
-    storage.readModifyWrite<Uncollection, DropNotFound | DroppedAgain>(
-      (trips) => {
-        const found = activeDrop(trips, dropId);
-        if (!found) return Result.fail(new DropNotFound({ dropId }));
-        const name = gearName(found.gear);
-        return Result.map(
-          uncollectDrop(found.trip, found.drop),
-          (changed): Change<Uncollection> =>
-            changed
-              ? {
-                  put: [changed],
-                  remove: [],
-                  result: {
-                    trip: changed,
-                    name,
-                    changed: true,
-                    catchCleared: found.drop.catch !== null
-                  }
-                }
-              : {
-                  put: [],
-                  remove: [],
-                  result: { trip: found.trip, name, changed: false }
-                }
-        );
-      }
-    ),
+  collect: retrieve(storage, deps.clock, 'collect'),
+  lift: retrieve(storage, deps.clock, 'lift'),
+  undoCollect: undo(storage, 'collect'),
+  undoLift: undo(storage, 'lift'),
   moveDrop: (dropId) =>
     Effect.suspend((): ReturnType<TripBook['moveDrop']> => {
       const at = deps.clock.now();

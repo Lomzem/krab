@@ -29,6 +29,7 @@
     'undo-drop': 8000,
     restore: 8000,
     'undo-collect': 8000,
+    'undo-lift': 8000,
     'undo-move': 8000
   };
   const STEP_MS = 1000;

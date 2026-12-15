@@ -41,9 +41,17 @@ export type Catch = typeof Catch.Type;
 export type Species = Exclude<keyof Catch, 'unspecified'>;
 export type Fate = keyof SpeciesCatch;
 
-const Collection = Schema.Union([
-  Schema.Struct({ collectedAt: Schema.Null, catch: Schema.Null }),
-  Schema.Struct({ collectedAt: Schema.Finite, catch: Schema.NullOr(Catch) })
+const Retrieval = Schema.Union([
+  Schema.Struct({
+    liftedAt: Schema.optionalKey(Schema.Finite),
+    collectedAt: Schema.Null,
+    catch: Schema.Null
+  }),
+  Schema.Struct({
+    liftedAt: Schema.optionalKey(Schema.Never),
+    collectedAt: Schema.Finite,
+    catch: Schema.NullOr(Catch)
+  })
 ]);
 
 const [Placed, Unplaced] = Located.members;
@@ -63,7 +71,7 @@ export type Placement = typeof Placement.Type;
 const dropLocated = <const Fields extends Schema.Struct.Fields>(
   located: Fields
 ) =>
-  Collection.mapMembers(
+  Retrieval.mapMembers(
     Tuple.map(
       Schema.fieldsAssign({
         id: Schema.String,

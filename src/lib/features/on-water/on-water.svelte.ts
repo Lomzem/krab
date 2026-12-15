@@ -31,12 +31,10 @@ export type Offer =
   | { action: 'undo-drop'; dropId: string; name: string }
   | { action: 'restore'; deletion: Deletion; name: string }
   | { action: 'undo-collect'; dropId: string; name: string; failed?: true }
+  | { action: 'undo-lift'; dropId: string; name: string }
   | { action: 'undo-move'; move: Move; name: string };
 
-export type Undo = Extract<
-  Offer,
-  { action: 'undo-drop' | 'restore' | 'undo-collect' | 'undo-move' }
->;
+export type Undo = Exclude<Offer, { action: 'none' }>;
 
 type UndoCollect = Extract<Offer, { action: 'undo-collect' }>;
 
@@ -129,7 +127,7 @@ const moveFailure = (failure: MoveFailure) => {
       : "Couldn't move, no fresh position";
   }
   if (failure._tag === 'DropNotFound') return 'That drop is gone';
-  if (failure._tag === 'NotInWater') return "Couldn't move, gear collected";
+  if (failure._tag === 'NotInWater') return 'Gear no longer in water';
   return "Couldn't move";
 };
 
@@ -356,10 +354,15 @@ export class OnWater {
 
   get undoBlocked() {
     const offer = this.notice?.offer;
-    return offer?.action === 'undo-collect' && this.saving(offer.dropId);
+    return (
+      (offer?.action === 'undo-collect' || offer?.action === 'undo-lift') &&
+      this.saving(offer.dropId)
+    );
   }
 
   async undo(undo: Undo) {
+    if (undo.action === 'undo-lift')
+      return this.undoLift(undo.dropId, undo.name);
     if (undo.action === 'undo-collect')
       return this.undoCollect(undo.dropId, undo.name);
     if (undo.action === 'undo-move') {
@@ -473,6 +476,39 @@ export class OnWater {
     const { name, move } = moved.success;
     this.#say(`${name} moved`, { action: 'undo-move', move, name });
     return true;
+  }
+
+  async lift(dropId: string) {
+    if (this.saving(dropId)) return false;
+    const lifted = await this.#trackSave([dropId], this.#book.lift(dropId));
+    if (Result.isFailure(lifted)) {
+      this.#say(
+        lifted.failure._tag === 'DropNotFound'
+          ? 'That drop is gone'
+          : "Couldn't bring gear aboard"
+      );
+      return false;
+    }
+    const { name, changed } = lifted.success;
+    if (changed)
+      this.#say(`${name} aboard`, { action: 'undo-lift', dropId, name });
+    return changed;
+  }
+
+  async undoLift(dropId: string, name: string) {
+    if (this.saving(dropId)) return false;
+    const undone = await this.#trackSave([dropId], this.#book.undoLift(dropId));
+    if (Result.isFailure(undone)) {
+      if (undone.failure._tag === 'DroppedAgain')
+        this.#say(droppedAgainText(name));
+      else if (undone.failure._tag === 'DropNotFound')
+        this.#say(`Couldn't undo, ${name} is gone`);
+      else this.#say("Couldn't undo", { action: 'undo-lift', dropId, name });
+      return false;
+    }
+    if (undone.success.changed)
+      this.#say(`${undone.success.name} back in the water`);
+    return undone.success.changed;
   }
 
   async undoCollect(dropId: string, name: string) {

@@ -6,7 +6,12 @@ export type FoundDrop = { trip: Trip; drop: Drop; gear: Gear };
 
 export const gearCodeKey = (code: string) => code.trim().toLowerCase();
 
-export const isInWater = (drop: Drop) => drop.collectedAt === null;
+export const soakEndedAt = (drop: Drop) => drop.liftedAt ?? drop.collectedAt;
+
+export const isInWater = (
+  drop: Drop
+): drop is Drop & { collectedAt: null; liftedAt?: never } =>
+  soakEndedAt(drop) === null;
 
 const dropsOf = (trip: Trip, gearId: string) =>
   trip.drops.filter((drop) => drop.gearId === gearId);
@@ -45,21 +50,27 @@ const historyOf = (trip: Trip, gearId: string) => {
   return trip.drops.filter((drop) => ids.has(drop.gearId));
 };
 
-const inWaterOnlyLast = (trip: Trip, gearId: string) => {
+const nonOverlapping = (trip: Trip, gearId: string) => {
   const drops = historyOf(trip, gearId);
-  const wet = drops.filter(isInWater);
-  return wet.length === 0 || (wet.length === 1 && drops.at(-1) === wet[0]);
+  return drops.every((drop, index) => {
+    const next = drops.at(index + 1);
+    const end = soakEndedAt(drop);
+    return !next || (end !== null && end <= firstPlacedAt(next));
+  });
 };
 
-const isLatestCollected = (trip: Trip, drop: Drop) => {
-  if (trip.endedAt !== null || isInWater(drop)) return false;
+export const canDropAgain = (trip: Trip, drop: Drop, at = Infinity) => {
+  const end = soakEndedAt(drop);
+  if (trip.endedAt !== null || end === null || end > at) return false;
   const drops = historyOf(trip, drop.gearId);
   return drops.at(-1)?.id === drop.id && !drops.some(isInWater);
 };
 
-export const canDropAgain = isLatestCollected;
+export const canUndoCollect = (trip: Trip, drop: Drop) =>
+  drop.collectedAt !== null && canDropAgain(trip, drop);
 
-export const canUndoCollect = isLatestCollected;
+export const canUndoLift = (trip: Trip, drop: Drop) =>
+  drop.liftedAt !== undefined && canDropAgain(trip, drop);
 
 type Assignment = { trip: Trip; gear: Gear };
 
@@ -91,8 +102,12 @@ const assign = (
 
 export const gearForPlacement = (
   trip: Trip,
-  target: { kind: Kind; code?: string; gearId: string }
-) => assign(trip, target, null);
+  target: { kind: Kind; code?: string; gearId: string },
+  at: number
+) =>
+  target.code && overlapsHistory(trip, target.code, at)
+    ? null
+    : assign(trip, target, null);
 
 const withDrops = (trip: Trip, drops: readonly Drop[]): Trip => {
   const used = new Set(drops.map((drop) => drop.gearId));
@@ -139,16 +154,17 @@ export const reconcileGear = (trip: Trip): Trip => {
   );
 };
 
-const overlapsHistory = (trip: Trip, code: string, incoming: Drop) => {
-  const start = firstPlacedAt(incoming);
-  const index = trip.drops.indexOf(incoming);
+const overlapsHistory = (
+  trip: Trip,
+  code: string,
+  start: number,
+  index = trip.drops.length
+) => {
   const ids = namedIds(trip, code);
-  return trip.drops.some(
-    (item, i) =>
-      item.collectedAt !== null &&
-      (item.collectedAt > start || i > index) &&
-      ids.has(item.gearId)
-  );
+  return trip.drops.some((item, i) => {
+    const end = soakEndedAt(item);
+    return end !== null && (end > start || i > index) && ids.has(item.gearId);
+  });
 };
 
 export const labelChoice = (
@@ -163,9 +179,15 @@ export const labelChoice = (
     code,
     gear.kind
   );
-  if (other?.id === drop.id || overlapsHistory(trip, code, drop)) return null;
-  if (other && (!existing || overlapsHistory(trip, gear.code, other)))
-    return null;
+  const overlaps = (name: string, incoming: Drop) =>
+    overlapsHistory(
+      trip,
+      name,
+      firstPlacedAt(incoming),
+      trip.drops.indexOf(incoming)
+    );
+  if (other?.id === drop.id || overlaps(code, drop)) return null;
+  if (other && (!existing || overlaps(gear.code, other))) return null;
   return { code, swapId: other?.id ?? null };
 };
 
@@ -230,7 +252,7 @@ export const restoreIn = (
         ),
     drops: insertDrop(trip.drops, { ...drop, gearId })
   };
-  return inWaterOnlyLast(restored, gearId)
+  return nonOverlapping(restored, gearId)
     ? Result.succeed(restored)
     : Result.fail(new DroppedAgain({ dropId: drop.id }));
 };

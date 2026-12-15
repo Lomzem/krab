@@ -3,7 +3,12 @@
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
-  import { canUndoCollect, type Drop } from '#lib/features/trip/index.js';
+  import {
+    canUndoCollect,
+    canUndoLift,
+    isInWater,
+    type Drop
+  } from '#lib/features/trip/index.js';
   import { catchDraftOf, draftChanged } from './details-draft';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import { PROBLEM } from './controls';
@@ -137,10 +142,28 @@
   });
 
   const collectLeads = $derived(
-    subject !== null &&
-      subject.drop.collectedAt === null &&
-      subject.trip.endedAt === null
+    subject !== null && isInWater(subject.drop) && subject.trip.endedAt === null
   );
+
+  const undoAction = $derived.by(() => {
+    if (!subject) return null;
+    const { trip, drop } = subject;
+    if (canUndoCollect(trip, drop))
+      return {
+        label: 'Undo collect',
+        run: () => {
+          session.undoCollect();
+        }
+      };
+    if (canUndoLift(trip, drop))
+      return {
+        label: 'Undo lift',
+        run: () => {
+          session.undoLift();
+        }
+      };
+    return null;
+  });
 
   const detailsChanged = $derived.by(() => {
     const draft = session.draft;
@@ -184,7 +207,7 @@
       <span
         class={[
           'grid size-9 flex-none place-items-center rounded-control',
-          subject.drop.collectedAt === null && subject.trip.endedAt === null
+          collectLeads
             ? 'border border-border bg-card text-action'
             : 'bg-accent text-accent-foreground'
         ]}><GearIcon kind={subject.gear.kind} size={20} /></span
@@ -228,12 +251,12 @@
         {direction}
       />
     {/key}
-    {#if !canUndoCollect(subject.trip, subject.drop)}
+    {#if !undoAction}
       <UiButton
         variant="destructive-ghost"
         size="compact"
         class="mt-6 -ml-3"
-        aria-disabled={busy}
+        aria-disabled={busy || session.saving}
         onclick={() => {
           session.deleteDrop();
         }}>Delete drop</UiButton
@@ -259,13 +282,11 @@
         {failure}
       </p>
     {/if}
-    {#if subject && canUndoCollect(subject.trip, subject.drop)}
+    {#if undoAction}
       <UiButton
         class="min-w-0 flex-[1_1_8rem] px-2"
         aria-disabled={busy || session.saving}
-        onclick={() => {
-          session.undoCollect();
-        }}>Undo collect</UiButton
+        onclick={undoAction.run}>{undoAction.label}</UiButton
       >
     {/if}
     <UiButton

@@ -136,6 +136,7 @@ it('leaves missing counts blank and keeps recorded zeroes and drop labels distin
       ...trip,
       gear: [{ id: 'g1', kind: 'pot', number: 1 }],
       drops: [
+        { ...drop, id: 'aboard', placedAt: 1000, liftedAt: 2000 },
         { ...drop, collectedAt: 4000 },
         {
           ...drop,
@@ -151,6 +152,9 @@ it('leaves missing counts blank and keeps recorded zeroes and drop labels distin
     }
   ]);
   expect(csv).toContain(',g1,,pot,1,d1,1,Reef,');
+  expect(csv).toContain(
+    ',aboard,1,Reef,1970-01-01T00:00:01.000Z,1970-01-01T00:00:02.000Z,lifted,-47.125,-128.625,8,,Squid,0,,,,,,,\r\n'
+  );
   expect(csv).toContain(',collected,-47.125,-128.625,8,,Squid,0,,,,,,,\r\n');
   expect(csv).toContain(
     ',collected,-47.125,-128.625,8,,Squid,0,,0,0,0,0,,\r\n'

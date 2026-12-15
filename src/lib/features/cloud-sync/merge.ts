@@ -26,8 +26,8 @@ const placementKey = ({ placedAt, position, noPosition }: Placement) =>
 const byPlacement = (a: Placement, b: Placement) =>
   a.placedAt - b.placedAt || placementKey(a).localeCompare(placementKey(b));
 
-const withPlacements = (drop: Drop, local: Drop, remote: Drop): Drop => {
-  const own = placementsOf(local);
+const withPlacements = (drop: Drop, remote: Drop): Drop => {
+  const own = placementsOf(drop);
   const all = new Map(
     [...own, ...placementsOf(remote)].map((item) => [placementKey(item), item])
   );
@@ -37,21 +37,36 @@ const withPlacements = (drop: Drop, local: Drop, remote: Drop): Drop => {
   return { ...drop, ...current, moves: ordered.slice(0, -1) };
 };
 
-const collectedFrom = (drop: Drop, from: Drop): Drop =>
-  from.collectedAt === null
-    ? { ...drop, collectedAt: null, catch: null }
-    : { ...drop, collectedAt: from.collectedAt, catch: from.catch };
-
-const mergeCollection = (local: Drop, remote: Drop): Drop => {
-  if (local.collectedAt === null) return collectedFrom(local, remote);
-  if (local.catch === null && remote.catch !== null) {
-    return collectedFrom(local, remote);
+const retrievalOf = (local: Drop, remote: Drop) => {
+  if (local.catch !== null) return local;
+  if (remote.catch !== null) return remote;
+  if (local.liftedAt !== undefined && remote.liftedAt !== undefined) {
+    return local.liftedAt >= remote.liftedAt ? local : remote;
   }
-  return local;
+  if (local.liftedAt !== undefined) return local;
+  if (remote.liftedAt !== undefined) return remote;
+  return local.collectedAt === null ? remote : local;
 };
 
-const mergeDrop = (local: Drop, remote: Drop): Drop =>
-  withPlacements(mergeCollection(local, remote), local, remote);
+const mergeDrop = (local: Drop, remote: Drop): Drop => {
+  const placed = withPlacements(local, remote);
+  const end = retrievalOf(local, remote);
+  if (end.liftedAt !== undefined) {
+    return {
+      ...placed,
+      liftedAt: Math.max(placed.placedAt, end.liftedAt),
+      collectedAt: null,
+      catch: null
+    };
+  }
+  if (end.collectedAt === null) return placed;
+  const { liftedAt: _liftedAt, ...details } = placed;
+  return {
+    ...details,
+    collectedAt: Math.max(placed.placedAt, end.collectedAt),
+    catch: end.catch
+  };
+};
 
 const mergeGear = (local: Gear, remote: Gear): Gear =>
   local.code === undefined && remote.code !== undefined

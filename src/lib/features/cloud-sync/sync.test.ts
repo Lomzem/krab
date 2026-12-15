@@ -5,6 +5,7 @@ import { pull, pushBatch } from '../../../../convex/trips';
 import {
   tripBook,
   type Catch,
+  type Drop,
   type Placement,
   type Trip,
   type TripBook,
@@ -159,6 +160,13 @@ const fakeServer = () => {
       status: 200,
       headers: { 'content-type': 'application/json' }
     });
+  const context = (userId: string | null) => ({
+    auth: {
+      getUserIdentity: () =>
+        Promise.resolve(userId === null ? null : { subject: userId })
+    },
+    db: store.db
+  });
   let attempts = 0;
   const fetch = async (input: string, init: RequestInit & { body: string }) => {
     attempts += 1;
@@ -182,15 +190,8 @@ const fakeServer = () => {
     const pushing = body.path === 'trips:pushBatch';
     calls.push({ path: body.path, userId, args });
     if (pushing && current.kind === 'hold') await current.release;
-    const ctx = {
-      auth: {
-        getUserIdentity: () =>
-          Promise.resolve(userId === null ? null : { subject: userId })
-      },
-      db: store.db
-    };
     const handler = HANDLERS.get(body.path);
-    const value = handler ? await handler(ctx, args) : null;
+    const value = handler ? await handler(context(userId), args) : null;
     if (pushing && current.kind === 'lose-response') {
       mode = { kind: 'up' };
       return Promise.reject(new TypeError('connection lost'));
@@ -199,6 +200,7 @@ const fakeServer = () => {
   };
   return {
     fetch,
+    context,
     calls,
     attempts: () => attempts,
     pushes: () => calls.filter((call) => call.path === 'trips:pushBatch'),
@@ -1563,71 +1565,151 @@ it('keeps the personal label and number of a simultaneous drop that lost its gea
   expect(mergeTrips(merged, a)).toEqual(merged);
 });
 
-it('keeps gear codes and moves that an old client cannot see when it rewrites the whole trip', async () => {
-  const phone = device(timers, 'ana');
-  await phone.engine.start('ana');
-  await drop(phone, 'pot');
-  await phone.engine.syncNow();
-  const base = stored('ana');
-  await otherPhone(
-    {
-      ...base,
-      gear: [{ ...base.gear[0], code: 'R7' }],
-      drops: [
-        { ...base.drops[0], ...at(48.1, T0 + 60_000), moves: [FIRST_FIX] }
-      ]
-    },
-    1
-  );
-  const { ConvexHttpClient } = await import('convex/browser');
-  const { makeFunctionReference } = await import('convex/server');
-  const old = new ConvexHttpClient(URL, { logger: false });
-  old.setAuth('ana');
+const start = {
+  id: 'd1',
+  gearId: 'g1',
+  ...at(48, T0),
+  label: '',
+  bait: '',
+  depthFt: null,
+  notes: '',
+  collectedAt: null,
+  catch: null
+} satisfies Drop;
 
-  await old.mutation(makeFunctionReference<'mutation'>('trips:pushBatch'), {
-    batchId: 'old-client',
+const withDrop = (item: Drop): Trip => ({
+  id: 'trip',
+  startedAt: T0,
+  endedAt: null,
+  gear: [{ id: 'g1', kind: 'pot', number: 1 }],
+  drops: [item],
+  next: { pot: 2, net: 1 }
+});
+
+const movedDrop = (current: Placement) => ({
+  ...start,
+  ...current,
+  moves: [at(48, T0)]
+});
+
+const pushDocument = (payload: { id: string }, protocol?: number) =>
+  handlerOf(pushBatch)(server.context('ana'), {
+    batchId: 'client',
+    ...(protocol === undefined ? {} : { protocol }),
     items: [
-      {
-        tripId: base.id,
-        expectedRevision: 2,
-        deleted: false,
-        payload: { ...base, drops: [{ ...base.drops[0], label: 'old edit' }] }
-      }
+      { tripId: payload.id, expectedRevision: 1, deleted: false, payload }
     ]
   });
 
-  expect(stored('ana')).toMatchObject({
-    gear: [{ code: 'R7' }],
-    drops: [{ label: 'old edit', ...at(48.1, T0 + 60_000), moves: [FIRST_FIX] }]
-  });
-  await otherPhone({ ...stored('ana'), gear: base.gear }, 3);
-  expect(stored('ana').gear).toEqual(base.gear);
+it.each([undefined, 2])(
+  'keeps a lift through a protocol %s edit and lets a current client undo it',
+  async (protocol) => {
+    const moved = movedDrop(at(48.1, T0 + 1));
+    const liftedAt = T0 + 2;
+    const trip = withDrop({ ...moved, liftedAt });
+    const gear = [{ ...trip.gear[0], code: 'R7' }];
+    await otherPhone({ ...trip, gear }, null);
+    const edited = withDrop({ ...start, label: 'old edit' });
+    await pushDocument(edited, protocol);
+    const legacy = protocol === undefined;
+    expect(stored('ana')).toEqual({
+      ...edited,
+      gear: legacy ? gear : edited.gear,
+      drops: [{ ...(legacy ? moved : start), label: 'old edit', liftedAt }]
+    });
+    await otherPhone(edited, 2);
+    expect(server.pushes().at(-1)?.args.protocol).toBe(3);
+    expect(stored('ana')).toEqual(edited);
+  }
+);
+
+it('keeps a legacy catch when the server has a later move and lift', async () => {
+  const moved = movedDrop(at(48.1, T0 + 2));
+  await otherPhone(withDrop({ ...moved, liftedAt: T0 + 3 }), null);
+  await pushDocument(
+    withDrop({ ...start, collectedAt: T0 + 1, catch: crabs(2) })
+  );
+  expect(stored('ana')).toEqual(
+    withDrop({ ...moved, collectedAt: T0 + 2, catch: crabs(2) })
+  );
+});
+
+it.each([
+  ['a collection', { collectedAt: T0 + 1 }],
+  ['a catch', { catch: crabs(1) }],
+  ['an end before placement', { liftedAt: T0 - 1 }],
+  ['a nonfinite end', { liftedAt: Infinity }]
+])(
+  'rejects a lift with %s without replacing the stored trip',
+  async (_, invalid) => {
+    const trip = withDrop(start);
+    await otherPhone(trip, null);
+    const payload = {
+      ...trip,
+      drops: [{ ...start, liftedAt: T0 + 2, ...invalid }]
+    };
+    expect(await pushDocument(payload, 3)).toMatchObject({
+      results: [{ status: 'conflict', serverRevision: 1 }]
+    });
+    expect(stored('ana')).toEqual(trip);
+  }
+);
+
+it('keeps a lift and a new soak on the same gear through a stale offline edit', async () => {
+  const ana = device(timers, 'ana');
+  const ben = device(timers, 'ana');
+  await ana.engine.start('ana');
+  const first = await drop(ana, 'pot');
+  await ana.engine.syncNow();
+  await ben.engine.start('ana');
+  timers.advance(1000);
+  await run(ana.book.lift(first.drop.id));
+  timers.advance(1000);
+  const next = await run(ana.book.placeDrop({ again: first.drop.id }).result);
+  await run(
+    ben.book.saveDrop(
+      first.drop.id,
+      {
+        details: { label: 'red float', bait: '', depthFt: null, notes: '' },
+        catch: null
+      },
+      null
+    )
+  );
+  await ana.engine.syncNow();
+  await ben.engine.syncNow();
+  await ana.engine.syncNow();
+  const merged = stored('ana');
+  expect(merged.drops).toEqual([
+    { ...first.drop, label: 'red float', liftedAt: T0 + 1000 },
+    { ...next.drop, gearId: first.drop.gearId }
+  ]);
+  expect((await ana.trips()).active).toEqual(merged);
+  expect((await ben.trips()).active).toEqual(merged);
+});
+
+it('keeps the lift after a concurrent move and ends the soak no earlier than the last placement', () => {
+  const lifted = withDrop({ ...start, liftedAt: T0 + 1 });
+  const moved = movedDrop(at(48.1, T0 + 2));
+  const expected = withDrop({ ...moved, liftedAt: T0 + 2 });
+  expect(mergeTrips(lifted, withDrop(moved))).toEqual(expected);
+  expect(mergeTrips(withDrop(moved), lifted)).toEqual(expected);
+});
+
+it('keeps the catch when another phone moved the trap and brought it aboard', () => {
+  const caught = withDrop({ ...start, collectedAt: T0 + 1, catch: crabs(2) });
+  const moved = movedDrop(at(48.1, T0 + 2));
+  const lifted = withDrop({ ...moved, liftedAt: T0 + 3 });
+  const expected = withDrop({ ...moved, collectedAt: T0 + 2, catch: crabs(2) });
+  expect(mergeTrips(caught, lifted)).toEqual(expected);
+  expect(mergeTrips(lifted, caught)).toEqual(expected);
 });
 
 it('keeps both moves that two phones made concurrently, in either merge order', () => {
-  const start: Trip['drops'][number] = {
-    id: 'd1',
-    gearId: 'g1',
-    ...at(48, T0),
-    label: '',
-    bait: '',
-    depthFt: null,
-    notes: '',
-    collectedAt: null,
-    catch: null
-  };
-  const trip = (current: Placement): Trip => ({
-    id: 'trip',
-    startedAt: T0,
-    endedAt: null,
-    gear: [{ id: 'g1', kind: 'pot', number: 1 }],
-    drops: [{ ...start, ...current, moves: [at(48, T0)] }],
-    next: { pot: 2, net: 1 }
-  });
   const earlier = { ...at(48.1, T0 + 1), bait: 'herring', depthFt: 35 };
   const later = { ...at(48.2, T0 + 2), bait: 'squid', depthFt: 40 };
-  const left = trip(earlier);
-  const right = trip(later);
+  const left = withDrop(movedDrop(earlier));
+  const right = withDrop(movedDrop(later));
 
   expect(mergeTrips(left, right)).toEqual(mergeTrips(right, left));
   expect(mergeTrips(left, right).drops).toEqual([

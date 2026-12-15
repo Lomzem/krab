@@ -19,6 +19,7 @@
   import {
     activeGear,
     inWaterCount,
+    isInWater,
     type Drop,
     type DropAttempt,
     type DropDetails,
@@ -139,6 +140,8 @@
     save: (dropId, edit, nextKind) => water.save(dropId, edit, nextKind),
     reassign: (dropId, code, swapId) => water.reassign(dropId, code, swapId),
     collect: (dropId) => water.collect(dropId),
+    lift: (dropId) => water.lift(dropId),
+    undoLift: (dropId, name) => water.undoLift(dropId, name),
     move: async (dropId) => {
       const moved = await water.move(dropId);
       now = Date.now();
@@ -180,7 +183,7 @@
   );
   const board = $derived(roster.board(gear));
   const selectedRow = $derived(
-    mapSelection?.collectedAt === null
+    mapSelection && isInWater(mapSelection)
       ? gear?.inWater.find((row) => row.drop.id === mapSelection?.id)
       : null
   );
@@ -218,10 +221,9 @@
 
   $effect(() => {
     if (!mapSelection) return;
-    const visible =
-      mapSelection.collectedAt === null
-        ? Boolean(selectedRow?.drop.position)
-        : mapFilter.collected;
+    const visible = isInWater(mapSelection)
+      ? Boolean(selectedRow?.drop.position)
+      : mapSelection.collectedAt !== null && mapFilter.collected;
     if (!visible || !gear?.inDays.has(mapSelection.id)) clearMapSelection();
   });
 
@@ -388,7 +390,7 @@
     mapFilter = filterToShow(mapFilter, gear.inDays, target);
     mapSelection = target;
     dropNoticeOnShow =
-      target.collectedAt === null && water.notice?.offer.action === 'undo-drop'
+      isInWater(target) && water.notice?.offer.action === 'undo-drop'
         ? water.notice.key
         : null;
     showOnMap = target.id;

@@ -8,6 +8,7 @@
   import {
     dayGroups,
     inWaterCount,
+    isInWater,
     pastGear,
     pastTripSummaries,
     type PastDaySelection,
@@ -175,6 +176,10 @@
 
   const pinDetails = (row: PastDropRow) =>
     [row.day?.text, row.status].filter((part): part is string => Boolean(part));
+  const rowState = ({ drop }: PastDropRow) => {
+    if (isInWater(drop)) return 'uncollected';
+    return drop.liftedAt === undefined ? 'collected' : 'aboard';
+  };
 
   const mapItems = $derived(
     rows.flatMap((row): MapItem[] =>
@@ -186,7 +191,7 @@
               layer: 'past',
               mark: row.gear.code ?? row.gear.number,
               day: row.day,
-              uncollected: row.drop.collectedAt === null,
+              uncollected: isInWater(row.drop),
               name: row.name,
               label: row.drop.label,
               details: pinDetails(row),
@@ -211,7 +216,7 @@
         name={row.name}
         kind={row.gear.kind}
         drop={row.drop}
-        state={row.drop.collectedAt === null ? 'uncollected' : 'collected'}
+        state={rowState(row)}
         onopen={(opener) => {
           onopen(
             row.drop.id,
@@ -221,7 +226,7 @@
         }}
       >
         <span class="flex items-center gap-1.5">
-          {#if row.drop.collectedAt === null}
+          {#if isInWater(row.drop)}
             <UncollectedMark size={16} />
           {/if}
           {row.status}

@@ -1,4 +1,4 @@
-import type { Drop, Trip } from '#lib/features/trip/index.js';
+import { soakEndedAt, type Drop, type Trip } from '#lib/features/trip/index.js';
 
 const cell = (value: string | number | null | undefined) => {
   if (value == null) return '';
@@ -13,6 +13,7 @@ const utc = (at: number | null) =>
 
 const status = (trip: Trip, drop: Drop, relocated: boolean) => {
   if (relocated) return 'relocated';
+  if (drop.liftedAt !== undefined) return 'lifted';
   if (drop.collectedAt !== null) return 'collected';
   return trip.endedAt === null ? 'active' : 'uncollected';
 };
@@ -38,7 +39,7 @@ function* rows(trip: Trip) {
         soak_number: index + 1,
         label: drop.label,
         placed_utc: utc(soak.placedAt),
-        soak_ended_utc: utc(next?.placedAt ?? drop.collectedAt),
+        soak_ended_utc: utc(next?.placedAt ?? soakEndedAt(drop)),
         status: status(trip, drop, Boolean(next)),
         latitude: soak.position?.lat,
         longitude: soak.position?.lon,

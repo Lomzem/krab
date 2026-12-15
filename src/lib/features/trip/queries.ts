@@ -8,7 +8,7 @@ import {
 import type { LatLon } from '#lib/shared/lat-lon.js';
 import { bearingDeg, distanceFt, metresToFeet } from './geo';
 import { catchText, NOTHING_CAUGHT, sameCatch, totalCatch } from './catch';
-import { isInWater } from './gear';
+import { canUndoLift, isInWater, soakEndedAt } from './gear';
 import { gearName } from './rules';
 import type { Drop, Gear, Position, Trip } from './types';
 
@@ -128,7 +128,7 @@ export const roughness = (position: Position | null): SpokenText | null =>
     : null;
 
 export const timeInWater = (drop: Drop, at: number) =>
-  durationText(at - drop.placedAt);
+  durationText((soakEndedAt(drop) ?? at) - drop.placedAt);
 
 const directionTo = (from: LatLon | null, drop: Drop): Direction | null => {
   if (!from || !drop.position) return null;
@@ -166,7 +166,9 @@ export const inWaterCount = (trip: Trip) => trip.drops.filter(isInWater).length;
 
 const gearCounts = (trip: Trip) => {
   const inWater = inWaterCount(trip);
-  const collected = trip.drops.length - inWater;
+  const collected = trip.drops.filter(
+    (drop) => drop.collectedAt !== null
+  ).length;
   return {
     collectedCount: collected,
     counts: {
@@ -189,8 +191,11 @@ export type CollectedRow = {
   day: Day | null;
 };
 
+export type AboardRow = Projected & { timeInWater: SpokenText };
+
 export type ActiveGear = {
   inWater: GearRow[];
+  aboard: AboardRow[];
   collected: CollectedRow[];
   inDays: ReadonlySet<string>;
   nearest: GearRow | null;
@@ -240,6 +245,9 @@ export const activeGear = (
   );
   return {
     inWater,
+    aboard: rows
+      .filter(({ drop }) => canUndoLift(trip, drop))
+      .map((row) => ({ ...row, timeInWater: timeInWater(row.drop, at) })),
     collected,
     inDays,
     nearest:
@@ -371,6 +379,11 @@ const DAY_OF_PAST: Record<PastDaySelection, DaySelection> = {
 
 type PastGear = { rows: PastDropRow[]; multiDay: boolean };
 
+const pastStatus = (drop: Drop) => {
+  if (drop.liftedAt !== undefined) return 'Brought aboard';
+  return isInWater(drop) ? 'Uncollected' : catchText(drop.catch);
+};
+
 export const pastGear = (trip: Trip, selection: PastDaySelection): PastGear => {
   const { rows, multiDay } = projection(trip);
   const shown = dayFilter(DAY_OF_PAST[selection], multiDay, latestDrop(trip));
@@ -379,10 +392,7 @@ export const pastGear = (trip: Trip, selection: PastDaySelection): PastGear => {
       .filter(({ drop }) => shown(drop))
       .map((row) => ({
         ...row,
-        status:
-          row.drop.collectedAt === null
-            ? 'Uncollected'
-            : catchText(row.drop.catch)
+        status: pastStatus(row.drop)
       })),
     multiDay
   };

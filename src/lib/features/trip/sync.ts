@@ -1,4 +1,5 @@
 import { Effect, Result } from 'effect';
+import { soakEndedAt } from './gear';
 import {
   queue,
   type Change,
@@ -99,7 +100,7 @@ const without = <V>(record: Readonly<Record<string, V>>, key: string) =>
 const lastActivity = (trip: Trip) =>
   Math.max(
     trip.startedAt,
-    ...trip.drops.map((drop) => Math.max(drop.placedAt, drop.collectedAt ?? 0))
+    ...trip.drops.map((drop) => Math.max(drop.placedAt, soakEndedAt(drop) ?? 0))
   );
 
 const laterStart = (a: Trip, b: Trip) =>

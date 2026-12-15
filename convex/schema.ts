@@ -34,6 +34,7 @@ const drop = v.object({
   bait: v.string(),
   depthFt: v.union(v.number(), v.null()),
   notes: v.string(),
+  liftedAt: v.optional(v.number()),
   collectedAt: v.union(v.number(), v.null()),
   catch: v.union(
     v.object({

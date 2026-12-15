@@ -25,7 +25,13 @@
   }: {
     kind: Kind;
     name: string;
-    state: 'in-water' | 'ready' | 'available' | 'collected' | 'uncollected';
+    state:
+      | 'in-water'
+      | 'ready'
+      | 'available'
+      | 'aboard'
+      | 'collected'
+      | 'uncollected';
     drop?: Drop;
     soak?: number;
     children: Snippet;
@@ -40,6 +46,7 @@
     'in-water': 'border-action text-action',
     ready: 'border-primary-ink text-primary-ink',
     available: 'border-transparent text-muted-foreground',
+    aboard: 'border-transparent text-accent-foreground',
     collected: 'border-transparent text-primary-ink',
     uncollected: 'border-transparent text-muted-foreground'
   };

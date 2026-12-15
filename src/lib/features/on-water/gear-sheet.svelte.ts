@@ -3,6 +3,7 @@ import {
   dayOf,
   findDrop,
   gearName,
+  isInWater,
   labelChoice,
   sameDrop,
   type Day,
@@ -58,6 +59,8 @@ type SheetCommands = {
     swapId: string | null
   ) => Promise<SaveProblem | null>;
   collect: (dropId: string) => Promise<unknown>;
+  lift: (dropId: string) => Promise<boolean>;
+  undoLift: (dropId: string, name: string) => Promise<boolean>;
   move: (dropId: string) => Promise<boolean>;
   remove: (dropId: string) => Promise<boolean>;
   undoCollect: (dropId: string, name: string) => Promise<unknown>;
@@ -77,7 +80,7 @@ export type Refusal = { invalid: readonly InvalidField[] };
 
 type Operation = {
   origin: SheetOrigin;
-  action: 'save' | 'other' | LabelChoice;
+  action: 'save' | 'close' | 'other' | LabelChoice;
   pending: boolean;
   problem: SaveProblem | null;
 };
@@ -263,6 +266,10 @@ export class GearSheetSession {
     return this.busy && this.#current?.action === 'save';
   }
 
+  get fieldsLocked() {
+    return this.writing || (this.busy && this.#current?.action === 'close');
+  }
+
   get repeatBlocked() {
     const subject = this.#subject;
     return (
@@ -426,7 +433,11 @@ export class GearSheetSession {
       () => {
         const expected = this.#draft?.expected;
         const collectedAt = this.#subject?.drop.collectedAt;
-        if (expected && typeof collectedAt === 'number')
+        if (
+          expected &&
+          isInWater(expected.drop) &&
+          typeof collectedAt === 'number'
+        )
           expected.drop = { ...expected.drop, collectedAt };
         return null;
       }
@@ -434,29 +445,30 @@ export class GearSheetSession {
   }
 
   move() {
-    const subject = this.#subject;
-    if (!subject || this.busy) return;
-    this.leave(() => {
-      void this.#operate(
-        'other',
-        () => this.#commands.move(subject.drop.id),
-        (moved) => {
-          if (moved) this.close();
-          return null;
-        }
-      );
-    });
+    this.#closeAfter(this.#commands.move);
+  }
+
+  lift() {
+    this.#closeAfter(this.#commands.lift);
+  }
+
+  undoLift() {
+    this.#closeAfter(this.#commands.undoLift);
   }
 
   deleteDrop() {
+    this.#closeAfter(this.#commands.remove);
+  }
+
+  #closeAfter(action: (dropId: string, name: string) => Promise<boolean>) {
     const subject = this.#subject;
-    if (!subject || this.busy) return;
+    if (!subject || this.busy || this.saving) return;
     this.leave(() => {
       void this.#operate(
-        'other',
-        () => this.#commands.remove(subject.drop.id),
-        (deleted) => {
-          if (deleted) this.close();
+        'close',
+        () => action(subject.drop.id, subject.name),
+        (done) => {
+          if (done) this.close();
           return null;
         }
       );

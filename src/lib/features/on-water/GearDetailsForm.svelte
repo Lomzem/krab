@@ -8,6 +8,7 @@
   import {
     canChangeKind,
     canDropAgain,
+    isInWater,
     KIND_NAMES,
     timeInWater,
     type Drop
@@ -47,16 +48,17 @@
   const drop = $derived(subject.drop);
   const stored = $derived(subject.gear.kind);
   const idPrefix = $derived(`gear-${drop.id}`);
-  const collectedAt = $derived(drop.collectedAt);
-  const inWater = $derived(timeInWater(drop, now));
+  const inWater = $derived(isInWater(drop));
+  const retrievalStatus = $derived.by(() => {
+    if (drop.liftedAt === undefined) return 'Collected';
+    return subject.trip.endedAt === null ? 'Aboard' : 'Brought aboard';
+  });
+  const soak = $derived(timeInWater(drop, now));
   const suggestions = untrack(() => subject.suggestions);
   const busy = $derived(session.busy);
   const refused = $derived(session.refusal?.invalid ?? []);
   const catchRefused = $derived(
     refused.some((field) => field !== 'depth') || session.problem === 'catch'
-  );
-  const soaked = $derived(
-    collectedAt === null ? null : timeInWater(drop, collectedAt)
   );
   const detailsCue = $derived(
     [
@@ -68,13 +70,13 @@
       .join(' · ')
   );
   let detailsOpen = $state(false);
-  const detailsShown = $derived(collectedAt === null || detailsOpen);
+  const detailsShown = $derived(inWater || detailsOpen);
   let wasCollected = untrack(() => drop.collectedAt !== null);
   let collectButton = $state<HTMLButtonElement>();
   let catchHeading = $state<HTMLHeadingElement>();
 
   $effect(() => {
-    const collected = collectedAt !== null;
+    const collected = drop.collectedAt !== null;
     if (collected === wasCollected) return;
     wasCollected = collected;
     void tick().then(() => {
@@ -105,7 +107,7 @@
 </script>
 
 <form id={formId} class="grid grid-cols-1 gap-6" onsubmit={submit} novalidate>
-  {#if collectedAt === null && subject.trip.endedAt !== null}
+  {#if inWater && subject.trip.endedAt !== null}
     <div class="grid gap-3">
       <p class="text-title font-semibold">Uncollected</p>
       {#if session.from === 'list' && drop.position}
@@ -119,7 +121,7 @@
         >
       {/if}
     </div>
-  {:else if collectedAt === null}
+  {:else if inWater}
     <div class="grid gap-3">
       <div
         class="flex min-h-20 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-secondary px-4 py-3"
@@ -128,12 +130,12 @@
           <span aria-hidden="true"
             ><span
               class="block text-display font-bold tracking-tight tabular-nums"
-              >{inWater.short}</span
+              >{soak.short}</span
             >
             <span class="block text-sm text-muted-foreground">in the water</span
             ></span
           >
-          <span class="sr-only">In the water for {inWater.spoken}</span>
+          <span class="sr-only">In the water for {soak.spoken}</span>
         </p>
         {@render direction?.(drop)}
       </div>
@@ -148,34 +150,47 @@
           session.collect();
         }}>Collect</UiButton
       >
-      <div class="flex flex-wrap items-start gap-2">
-        <div class="grid flex-[1_1_8rem] gap-1">
-          <UiButton
-            size="compact"
-            aria-describedby="{idPrefix}-move"
-            aria-disabled={busy}
-            onclick={() => {
-              session.move();
-            }}>Move here</UiButton
-          >
-          <p
-            id="{idPrefix}-move"
-            class="text-center text-sm font-medium text-muted-foreground"
-          >
-            Restarts the soak
-          </p>
-        </div>
-        {#if session.from === 'list' && drop.position}
-          <UiButton
-            size="compact"
-            class="flex-[1_1_8rem]"
-            aria-disabled={busy}
-            onclick={() => {
-              session.showOnMap();
-            }}>Show on map</UiButton
-          >
-        {/if}
+      <div
+        class="grid grid-cols-2 gap-x-2 gap-y-1 text-center [overflow-wrap:anywhere]"
+      >
+        <UiButton
+          size="compact"
+          aria-describedby="{idPrefix}-lift"
+          aria-disabled={busy || session.saving}
+          onclick={() => {
+            session.lift();
+          }}>Bring aboard</UiButton
+        >
+        <UiButton
+          size="compact"
+          aria-describedby="{idPrefix}-move"
+          aria-disabled={busy || session.saving}
+          onclick={() => {
+            session.move();
+          }}>Move here</UiButton
+        >
+        <p
+          id="{idPrefix}-lift"
+          class="text-sm font-medium text-muted-foreground"
+        >
+          Stops the soak
+        </p>
+        <p
+          id="{idPrefix}-move"
+          class="text-sm font-medium text-muted-foreground"
+        >
+          Restarts the soak
+        </p>
       </div>
+      {#if session.from === 'list' && drop.position}
+        <UiButton
+          size="compact"
+          aria-disabled={busy}
+          onclick={() => {
+            session.showOnMap();
+          }}>Show on map</UiButton
+        >
+      {/if}
     </div>
   {:else}
     <div class="grid gap-5">
@@ -184,25 +199,25 @@
           class="grid size-7 flex-none place-items-center rounded-full bg-accent text-accent-foreground"
           ><Icon name="check" size={18} /></span
         >
-        <span class="text-control font-semibold">Collected</span>
-        {#if soaked}
-          <span class="ml-auto text-base text-muted-foreground tabular-nums"
-            >Soaked <span aria-hidden="true">{soaked.short}</span><span
-              class="sr-only">{soaked.spoken}</span
-            ></span
-          >
-        {/if}
+        <span class="text-control font-semibold">{retrievalStatus}</span>
+        <span class="ml-auto text-base text-muted-foreground tabular-nums"
+          >Soaked <span aria-hidden="true">{soak.short}</span><span
+            class="sr-only">{soak.spoken}</span
+          ></span
+        >
       </p>
-      <CatchField
-        disabled={session.writing}
-        value={draft.catchOf(drop)}
-        {idPrefix}
-        invalid={catchRefused}
-        bind:heading={catchHeading}
-        onchange={(next: CatchDraft | null) => {
-          draft.typeCatch(drop, next);
-        }}
-      />
+      {#if drop.collectedAt !== null}
+        <CatchField
+          disabled={session.fieldsLocked}
+          value={draft.catchOf(drop)}
+          {idPrefix}
+          invalid={catchRefused}
+          bind:heading={catchHeading}
+          onchange={(next: CatchDraft | null) => {
+            draft.typeCatch(drop, next);
+          }}
+        />
+      {/if}
       {#if canDropAgain(subject.trip, drop) && roster.canRepeat(subject.gear)}
         {@const name = subject.gear.code ?? KIND_NAMES[stored].toLowerCase()}
         <UiButton
@@ -220,7 +235,7 @@
           {/if}
         </UiButton>
       {/if}
-      {#if session.from === 'list' && drop.position}
+      {#if session.from === 'list' && drop.position && (drop.collectedAt !== null || subject.trip.endedAt !== null)}
         <UiButton
           size="compact"
           class="w-full"
@@ -233,7 +248,7 @@
     </div>
   {/if}
   <div class="grid gap-4">
-    {#if collectedAt === null}
+    {#if inWater}
       <h3 class="text-base font-semibold text-muted-foreground">Details</h3>
     {:else}
       <Button
@@ -263,7 +278,7 @@
     {#if detailsShown}
       <fieldset
         id="{idPrefix}-details"
-        disabled={session.writing}
+        disabled={session.fieldsLocked}
         class="grid min-w-0 gap-4"
       >
         <ChangeLabel {session} roster={roster.items} />

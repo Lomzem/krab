@@ -9,6 +9,7 @@
   import type { Camera } from '#lib/features/map/index.js';
   import {
     compassPoint,
+    isInWater,
     pastGear,
     roughness,
     tripDates,
@@ -234,7 +235,7 @@
           layer: 'past',
           mark: ended.gear.code ?? null,
           day: null,
-          uncollected: ended.drop.collectedAt === null,
+          uncollected: isInWater(ended.drop),
           name: ended.name,
           label: ended.drop.label,
           details: pastDetails(ended),

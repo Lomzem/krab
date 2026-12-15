@@ -104,6 +104,11 @@
   ] as const);
   const matches = (name: string) =>
     !search || gearCodeKey(name).includes(gearCodeKey(search));
+  const aboard = $derived(
+    filter === 'all'
+      ? (gear?.aboard.filter((row) => matches(row.name)) ?? [])
+      : []
+  );
   const slots = $derived(
     board.slots.filter(
       (slot) =>
@@ -539,7 +544,7 @@
             </Button>
           {/each}
         </div>
-        {#if slots.length === 0 && extras.length === 0}
+        {#if slots.length === 0 && extras.length === 0 && aboard.length === 0}
           <p class="py-6 text-center text-base text-muted-foreground">
             No matching gear
           </p>
@@ -592,6 +597,34 @@
         </div>
       {/if}
 
+      {#if aboard.length}
+        <section aria-labelledby="aboard-title" class="mt-6">
+          <h2 id="aboard-title" class={groupClass}>Aboard</h2>
+          <ul class={listClass}>
+            {#each aboard as row (row.drop.id)}
+              <GearListRow
+                name={row.name}
+                kind={row.gear.kind}
+                drop={row.drop}
+                state="aboard"
+                onopen={(opener) => {
+                  onopen(row.drop.id, opener);
+                }}
+              >
+                Soaked <span aria-hidden="true">{row.timeInWater.short}</span
+                ><span class="sr-only">{row.timeInWater.spoken}</span>
+                {#snippet trailing()}
+                  {#if roster.canRepeat(row.gear)}
+                    <span class="font-semibold text-primary-ink"
+                      >Drop again</span
+                    >
+                  {/if}
+                {/snippet}
+              </GearListRow>
+            {/each}
+          </ul>
+        </section>
+      {/if}
       {#if collected.length > 0 && filter === 'all' && !search}
         <section aria-labelledby="collected-title" class="mt-6">
           <h2 id="collected-title" class={groupClass}>

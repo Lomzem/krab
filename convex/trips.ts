@@ -99,44 +99,75 @@ const pushItem = v.object({
 
 type PushItem = Infer<typeof pushItem>;
 
-const keptFrom = (
+const protocolVersion = v.optional(v.union(v.literal(2), v.literal(3)));
+
+const withStoredCodes = (stored: TripDocument, incoming: TripDocument) => {
+  const codes = new Map(stored.gear.map(({ id, code }) => [id, code]));
+  return incoming.gear.map((gear) => {
+    const code = codes.get(gear.id);
+    return code === undefined ? gear : { ...gear, code };
+  });
+};
+
+const compatiblePayload = (
   stored: TripDocument | undefined,
-  incoming: TripDocument
-): TripDocument => {
-  if (!stored) return incoming;
-  const codes = new Map(
-    stored.gear.flatMap((gear) =>
-      gear.code === undefined ? [] : [[gear.id, gear.code] as const]
-    )
-  );
-  const moved = new Map(
-    stored.drops.flatMap((drop) =>
-      drop.moves === undefined ? [] : [[drop.id, drop] as const]
-    )
-  );
+  incoming: TripDocument | null,
+  protocol: Infer<typeof protocolVersion>
+): TripDocument | null => {
+  if (!stored || !incoming || protocol === 3) return incoming;
+  const legacy = protocol === undefined;
+  const drops = new Map(stored.drops.map((drop) => [drop.id, drop]));
   return {
     ...incoming,
-    gear: incoming.gear.map((gear) => {
-      const code = codes.get(gear.id);
-      return code === undefined ? gear : { ...gear, code };
-    }),
+    gear: legacy ? withStoredCodes(stored, incoming) : incoming.gear,
     drops: incoming.drops.map((drop) => {
-      const placed = moved.get(drop.id);
-      return placed
-        ? {
-            ...drop,
-            placedAt: placed.placedAt,
-            position: placed.position,
-            noPosition: placed.noPosition,
-            moves: placed.moves
-          }
-        : drop;
+      const prior = drops.get(drop.id);
+      const placed =
+        legacy && prior?.moves !== undefined
+          ? {
+              ...drop,
+              placedAt: prior.placedAt,
+              position: prior.position,
+              noPosition: prior.noPosition,
+              moves: prior.moves
+            }
+          : drop;
+      const liftedAt = prior?.liftedAt ?? placed.liftedAt;
+      if (liftedAt !== undefined && placed.catch === null) {
+        return {
+          ...placed,
+          collectedAt: null,
+          liftedAt: Math.max(liftedAt, placed.placedAt)
+        };
+      }
+      if (placed.collectedAt !== null && placed.collectedAt < placed.placedAt) {
+        return { ...placed, collectedAt: placed.placedAt };
+      }
+      return placed;
     })
   };
 };
 
+const validRetrieval = (drop: TripDocument['drops'][number]) => {
+  if (!Number.isFinite(drop.placedAt)) return false;
+  if (drop.liftedAt === undefined) {
+    return drop.collectedAt === null
+      ? drop.catch === null
+      : Number.isFinite(drop.collectedAt);
+  }
+  return (
+    Number.isFinite(drop.liftedAt) &&
+    drop.liftedAt >= drop.placedAt &&
+    drop.collectedAt === null &&
+    drop.catch === null
+  );
+};
+
 const isWellFormed = (item: PushItem) =>
-  item.deleted ? item.payload === null : item.payload?.id === item.tripId;
+  item.deleted
+    ? item.payload === null
+    : item.payload?.id === item.tripId &&
+      item.payload.drops.every(validRetrieval);
 
 export const pull = query({
   args: { sinceRevision: v.number(), limit: v.optional(v.number()) },
@@ -172,7 +203,7 @@ export const pushBatch = mutation({
   args: {
     batchId: v.string(),
     items: v.array(pushItem),
-    protocol: v.optional(v.literal(2))
+    protocol: protocolVersion
   },
   handler: async (ctx, { batchId, items, protocol }) => {
     const userId = await userIdOf(ctx);
@@ -206,10 +237,7 @@ export const pushBatch = mutation({
         continue;
       }
       latest += 1;
-      const payload =
-        item.payload && protocol === undefined
-          ? keptFrom(row?.payload, item.payload)
-          : item.payload;
+      const payload = compatiblePayload(row?.payload, item.payload, protocol);
       const document = {
         userId,
         tripId: item.tripId,
