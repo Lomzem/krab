@@ -52,7 +52,6 @@
   import NextDropSheet from './NextDropSheet.svelte';
   import {
     latestDropSetup,
-    nextUnpreparedTarget,
     priorSetup,
     setupOf,
     type PrepSetup
@@ -444,10 +443,6 @@
 
   const nextPrep = $derived(roster.prepare(nextTarget, board.selected));
 
-  const nextAdvanceTarget = $derived(
-    nextUnpreparedTarget(board.slots, nextTarget)
-  );
-
   const nextPrior = $derived(
     priorSetup(lastPrepared, latestDropSetup(allTrips))
   );
@@ -473,13 +468,6 @@
     const setup = setupOf(details);
     if (setup) rememberSetup(setup, target?.code);
     return true;
-  };
-
-  const advancePrepare = () => {
-    const upcoming = nextAdvanceTarget;
-    if (!upcoming) return;
-    if (nextOpener !== prepareButton) nextOpener = null;
-    nextTarget = upcoming;
   };
 
   const clearPrepare = () => {
@@ -686,14 +674,12 @@
   <NextDropSheet
     open={nextOpen}
     target={nextTarget}
-    nextTarget={nextAdvanceTarget}
     {kind}
     details={nextPrep.details}
     prepared={nextPrep.prepared}
     {suggestions}
     prior={nextPrior}
     onsave={savePrepare}
-    onnext={advancePrepare}
     onclear={clearPrepare}
     onclose={() => {
       nextOpen = false;

@@ -1,11 +1,6 @@
-import {
-  gearCodeKey,
-  type Drop,
-  type DropDetails
-} from '#lib/features/trip/index.js';
+import type { Drop, DropDetails } from '#lib/features/trip/index.js';
 import { baitKey, baitLabel } from './setup-options';
 import { checkDetails, type DetailsDraft } from './details-draft';
-import type { BoardSlot, RosterGear } from './roster.svelte';
 
 export type PrepSetup = {
   readonly bait: string;
@@ -19,25 +14,6 @@ export type TimedSetup = {
 
 type DropSource = {
   readonly drops: readonly Pick<Drop, 'id' | 'placedAt' | 'bait' | 'depthFt'>[];
-};
-
-export const nextUnpreparedTarget = (
-  slots: readonly BoardSlot[],
-  current: RosterGear | null
-): RosterGear | null => {
-  if (!current || slots.length < 2) return null;
-  const currentKey = gearCodeKey(current.code);
-  const index = slots.findIndex(
-    (slot) => gearCodeKey(slot.item.code) === currentKey
-  );
-  if (index === -1) {
-    return slots.find((slot) => slot.state === 'available')?.item ?? null;
-  }
-  for (let offset = 1; offset < slots.length; offset += 1) {
-    const slot = slots[(index + offset) % slots.length];
-    if (slot.state === 'available') return slot.item;
-  }
-  return null;
 };
 
 export const setupOf = (

@@ -31,14 +31,12 @@
   let {
     open,
     target = null,
-    nextTarget = null,
     kind = 'pot',
     details,
     prepared,
     suggestions,
     prior = null,
     onsave,
-    onnext,
     onclear,
     onclose,
     returnFocus,
@@ -46,14 +44,12 @@
   }: {
     open: boolean;
     target?: RosterGear | null;
-    nextTarget?: RosterGear | null;
     kind?: Kind;
     details: DropDetails;
     prepared: boolean;
     suggestions: SetupChoices;
     prior?: PrepSetup | null;
     onsave: (details: DropDetails, kind: Kind) => boolean;
-    onnext?: () => void;
     onclear: () => boolean;
     onclose: () => void;
     returnFocus: () => HTMLElement | null | undefined;
@@ -64,18 +60,15 @@
   let draft = $state<DetailsDraft>(emptyDraft());
   let openedKind = $state<Kind>('pot');
   let draftKind = $state<Kind>('pot');
-  let session = $state(0);
   let asking = $state(false);
   let discarding = $state(false);
   let saveError = $state<string | null>(null);
   let editingFocus: Element | null = null;
   let heading = $state<HTMLSpanElement>();
-  let form = $state<HTMLFormElement>();
 
   const coded = $derived(target !== null);
-  const openedTarget = $derived(open ? (target?.code ?? '') : null);
   $effect.pre(() => {
-    if (openedTarget === null) return;
+    if (!open) return;
     untrack(() => {
       opened = draftOf(details);
       draft = { ...opened };
@@ -83,7 +76,6 @@
       draftKind = kind;
       asking = false;
       saveError = null;
-      session += 1;
     });
   });
 
@@ -127,7 +119,7 @@
     onclose();
   };
 
-  const commit = async (action: 'save' | 'next' | 'clear') => {
+  const commit = async (action: 'save' | 'clear') => {
     let saved: boolean;
     if (action === 'clear') {
       saved = onclear();
@@ -142,13 +134,6 @@
     }
     if (!saved) {
       saveError = action === 'clear' ? CLEAR_FAILED : SAVE_FAILED;
-      return;
-    }
-    if (action === 'next' && nextTarget && onnext) {
-      onnext();
-      await tick();
-      form?.parentElement?.scrollTo({ top: 0 });
-      heading?.focus();
       return;
     }
     onclose();
@@ -195,19 +180,12 @@
       class="rounded-control {FOCUS}">{target ? target.code : 'Next drop'}</span
     >{/snippet}
 
-  <form
-    bind:this={form}
-    id={FORM_ID}
-    class="grid gap-4"
-    onsubmit={save}
-    novalidate
-  >
+  <form id={FORM_ID} class="grid gap-4" onsubmit={save} novalidate>
     <RepeatSetup bind:draft {prior} {heading} />
     <DetailsFields
       bind:draft
       {suggestions}
       idPrefix={ID_PREFIX}
-      {session}
       hideLabel={coded}
       gear={coded ? undefined : kindPicker}
       onescape={leave}
@@ -239,32 +217,8 @@
     {#if saveError}
       <p role="alert" class="w-full {PROBLEM}">{saveError}</p>
     {/if}
-    {#if nextTarget}
-      <p
-        class="flex w-full min-w-0 items-baseline justify-between gap-3 text-sm"
-      >
-        <span class="shrink-0 text-muted-foreground">Next gear</span>
-        <span
-          id="next-drop-destination"
-          class="min-w-0 text-right font-semibold [overflow-wrap:anywhere]"
-          >{nextTarget.code}</span
-        >
-      </p>
-    {/if}
-    <UiButton
-      type="submit"
-      form={FORM_ID}
-      variant="primary"
-      class="flex-[1_1_6rem]">Save</UiButton
+    <UiButton type="submit" form={FORM_ID} variant="primary" class="w-full"
+      >Save</UiButton
     >
-    {#if nextTarget}
-      <UiButton
-        type="button"
-        variant="accent-outline"
-        class="flex-[1.5_1_9.5rem]"
-        aria-describedby="next-drop-destination"
-        onclick={() => void commit('next')}>Save and next</UiButton
-      >
-    {/if}
   {/snippet}
 </Sheet>

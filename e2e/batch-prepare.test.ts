@@ -58,29 +58,27 @@ test('only a saved offline batch updates Repeat setup and the selected gear stay
   const depth = sheet.getByLabel('Depth');
   const roster = page.getByRole('list', { name: 'My gear' });
   const row = (name: string) => roster.locator(`[data-roster-code="${name}"]`);
-  const next = button('Save and next');
-  const expectAlignedActions = async () => {
+  const expectSingleSave = async () => {
+    await expect(sheet.getByRole('button', { name: /^Save\b/ })).toHaveCount(1);
     const bounds = (element: Element) => {
-      const { y, height, left, right } = element.getBoundingClientRect();
-      return { y, height, left, right };
+      const { height, left, right } = element.getBoundingClientRect();
+      return { height, left, right };
     };
     const saveBox = await button('Save').evaluate(bounds);
-    const nextBox = await next.evaluate(bounds);
-    expect(Math.abs(saveBox.height - nextBox.height)).toBeLessThanOrEqual(1);
-    expect(Math.abs(saveBox.y - nextBox.y)).toBeLessThanOrEqual(1);
+    const fieldBox = await bait.evaluate(bounds);
     expect(saveBox.height).toBeGreaterThanOrEqual(44);
-    expect(nextBox.height).toBeLessThanOrEqual(56);
-    expect(nextBox.left - saveBox.right).toBeGreaterThanOrEqual(8);
-    expect(nextBox.right).toBeLessThanOrEqual(320);
+    expect(Math.abs(saveBox.left - fieldBox.left)).toBeLessThanOrEqual(1);
+    expect(Math.abs(saveBox.right - fieldBox.right)).toBeLessThanOrEqual(1);
   };
 
   await row('Cedar').click();
   await depth.fill('70');
   await bait.fill('Squid');
-  await expect(next).toHaveAccessibleDescription(names[1]);
-  await expect(sheet.getByText(names[1], { exact: true })).toBeVisible();
-  await expectAlignedActions();
-  await next.tap();
+  await expectSingleSave();
+  await expect(sheet.getByText(names[1], { exact: true })).toHaveCount(0);
+  await button('Save').tap();
+  await expect(sheet).toBeHidden();
+  await row(names[1]).click();
   await expect(sheet.getByRole('heading', { name: names[1] })).toBeVisible();
   await depth.fill('140');
   await bait.fill('Herring');
@@ -161,8 +159,9 @@ test('only a saved offline batch updates Repeat setup and the selected gear stay
   await expect(row(names[1])).toContainText('Herring · 140 ft');
   await row(names[1]).click();
   await expect(sheet.getByLabel('Notes')).toHaveValue('Extra line');
-  await expectAlignedActions();
-  await expect(next).toHaveAccessibleDescription(names[2]);
+  await expect(sheet.getByRole('heading', { name: names[1] })).toBeVisible();
+  await expect(button('Clear preparation')).toBeVisible();
+  await expectSingleSave();
 });
 
 test('selecting individual names prepares the first in gear order for the next drop', async ({

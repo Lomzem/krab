@@ -4,75 +4,10 @@ import {
   applySetup,
   canReuseSetup,
   latestDropSetup,
-  nextUnpreparedTarget,
   priorSetup,
   setupOf,
   setupSummary
 } from './next-drop-prep';
-import type { BoardSlot, RosterGear } from './roster.svelte';
-
-const gear = (code: string, kind: 'pot' | 'net' = 'pot'): RosterGear => ({
-  code,
-  kind
-});
-
-const slot = (
-  item: RosterGear,
-  state: 'available' | 'ready' | 'in-water'
-): BoardSlot => {
-  if (state === 'available') {
-    return { state, item, rename: () => 'renamed' };
-  }
-  if (state === 'ready') {
-    return { state, item, summary: '', rename: () => 'renamed' };
-  }
-  return {
-    state,
-    item,
-    row: {} as Extract<BoardSlot, { state: 'in-water' }>['row']
-  };
-};
-
-it('wraps roster order for the next unprepared available gear while skipping ready and deployed slots', () => {
-  const a = gear('Alpha');
-  const b = gear('Bravo', 'net');
-  const c = gear('Charlie');
-  const d = gear('Delta', 'net');
-
-  expect(
-    nextUnpreparedTarget(
-      [
-        slot(a, 'available'),
-        slot(b, 'ready'),
-        slot(c, 'in-water'),
-        slot(d, 'available')
-      ],
-      a
-    )
-  ).toEqual(d);
-
-  expect(
-    nextUnpreparedTarget(
-      [
-        slot(a, 'available'),
-        slot(b, 'ready'),
-        slot(c, 'in-water'),
-        slot(d, 'available')
-      ],
-      d
-    )
-  ).toEqual(a);
-
-  expect(
-    nextUnpreparedTarget(
-      [slot(a, 'ready'), slot(b, 'in-water'), slot(c, 'available')],
-      c
-    )
-  ).toBeNull();
-
-  expect(nextUnpreparedTarget([slot(a, 'available')], null)).toBeNull();
-});
-
 it('chooses the latest batch prep or latest actual drop when meaningful and preserves explicit zero depth', () => {
   const dropSetup = latestDropSetup([
     {
