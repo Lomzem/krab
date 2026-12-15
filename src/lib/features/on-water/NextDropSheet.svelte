@@ -182,14 +182,16 @@
 
   <form id={FORM_ID} class="grid gap-4" onsubmit={save} novalidate>
     <RepeatSetup bind:draft {prior} {heading} />
-    <DetailsFields
-      bind:draft
-      {suggestions}
-      idPrefix={ID_PREFIX}
-      hideLabel={coded}
-      gear={coded ? undefined : kindPicker}
-      onescape={leave}
-    />
+    {#key opened}
+      <DetailsFields
+        bind:draft
+        {suggestions}
+        idPrefix={ID_PREFIX}
+        hideLabel={coded}
+        gear={coded ? undefined : kindPicker}
+        onescape={leave}
+      />
+    {/key}
     {#if prepared}
       <UiButton
         type="button"
