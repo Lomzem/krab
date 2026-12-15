@@ -334,14 +334,14 @@ test('preparing individual gear reuses the prior setup, keeps the first ready se
     sheet.getByRole('option', { name: 'Discarded bait' })
   ).toHaveCount(0);
   await bait.fill('FRESH  HERRING');
-  await sheet.getByLabel('Depth').fill('140');
+  await sheet.getByLabel('Depth').fill('1234.5');
   await save.tap();
   await expect(sheet).toBeHidden();
   await expect(board.getByRole('button', { name: /^Cedar / })).toContainText(
     'Available'
   );
   await expect(board.getByRole('button', { name: /^Moor / })).toContainText(
-    'Fresh herring · 140 ft'
+    'Fresh herring · 1234.5 ft'
   );
 
   await mapTab.click();
@@ -351,6 +351,16 @@ test('preparing individual gear reuses the prior setup, keeps the first ready se
 
   await gearTab.click();
   await board.getByRole('button', { name: /^Drift / }).click();
+  const longDepth = sheet.getByRole('button', {
+    name: '1234.5 ft',
+    exact: true
+  });
+  const lines = await longDepth.evaluate((button) => {
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    return text.getClientRects().length;
+  });
+  expect(lines, 'saved depth and unit fit on one line').toBe(1);
   await save.tap();
   await expect(sheet).toBeHidden();
 
@@ -426,11 +436,21 @@ test('generic kind is staged until save while dock selection stays immediate, an
   await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
     'Sardine'
   );
-  await sheet.getByLabel('Depth').fill('86.5');
-  await expect(sheet.getByRole('alert')).toBeVisible();
+  const depth = sheet.getByLabel('Depth');
+  await expect(depth).toHaveValue('83.5');
+  await depth.fill('86.5');
+  await expect(sheet.getByRole('alert')).toHaveCount(0);
   await save.click();
-  await expect(sheet.getByRole('heading', { name: 'Red pot' })).toBeVisible();
-  await expect(sheet.getByLabel('Depth')).toHaveValue('86.5');
+  await expect(sheet.getByRole('alert')).toHaveText(
+    "Couldn't save preparation"
+  );
+  await expect(depth).toHaveValue('86.5');
+  await depth.fill('-1');
+  await save.click();
+  await expect(depth).toBeFocused();
+  await expect(depth).toHaveAccessibleDescription('Enter 0 or more feet');
+  await expect(sheet.getByRole('alert')).toHaveCount(0);
+  await depth.fill('86.5');
 
   await blockPrepStorage(
     page,
@@ -446,7 +466,6 @@ test('generic kind is staged until save while dock selection stays immediate, an
     '86.5 ft'
   ]);
   const shortcut = sheet.getByRole('button', { name: '86.5 ft', exact: true });
-  const depth = sheet.getByLabel('Depth');
   await expect(depth).toHaveValue('');
   await depth.fill('-1');
   await shortcut.tap();
@@ -473,6 +492,14 @@ test('generic kind is staged until save while dock selection stays immediate, an
   await expect(sheet.getByRole('alert')).toHaveText(
     "Couldn't clear preparation"
   );
+  await expect(depth).toHaveValue('86.5');
+  await depth.fill('87');
+  await expect(sheet.getByRole('alert')).toHaveCount(0);
+  await clear.click();
+  await expect(sheet.getByRole('alert')).toHaveText(
+    "Couldn't clear preparation"
+  );
+  await expect(depth).toHaveValue('87');
   await blockPrepStorage(
     page,
     ['krab.gear-roster', 'krab.next-drop-gear'],

@@ -35,6 +35,9 @@
 
   const depth = $derived(depthOf(draft.depth));
   const depthError = $derived(depth ? null : DEPTH_PROBLEM);
+  const wideDepths = $derived(
+    suggestions.depths.some((feet) => String(feet).length > 5)
+  );
 
   const label = 'text-sm font-semibold';
 </script>
@@ -47,14 +50,21 @@
     <div
       class={[
         'grid items-center gap-2',
-        suggestions.depths.length === 1 &&
+        wideDepths && 'grid-cols-2',
+        !wideDepths &&
+          suggestions.depths.length === 1 &&
           'grid-cols-[minmax(0,2fr)_minmax(0,1fr)]',
-        suggestions.depths.length === 2 &&
+        !wideDepths &&
+          suggestions.depths.length === 2 &&
           'grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] @max-[17rem]:grid-cols-2'
       ]}
     >
       <div
-        class="relative flex min-w-0 items-center @max-[17rem]:col-span-full"
+        class={[
+          'relative flex min-w-0 items-center',
+          suggestions.depths.length === 2 &&
+            (wideDepths ? 'col-span-full' : '@max-[17rem]:col-span-full')
+        ]}
       >
         <UiInput
           id="{idPrefix}-depth"

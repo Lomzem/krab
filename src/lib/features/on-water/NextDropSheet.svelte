@@ -62,7 +62,11 @@
   let draftKind = $state<Kind>('pot');
   let asking = $state(false);
   let discarding = $state(false);
-  let saveError = $state<string | null>(null);
+  const draftVersion = $derived({ ...draft, kind: draftKind });
+  let saveError = $state.raw<{
+    attempt: typeof draftVersion;
+    message: string;
+  } | null>(null);
   let editingFocus: Element | null = null;
   let heading = $state<HTMLSpanElement>();
 
@@ -75,7 +79,6 @@
       openedKind = kind;
       draftKind = kind;
       asking = false;
-      saveError = null;
     });
   });
 
@@ -120,6 +123,7 @@
   };
 
   const commit = async (action: 'save' | 'clear') => {
+    saveError = null;
     let saved: boolean;
     if (action === 'clear') {
       saved = onclear();
@@ -133,7 +137,10 @@
       saved = onsave(checked, draftKind);
     }
     if (!saved) {
-      saveError = action === 'clear' ? CLEAR_FAILED : SAVE_FAILED;
+      saveError = {
+        attempt: draftVersion,
+        message: action === 'clear' ? CLEAR_FAILED : SAVE_FAILED
+      };
       return;
     }
     onclose();
@@ -216,8 +223,10 @@
   />
 
   {#snippet footer()}
-    {#if saveError}
-      <p role="alert" class="w-full {PROBLEM}">{saveError}</p>
+    {#if saveError?.attempt === draftVersion}
+      {#key saveError}
+        <p role="alert" class="w-full {PROBLEM}">{saveError.message}</p>
+      {/key}
     {/if}
     <UiButton type="submit" form={FORM_ID} variant="primary" class="w-full"
       >Save</UiButton
