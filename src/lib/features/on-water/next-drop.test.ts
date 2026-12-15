@@ -295,4 +295,33 @@ it('keeps Undo after refused preparation changes and still commits drops when se
   await water.drop('net');
   expect(water.trip?.drops).toMatchObject([NOTHING]);
   expect(undoOffer(water).name).toBe('Net 1');
+  expect(water.notice?.text).not.toMatch(/session only/i);
+});
+
+it('restores the gear selection on Undo even without a draft when storage refuses it', async () => {
+  phoneStorage();
+  const water = await onWater();
+  water.roster.addMany('South\nNorth', 'pot', null);
+  water.roster.select('North');
+  await water.drop('pot', 'North');
+  const undo = undoOffer(water);
+  refuseWrites();
+  await water.undo(undo);
+  expect(water.roster.board(null).selected?.code).toBe('North');
+  expect(water.notice?.text).toMatch(/North removed.*session only/i);
+  expect(new NextDrop().roster.selected).toBe('');
+});
+
+it('leaves the next drop alone when a stale Undo finds the gear already collected', async () => {
+  phoneStorage();
+  const water = await onWater();
+  water.roster.addMany('South\nNorth', 'pot', null);
+  water.next.saveFor('North', PREPARED, 'North');
+  await water.drop('pot', 'North');
+  const undo = undoOffer(water);
+  await water.collect(undo.dropId);
+  await water.undo(undo);
+  expect(water.notice?.text).toMatch(/Couldn't undo.*North changed/);
+  expect(water.next.isReadyFor('North')).toBe(false);
+  expect(water.roster.board(null).selected?.code).toBe('South');
 });

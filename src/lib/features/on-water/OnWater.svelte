@@ -351,7 +351,6 @@
   const undo = (target: Undo) =>
     water.undo(target).then(async (undone) => {
       if (!undone) return;
-      if (target.action === 'undo-drop') roster.select(target.name);
       await tick();
       restingFocus()?.focus();
     });

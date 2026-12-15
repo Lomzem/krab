@@ -184,22 +184,29 @@ export class NextDrop {
   placed(used: CheckedDetails | undefined, dropId: string, code?: string) {
     const key = code === undefined ? GENERIC : gearCodeKey(code);
     const draft = this.#drafts.get(key);
-    if (draft && draft !== used) return;
+    if (draft && draft !== used) return true;
     const selected = this.#roster.selected === key;
-    if (!draft && !selected) return;
-    this.#save(key, {
+    if (!draft && !selected) return true;
+    const saved = this.#save(key, {
       selected: selected ? '' : undefined,
       tripCommitted: true
     });
     if (draft) this.#taken.set(key, { dropId, details: draft });
+    return saved;
   }
 
-  undone(dropId: string) {
+  undone(dropId: string, code = '') {
+    const item = gearCodeKey(code);
+    const selected = this.#roster.items.has(item) ? item : undefined;
     for (const [key, taken] of this.#taken) {
       if (taken.dropId !== dropId) continue;
-      this.#save(key, { details: taken.details, tripCommitted: true });
-      return;
+      return this.#save(key, {
+        details: taken.details,
+        selected,
+        tripCommitted: true
+      });
     }
+    return selected === undefined || this.select(selected);
   }
 
   #save(key: DraftKey, { details, selected, tripCommitted }: DraftChange = {}) {
@@ -218,7 +225,7 @@ export class NextDrop {
     this.#roster = roster;
     this.#drafts = drafts;
     this.#taken.delete(key);
-    return true;
+    return saved;
   }
 
   #writeRoster(

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { expect, storedBaits, test, toastOf } from './fixtures';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -14,6 +14,45 @@ const refuseWrite = (page: Page) =>
       ).throwIfAborted();
     });
   });
+
+test('Drop and Undo commit when next drop changes last for this session only', async ({
+  page
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await expect(page.getByText('Finding position')).toBeHidden();
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'Add several' }).tap();
+  await page.getByLabel('Gear names').fill('West\nNorth\nSouth');
+  await page.getByRole('button', { name: 'Add 3 pots' }).tap();
+  await page.getByRole('button', { name: /^North / }).tap();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).tap();
+  await expect(sheet).toBeHidden();
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  const bar = page.getByRole('region', { name: 'Drop gear' });
+  const drop = bar.getByRole('button', { name: 'Drop North' });
+  const toast = toastOf(page);
+  await expect(drop).toHaveAccessibleDescription('Squid');
+  await refuseWrite(page);
+  await drop.tap();
+  await expect(toast).toContainText(/North dropped.*session only/i);
+  expect(await storedBaits(page)).toEqual(['Squid']);
+  await bar.getByRole('radio', { name: 'South' }).tap();
+  await expect(bar.getByRole('button', { name: 'Drop South' })).toBeVisible();
+
+  await refuseWrite(page);
+  await toast.getByRole('button', { name: 'Undo' }).tap();
+  await expect(toast).toContainText(/North removed.*session only/i);
+  expect(await storedBaits(page)).toEqual([]);
+  await expect(drop).toHaveAccessibleDescription('Squid');
+  await page.reload();
+  await expect(bar.getByRole('radio', { name: 'South' })).toBeChecked();
+  await expect(
+    bar.getByRole('radio', { name: 'North', exact: true })
+  ).toBeVisible();
+});
 
 test('offline roster edits stay open for retry when device storage refuses a write', async ({
   page,

@@ -340,12 +340,16 @@ export class OnWater {
   }
 
   #placed(placed: PlacedDrop, target: DropTarget) {
-    this.next.placed(target.details, placed.drop.id, target.code);
-    this.#say(droppedText(placed), {
+    const saved = this.next.placed(target.details, placed.drop.id, target.code);
+    this.#sayDrop(droppedText(placed), saved, {
       action: 'undo-drop',
       dropId: placed.drop.id,
       name: placed.name
     });
+  }
+
+  #sayDrop(text: string, setupSaved: boolean, offer?: Offer) {
+    this.#say(setupSaved ? text : `${text}, setup this session only`, offer);
   }
 
   saving(dropId: string) {
@@ -375,6 +379,7 @@ export class OnWater {
       return true;
     }
     if (undo.action === 'undo-drop') {
+      const found = this.trip && findDrop([this.trip], undo.dropId);
       const exit = await Effect.runPromiseExit(
         this.#book.undoDrop(undo.dropId)
       );
@@ -382,8 +387,12 @@ export class OnWater {
         this.#say("Couldn't undo", undo);
         return true;
       }
-      this.next.undone(undo.dropId);
-      this.#say(`${undo.name} removed`);
+      if (exit.value?.drops.some((drop) => drop.id === undo.dropId)) {
+        this.#say(`Couldn't undo, ${undo.name} changed`);
+        return true;
+      }
+      const saved = this.next.undone(undo.dropId, found?.gear.code);
+      this.#sayDrop(`${undo.name} removed`, saved);
       return true;
     }
     const restored = await resultOf(this.#book.restoreDrop(undo.deletion));
