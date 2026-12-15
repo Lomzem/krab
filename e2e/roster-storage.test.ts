@@ -37,14 +37,14 @@ test('Drop and Undo commit when next drop changes last for this session only', a
   await expect(drop).toHaveAccessibleDescription('Squid');
   await refuseWrite(page);
   await drop.tap();
-  await expect(toast).toContainText(/North dropped.*session only/i);
+  await expect(toast).toContainText(/North dropped.*setup not saved/i);
   expect(await storedBaits(page)).toEqual(['Squid']);
   await bar.getByRole('radio', { name: 'South' }).tap();
   await expect(bar.getByRole('button', { name: 'Drop South' })).toBeVisible();
 
   await refuseWrite(page);
   await toast.getByRole('button', { name: 'Undo' }).tap();
-  await expect(toast).toContainText(/North removed.*session only/i);
+  await expect(toast).toContainText(/North removed.*setup not saved/i);
   expect(await storedBaits(page)).toEqual([]);
   await expect(drop).toHaveAccessibleDescription('Squid');
   await page.reload();

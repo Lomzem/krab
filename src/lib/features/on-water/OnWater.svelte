@@ -474,6 +474,7 @@
     const targetCode = nextTarget?.code ?? null;
     if (!nextPrep.onclear()) return false;
     if (lastPrepared?.code === targetCode) lastPrepared = null;
+    water.preparationCleared(targetCode);
     return true;
   };
 

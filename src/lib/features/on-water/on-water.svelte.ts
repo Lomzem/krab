@@ -214,13 +214,11 @@ export class OnWater {
 
   dropAgain(dropId: string) {
     const found = this.trip && findDrop([this.trip], dropId);
-    if (!found || !this.roster.canRepeat(found.gear))
-      return Promise.resolve(false);
+    if (!found) return Promise.resolve(false);
+    const repeat = this.roster.repeatFor(found.gear);
+    if (!repeat) return Promise.resolve(false);
     const { code, kind } = found.gear;
-    const details =
-      code && this.next.isReadyFor(code)
-        ? this.next.detailsFor(code)
-        : undefined;
+    const { details } = repeat;
     return this.#place(
       { again: dropId, code, details },
       kind,
@@ -349,7 +347,7 @@ export class OnWater {
   }
 
   #sayDrop(text: string, setupSaved: boolean, offer?: Offer) {
-    this.#say(setupSaved ? text : `${text}, setup this session only`, offer);
+    this.#say(setupSaved ? text : `${text}, setup not saved`, offer);
   }
 
   saving(dropId: string) {
@@ -494,7 +492,7 @@ export class OnWater {
       this.#say(
         lifted.failure._tag === 'DropNotFound'
           ? 'That drop is gone'
-          : "Couldn't bring gear aboard"
+          : "Couldn't bring aboard, try again"
       );
       return false;
     }
@@ -597,6 +595,11 @@ export class OnWater {
 
   saveLost(name: string) {
     this.#say(`Couldn't save ${name}`);
+  }
+
+  preparationCleared(code: string | null) {
+    if (this.#notice && this.#notice.offer.action !== 'none') return;
+    this.#say(code ? `${code} preparation cleared` : 'Preparation cleared');
   }
 
   dismiss(key: number) {

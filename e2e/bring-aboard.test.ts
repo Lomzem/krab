@@ -39,7 +39,7 @@ test('bring a pot aboard offline, undo, then lift and drop it again after reload
   await expect(lift).toBeInViewport({ ratio: 1 });
   await failStorage(page, 'writes');
   await lift.tap();
-  await expect(sheet).toContainText("Couldn't bring gear aboard");
+  await expect(sheet).toContainText("Couldn't bring aboard, try again");
   await expect(button('Collect')).toBeVisible();
   await failStorage(page, null);
   providers.cutOff();
@@ -69,7 +69,9 @@ test('bring a pot aboard offline, undo, then lift and drop it again after reload
   await page.reload();
   await gear.tap();
   await aboard.tap();
-  await expect(button('Undo lift')).toBeVisible();
+  await expect(button('Undo')).toHaveAccessibleDescription(
+    'Mark as back in water'
+  );
   await expect(sheet.getByRole('heading', { name: 'Catch' })).toHaveCount(0);
   await expect(button('Show on map')).toHaveCount(0);
   await button('Drop pot again here').tap();
@@ -119,10 +121,17 @@ test('dropping named gear from Aboard uses a new preparation once', async ({
   await expect(toastOf(page)).toContainText('B7 dropped');
   await gear.tap();
   await lift();
-  await prepare('83.5', 'Herring');
   await expect(aboard).toContainText('Squid · 52 ft');
+  await prepare('83.5', 'Herring');
+  await expect(aboard).toContainText('Herring · 83.5 ft');
+  await expect(aboard).not.toContainText('Squid');
   await aboard.tap();
-  await sheet.getByRole('button', { name: 'Drop B7 again here' }).tap();
+  const again = sheet.getByRole('button', { name: 'Drop B7 again here' });
+  await expect(again).toHaveAccessibleDescription('Herring · 83.5 ft');
+  await expect(sheet.getByRole('button', { name: /Last soak/ })).toContainText(
+    'Squid · 52 ft'
+  );
+  await again.tap();
   await expect(aboard).toHaveCount(0);
   await expect(row).toContainText('in the water');
   await expect(row).toContainText('Herring · 83.5 ft');

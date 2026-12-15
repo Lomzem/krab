@@ -49,6 +49,9 @@
   const stored = $derived(subject.gear.kind);
   const idPrefix = $derived(`gear-${drop.id}`);
   const inWater = $derived(isInWater(drop));
+  const repeat = $derived(
+    canDropAgain(subject.trip, drop) ? roster.repeatFor(subject.gear) : null
+  );
   const retrievalStatus = $derived.by(() => {
     if (drop.liftedAt === undefined) return 'Collected';
     return subject.trip.endedAt === null ? 'Aboard' : 'Brought aboard';
@@ -218,11 +221,12 @@
           }}
         />
       {/if}
-      {#if canDropAgain(subject.trip, drop) && roster.canRepeat(subject.gear)}
+      {#if repeat}
         {@const name = subject.gear.code ?? KIND_NAMES[stored].toLowerCase()}
         <UiButton
           variant="accent-outline"
-          class="w-full [overflow-wrap:anywhere]"
+          class="w-full flex-col gap-0.5 [overflow-wrap:anywhere]"
+          aria-describedby={repeat.summary ? `${idPrefix}-repeat` : undefined}
           aria-disabled={session.repeatBlocked}
           onclick={() => {
             session.dropAgain();
@@ -232,6 +236,14 @@
             Save & drop {name} {denied ? 'without position' : 'again here'}
           {:else}
             Drop {name} again {denied ? 'without position' : 'here'}
+          {/if}
+          {#if repeat.summary}
+            <span
+              id="{idPrefix}-repeat"
+              aria-hidden="true"
+              class="max-w-full text-sm font-medium tabular-nums"
+              >{repeat.summary}</span
+            >
           {/if}
         </UiButton>
       {/if}
@@ -260,7 +272,7 @@
         }}
       >
         <span class="text-base font-semibold text-muted-foreground"
-          >Details</span
+          >{repeat?.summary ? 'Last soak' : 'Details'}</span
         >
         <span class="min-w-0 flex-1 truncate text-base text-muted-foreground"
           >{detailsShown ? '' : detailsCue}</span

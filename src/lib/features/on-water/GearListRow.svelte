@@ -16,6 +16,7 @@
     name,
     state,
     drop,
+    prepared,
     soak,
     children,
     trailing,
@@ -33,6 +34,7 @@
       | 'collected'
       | 'uncollected';
     drop?: Drop;
+    prepared?: string;
     soak?: number;
     children: Snippet;
     trailing?: Snippet;
@@ -41,7 +43,7 @@
     onopen: (opener: HTMLElement) => void;
   } = $props();
 
-  const summary = $derived(drop ? setupSummary(drop) : '');
+  const summary = $derived(prepared ?? (drop ? setupSummary(drop) : ''));
   const marks = {
     'in-water': 'border-action text-action',
     ready: 'border-primary-ink text-primary-ink',
@@ -103,7 +105,7 @@
         {/if}
         {@render children()}
         {#if summary}
-          <span class="block">{summary}</span>
+          <span class="block">{prepared ? 'Next · ' : ''}{summary}</span>
         {/if}
       </span>
     </span>

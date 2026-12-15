@@ -295,7 +295,7 @@ it('keeps Undo after refused preparation changes and still commits drops when se
   await water.drop('net');
   expect(water.trip?.drops).toMatchObject([NOTHING]);
   expect(undoOffer(water).name).toBe('Net 1');
-  expect(water.notice?.text).not.toMatch(/session only/i);
+  expect(water.notice?.text).not.toMatch(/setup not saved/i);
 });
 
 it('restores the gear selection on Undo even without a draft when storage refuses it', async () => {
@@ -308,7 +308,7 @@ it('restores the gear selection on Undo even without a draft when storage refuse
   refuseWrites();
   await water.undo(undo);
   expect(water.roster.board(null).selected?.code).toBe('North');
-  expect(water.notice?.text).toMatch(/North removed.*session only/i);
+  expect(water.notice?.text).toMatch(/North removed.*setup not saved/i);
   expect(new NextDrop().roster.selected).toBe('');
 });
 

@@ -7,7 +7,7 @@ import {
   type Kind
 } from '#lib/features/trip/index.js';
 import type { NextDrop } from './next-drop.svelte';
-import type { PrepSetup } from './next-drop-prep';
+import { setupSummary, type PrepSetup } from './next-drop-prep';
 import {
   batchSelection,
   buildGearBoard,
@@ -30,11 +30,20 @@ export class GearRoster {
     return [...this.#next.roster.items.values()];
   }
 
-  canRepeat({ code, kind }: Gear) {
-    return (
-      code === undefined ||
-      this.#next.roster.items.get(gearCodeKey(code))?.kind === kind
-    );
+  repeatFor({ code, kind }: Gear) {
+    if (
+      code !== undefined &&
+      this.#next.roster.items.get(gearCodeKey(code))?.kind !== kind
+    )
+      return null;
+    const details =
+      code && this.#next.isReadyFor(code)
+        ? this.#next.detailsFor(code)
+        : undefined;
+    return {
+      details,
+      summary: details ? setupSummary(details) || 'No bait or depth' : undefined
+    };
   }
 
   add(rawCode: string, kind: Kind): AddRosterOutcome {

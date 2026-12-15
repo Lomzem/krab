@@ -602,10 +602,12 @@
           <h2 id="aboard-title" class={groupClass}>Aboard</h2>
           <ul class={listClass}>
             {#each aboard as row (row.drop.id)}
+              {@const repeat = roster.repeatFor(row.gear)}
               <GearListRow
                 name={row.name}
                 kind={row.gear.kind}
                 drop={row.drop}
+                prepared={repeat?.summary}
                 state="aboard"
                 onopen={(opener) => {
                   onopen(row.drop.id, opener);
@@ -614,7 +616,7 @@
                 Soaked <span aria-hidden="true">{row.timeInWater.short}</span
                 ><span class="sr-only">{row.timeInWater.spoken}</span>
                 {#snippet trailing()}
-                  {#if roster.canRepeat(row.gear)}
+                  {#if repeat}
                     <span class="font-semibold text-primary-ink"
                       >Drop again</span
                     >

@@ -157,7 +157,8 @@
       };
     if (canUndoLift(trip, drop))
       return {
-        label: 'Undo lift',
+        label: 'Undo',
+        description: 'Mark as back in water',
         run: () => {
           session.undoLift();
         }
@@ -285,6 +286,7 @@
     {#if undoAction}
       <UiButton
         class="min-w-0 flex-[1_1_8rem] px-2"
+        aria-description={undoAction.description}
         aria-disabled={busy || session.saving}
         onclick={undoAction.run}>{undoAction.label}</UiButton
       >

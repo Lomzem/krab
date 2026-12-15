@@ -238,6 +238,7 @@ test('Undo restores the prepared drop unless replaced, Discard changes keeps the
   await expect(sheet.getByLabel('Label')).toHaveValue('blue float');
   await sheet.getByRole('button', { name: 'Clear' }).click();
   await expect(sheet).toBeHidden();
+  await expect(toastOf(page)).toContainText('Preparation cleared');
   await expect(nextDrop(page)).toHaveAccessibleName('Next drop');
 
   await page.reload();
