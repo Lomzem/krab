@@ -87,6 +87,7 @@ test('bring a pot aboard offline, undo, then lift and drop it again after reload
 test('dropping named gear from Aboard uses a new preparation once', async ({
   page
 }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
   const gear = page.getByRole('tab', { name: 'Gear', exact: true });
   const row = page
     .getByRole('list', { name: 'My gear' })
@@ -138,4 +139,7 @@ test('dropping named gear from Aboard uses a new preparation once', async ({
   expect(await storedBaits(page)).toEqual(['Squid', 'Herring']);
   await lift();
   await expect(row).toContainText('Available');
+  await aboard.tap();
+  await expect(again).toHaveAccessibleDescription('Herring · 83.5 ft');
+  await expect(again.getByText('Herring · 83.5 ft')).toBeVisible();
 });

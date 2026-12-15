@@ -22,7 +22,7 @@ it('chooses the latest batch prep or latest actual drop when meaningful and pres
     at: 200
   });
   expect(dropSetup?.setup ? setupSummary(dropSetup.setup) : '').toBe(
-    'Herring · 0 ft'
+    'Herring · 0\u00a0ft'
   );
 
   const batch = {

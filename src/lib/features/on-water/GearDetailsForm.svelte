@@ -16,8 +16,13 @@
   import CatchField from './CatchField.svelte';
   import ChangeLabel from './ChangeLabel.svelte';
   import DetailsFields from './DetailsFields.svelte';
-  import type { CatchDraft, InvalidField } from './details-draft';
+  import {
+    checkDetails,
+    type CatchDraft,
+    type InvalidField
+  } from './details-draft';
   import type { GearSheetSession, SheetDraft } from './gear-sheet.svelte';
+  import { setupSummary } from './next-drop-prep';
   import type { GearRoster } from './roster.svelte';
   import KindField from './KindField.svelte';
 
@@ -52,6 +57,12 @@
   const repeat = $derived(
     canDropAgain(subject.trip, drop) ? roster.repeatFor(subject.gear) : null
   );
+  const repeatSummary = $derived.by(() => {
+    if (!repeat) return '';
+    if (repeat.summary) return repeat.summary;
+    const details = checkDetails(draft.of(drop).details);
+    return details ? setupSummary(details) : '';
+  });
   const retrievalStatus = $derived.by(() => {
     if (drop.liftedAt === undefined) return 'Collected';
     return subject.trip.endedAt === null ? 'Aboard' : 'Brought aboard';
@@ -226,7 +237,7 @@
         <UiButton
           variant="accent-outline"
           class="w-full flex-col gap-0.5 [overflow-wrap:anywhere]"
-          aria-describedby={repeat.summary ? `${idPrefix}-repeat` : undefined}
+          aria-describedby={repeatSummary ? `${idPrefix}-repeat` : undefined}
           aria-disabled={session.repeatBlocked}
           onclick={() => {
             session.dropAgain();
@@ -237,12 +248,12 @@
           {:else}
             Drop {name} again {denied ? 'without position' : 'here'}
           {/if}
-          {#if repeat.summary}
+          {#if repeatSummary}
             <span
               id="{idPrefix}-repeat"
               aria-hidden="true"
               class="max-w-full text-sm font-medium tabular-nums"
-              >{repeat.summary}</span
+              >{repeatSummary}</span
             >
           {/if}
         </UiButton>

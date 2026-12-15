@@ -209,7 +209,7 @@ it('uses the named preparation on Drop again and consumes it only on commit', as
   await water.dropAgain(first.id);
   const failed = water.unsaved.at(0);
   assert(failed);
-  expect(failed).toMatchObject({ name: 'Red', setup: 'herring · 140 ft' });
+  expect(failed).toMatchObject({ name: 'Red', setup: 'herring · 140\u00a0ft' });
   expect(await water.dropAgain(first.id)).toBe(false);
   expect(await water.drop('pot', 'RED')).toBe(false);
   water.dismiss(failed.key);

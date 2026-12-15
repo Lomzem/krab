@@ -234,6 +234,7 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
   await rock.fill('4');
   await expect(details).toHaveAttribute('aria-expanded', 'false');
   await expect(details).toContainText('herring');
+  await expect(dropAgain).toHaveAccessibleDescription('herring');
   await details.click();
   await expect(bait).toHaveValue('herring');
   await bait.fill('squid');
@@ -242,6 +243,7 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
   ).toBeVisible();
   expect(await storedBaits(page)).toEqual(['']);
   await expect(dropAgain).toHaveAccessibleName('Save & drop pot again here');
+  await expect(dropAgain).toHaveAccessibleDescription('squid');
   const counts = sheet.getByRole('region', { name: 'Catch' });
   const opacity = () =>
     counts.evaluate((section) => Number(getComputedStyle(section).opacity));

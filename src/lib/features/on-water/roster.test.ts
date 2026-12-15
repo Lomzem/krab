@@ -162,7 +162,7 @@ it('persists coded next-drop preparation across reload and restores it on Undo u
     depthFt: 32,
     notes: 'west edge'
   });
-  expect(reloaded.summaryFor('Big red')).toBe('Chicken · 32 ft');
+  expect(reloaded.summaryFor('Big red')).toBe('Chicken · 32\u00a0ft');
 
   await water.drop('pot', 'Big red');
   expect(water.next.isReadyFor('Big red')).toBe(false);

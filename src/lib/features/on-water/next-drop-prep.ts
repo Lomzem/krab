@@ -76,6 +76,6 @@ export const applySetup = (
 export const setupSummary = ({ bait, depthFt }: PrepSetup): string => {
   const parts: string[] = [];
   if (bait) parts.push(bait);
-  if (depthFt !== null) parts.push(`${String(depthFt)} ft`);
+  if (depthFt !== null) parts.push(`${String(depthFt)}\u00a0ft`);
   return parts.join(' · ');
 };
