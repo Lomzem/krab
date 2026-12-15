@@ -11,7 +11,7 @@
   import Icon from '#lib/shared/Icon.svelte';
   import { FOCUS, PRESS } from '#lib/shared/control-states.js';
   import { TEXT_FIELD } from '#lib/shared/ui/field.js';
-  import { baitMatches, type BaitChoice } from './bait-options';
+  import { baitMatches, type BaitChoice } from './setup-options';
 
   let {
     bait = $bindable(''),

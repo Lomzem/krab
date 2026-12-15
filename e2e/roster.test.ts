@@ -277,7 +277,7 @@ test('shows the whole prepared row above the tabs on return to Gear', async ({
   });
   await prepare.tap();
   const sheet = sheetOf(page);
-  await sheet.getByRole('button', { name: '70 ft' }).tap();
+  await sheet.getByLabel('Depth').fill('70');
   await sheet.getByRole('combobox', { name: 'Bait' }).fill('Herring');
   await page.keyboard.press('Enter');
   await expect(sheet).toBeHidden();
@@ -560,7 +560,7 @@ test('two same-minute pot catches stay distinct when a prepared net takes the sa
     .getByRole('list', { name: 'My gear' })
     .getByRole('button', { name: /^Red/ })
     .click();
-  await sheet.getByRole('button', { name: '70 ft', exact: true }).click();
+  await sheet.getByLabel('Depth').fill('70');
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toBeHidden();
   await second.click();

@@ -12,7 +12,7 @@ import {
   type Kind,
   type Trip
 } from '#lib/features/trip/index.js';
-import { baitChoices, savedBait, type BaitChoice } from './bait-options';
+import { setupChoices, savedBait, type SetupChoices } from './setup-options';
 import {
   catchDraftOf,
   checkDraft,
@@ -23,6 +23,7 @@ import {
   type GearDraft,
   type InvalidField
 } from './details-draft';
+import type { PrepSetup } from './next-drop-prep';
 import type { SaveProblem } from './on-water.svelte';
 
 export type SheetSubject = {
@@ -31,7 +32,7 @@ export type SheetSubject = {
   gear: Gear;
   name: string;
   day: Day | null;
-  baits: BaitChoice[];
+  suggestions: SetupChoices;
 };
 
 export type SheetOrigin = {
@@ -45,6 +46,7 @@ export type LabelChoice = { code: string; swapId: string | null };
 
 type SheetCommands = {
   trips: () => readonly Trip[];
+  prepared: () => readonly PrepSetup[];
   save: (
     dropId: string,
     edit: DropEdit,
@@ -89,6 +91,7 @@ export const openerFocus = (dropId: string, opener: HTMLElement) => () =>
 
 const sheetSubject = (
   trips: readonly Trip[],
+  prepared: readonly PrepSetup[],
   dropId: string | null
 ): SheetSubject | null => {
   const found = dropId === null ? null : findDrop(trips, dropId);
@@ -97,7 +100,12 @@ const sheetSubject = (
       ...found,
       name: gearName(found.gear),
       day: dayOf(found.trip, found.drop),
-      baits: baitChoices(trips, found.trip.id)
+      suggestions: setupChoices(
+        trips,
+        found.trip.id,
+        found.trip.endedAt === null ? prepared : [],
+        found.drop.id
+      )
     }
   );
 };
@@ -170,7 +178,11 @@ export class SheetDraft {
     return {
       details: {
         ...this.details,
-        bait: savedBait(this.details.bait, drop.bait, this.subject.baits)
+        bait: savedBait(
+          this.details.bait,
+          drop.bait,
+          this.subject.suggestions.baits
+        )
       },
       catch: this.catchOf(drop),
       kind: this.kind
@@ -189,7 +201,11 @@ export class GearSheetSession {
   #waiting: (() => void) | null = null;
   #returnFocus: SheetOrigin['returnFocus'] = () => null;
   #subject = $derived.by(() =>
-    sheetSubject(this.#commands.trips(), this.#origin?.dropId ?? null)
+    sheetSubject(
+      this.#commands.trips(),
+      this.#commands.prepared(),
+      this.#origin?.dropId ?? null
+    )
   );
 
   constructor(commands: SheetCommands) {

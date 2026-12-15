@@ -3,7 +3,6 @@ import type { Drop, DropEdit } from '#lib/features/trip/index.js';
 import {
   catchDraftOf,
   checkDraft,
-  depthAccepted,
   draftChanged,
   emptyDraft,
   type CatchDraft,
@@ -44,7 +43,6 @@ it.each([
 ])('a depth typed as %j converts to %j', (depth, depthFt) => {
   const draft = typed({ details: { ...emptyDraft(), depth } });
   expect(editOf(draft).details.depthFt).toBe(depthFt);
-  expect(depthAccepted(depth)).toBe(true);
 });
 
 it.each(['deep', '12 ft', '1,2,3', '-4', 'Infinity'])(
@@ -53,7 +51,6 @@ it.each(['deep', '12 ft', '1,2,3', '-4', 'Infinity'])(
     expect(
       checkDraft(typed({ details: { ...emptyDraft(), depth } }), 'pot')
     ).toEqual({ valid: false, invalid: ['depth'] });
-    expect(depthAccepted(depth)).toBe(false);
   }
 );
 

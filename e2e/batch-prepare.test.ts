@@ -58,16 +58,31 @@ test('only a saved offline batch updates Repeat setup and the selected gear stay
   const depth = sheet.getByLabel('Depth');
   const roster = page.getByRole('list', { name: 'My gear' });
   const row = (name: string) => roster.locator(`[data-roster-code="${name}"]`);
+  const next = button('Save and next');
+  const expectAlignedActions = async () => {
+    const bounds = (element: Element) => {
+      const { y, height, left, right } = element.getBoundingClientRect();
+      return { y, height, left, right };
+    };
+    const saveBox = await button('Save').evaluate(bounds);
+    const nextBox = await next.evaluate(bounds);
+    expect(Math.abs(saveBox.height - nextBox.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(saveBox.y - nextBox.y)).toBeLessThanOrEqual(1);
+    expect(saveBox.height).toBeGreaterThanOrEqual(44);
+    expect(nextBox.height).toBeLessThanOrEqual(56);
+    expect(nextBox.left - saveBox.right).toBeGreaterThanOrEqual(8);
+    expect(nextBox.right).toBeLessThanOrEqual(320);
+  };
 
   await row('Cedar').click();
-  await button('70 ft').tap();
+  await depth.fill('70');
   await bait.fill('Squid');
-  const next = button('Save and next');
   await expect(next).toHaveAccessibleDescription(names[1]);
   await expect(sheet.getByText(names[1], { exact: true })).toBeVisible();
+  await expectAlignedActions();
   await next.tap();
   await expect(sheet.getByRole('heading', { name: names[1] })).toBeVisible();
-  await button('140 ft').tap();
+  await depth.fill('140');
   await bait.fill('Herring');
   await button('Add notes').tap();
   await sheet.getByLabel('Notes').fill('Extra line');
@@ -86,6 +101,10 @@ test('only a saved offline batch updates Repeat setup and the selected gear stay
   await expect(button(names[1])).toHaveCount(0);
   await expect(bait).toHaveValue('');
   await expect(depth).toHaveValue('');
+  await expect(sheet.getByRole('button', { name: /^\d.* ft$/ })).toHaveText([
+    '140 ft',
+    '70 ft'
+  ]);
   await button('Repeat setup Squid · 70 ft').tap();
   await expect(bait).toHaveValue('Squid');
   await bait.fill('Mackerel');
@@ -142,6 +161,8 @@ test('only a saved offline batch updates Repeat setup and the selected gear stay
   await expect(row(names[1])).toContainText('Herring · 140 ft');
   await row(names[1]).click();
   await expect(sheet.getByLabel('Notes')).toHaveValue('Extra line');
+  await expectAlignedActions();
+  await expect(next).toHaveAccessibleDescription(names[2]);
 });
 
 test('selecting individual names prepares the first in gear order for the next drop', async ({
@@ -158,7 +179,7 @@ test('selecting individual names prepares the first in gear order for the next d
   await depth.fill('-2');
   await button('Prepare 2').tap();
   await expect(depth).toBeFocused();
-  await button('140 ft').tap();
+  await depth.fill('140');
   await button('Prepare 2').tap();
   await expect(sheet).toBeHidden();
   await page.getByRole('tab', { name: 'Map', exact: true }).click();

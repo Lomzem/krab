@@ -1,19 +1,31 @@
 import { expect, it } from 'vitest';
 import {
-  baitChoices,
+  setupChoices,
   baitMatches,
   savedBait,
   type BaitChoice
-} from './bait-options';
+} from './setup-options';
 
 const trip = (id: string, drops: [string, number, string][]) => ({
   id,
   drops: drops.map(([dropId, placedAt, bait]) => ({
     id: dropId,
     placedAt,
+    depthFt: null,
     bait
   }))
 });
+
+const baitChoices = (
+  trips: ReturnType<typeof trip>[],
+  editedTripId: string,
+  baits: string[] = []
+) =>
+  setupChoices(
+    trips,
+    editedTripId,
+    baits.map((bait) => ({ bait, depthFt: null }))
+  ).baits;
 
 const labels = (choices: readonly BaitChoice[]) =>
   choices.map((choice) => choice.label);
@@ -137,4 +149,40 @@ it('includes normalized saved preparation baits before trip history and deduplic
   expect(
     labels(baitChoices([], '', ['Jalapen\u0303o', 'jalape\u00f1o']))
   ).toEqual(['Jalapen\u0303o']);
+});
+
+it('takes two distinct saved depths, preferring preparations and the edited trip including earlier soaks', () => {
+  const previous = {
+    id: 'other',
+    drops: [{ id: 'blue', placedAt: 900, bait: '', depthFt: 185 }]
+  };
+  const current = {
+    id: 'here',
+    drops: [
+      {
+        id: 'red',
+        placedAt: 300,
+        bait: '',
+        depthFt: 97,
+        moves: [
+          {
+            placedAt: 100,
+            position: null,
+            noPosition: 'skipped' as const,
+            depthFt: 62.5
+          }
+        ]
+      },
+      { id: 'yellow', placedAt: 250, bait: '', depthFt: 0 },
+      { id: 'white', placedAt: 200, bait: '', depthFt: 0 }
+    ]
+  };
+  expect(setupChoices([previous, current], 'here', [], 'red').depths).toEqual([
+    0, 62.5
+  ]);
+  expect(
+    setupChoices([previous, current], 'here', [{ bait: '', depthFt: 113.5 }])
+      .depths
+  ).toEqual([113.5, 97]);
+  expect(setupChoices([previous], 'here').depths).toEqual([185]);
 });

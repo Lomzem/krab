@@ -4,7 +4,7 @@
   import { FOCUS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
-  import { savedBait, type BaitChoice } from './bait-options';
+  import { savedBait, type SetupChoices } from './setup-options';
   import Confirm from './Confirm.svelte';
   import { PROBLEM } from './controls';
   import DetailsFields from './DetailsFields.svelte';
@@ -18,14 +18,14 @@
     roster,
     board,
     gear,
-    baits,
+    suggestions,
     prior,
     onprepared
   }: {
     roster: GearRoster;
     board: GearBoard;
     gear: ActiveGear | null;
-    baits: readonly BaitChoice[];
+    suggestions: SetupChoices;
     prior: PrepSetup | null;
     onprepared: (setup: PrepSetup) => void;
   } = $props();
@@ -83,7 +83,7 @@
     }
     const setup = setupOf({
       ...checked,
-      bait: savedBait(draft.bait, '', baits)
+      bait: savedBait(draft.bait, '', suggestions.baits)
     });
     if (!setup) {
       missingSetup = true;
@@ -133,7 +133,7 @@
     <RepeatSetup bind:draft {prior} {heading} />
     <DetailsFields
       bind:draft
-      {baits}
+      {suggestions}
       idPrefix="batch"
       setupOnly
       onescape={leave}

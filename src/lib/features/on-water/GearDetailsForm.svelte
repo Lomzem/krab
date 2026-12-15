@@ -49,7 +49,7 @@
   const idPrefix = $derived(`gear-${drop.id}`);
   const collectedAt = $derived(drop.collectedAt);
   const inWater = $derived(timeInWater(drop, now));
-  const baits = untrack(() => subject.baits);
+  const suggestions = untrack(() => subject.suggestions);
   const busy = $derived(session.busy);
   const refused = $derived(session.refusal?.invalid ?? []);
   const catchRefused = $derived(
@@ -279,7 +279,7 @@
           gear={subject.gear.code ? undefined : kindField}
           hideLabel={!!subject.gear.code}
           bind:draft={draft.details}
-          {baits}
+          {suggestions}
           {idPrefix}
           onescape={() => {
             session.dismiss();

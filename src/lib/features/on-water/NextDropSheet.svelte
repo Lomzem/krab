@@ -3,7 +3,7 @@
   import { FOCUS } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import { type DropDetails, type Kind } from '#lib/features/trip/index.js';
-  import { savedBait, type BaitChoice } from './bait-options';
+  import { savedBait, type SetupChoices } from './setup-options';
   import Confirm from './Confirm.svelte';
   import { PROBLEM } from './controls';
   import DetailsFields from './DetailsFields.svelte';
@@ -35,7 +35,7 @@
     kind = 'pot',
     details,
     prepared,
-    baits,
+    suggestions,
     prior = null,
     onsave,
     onnext,
@@ -50,7 +50,7 @@
     kind?: Kind;
     details: DropDetails;
     prepared: boolean;
-    baits: readonly BaitChoice[];
+    suggestions: SetupChoices;
     prior?: PrepSetup | null;
     onsave: (details: DropDetails, kind: Kind) => boolean;
     onnext?: () => void;
@@ -74,10 +74,6 @@
 
   const coded = $derived(target !== null);
   const openedTarget = $derived(open ? (target?.code ?? '') : null);
-  const draftSignature = $derived(
-    `${draftKind}\0${draft.label}\0${draft.bait}\0${draft.depth}\0${draft.notes}`
-  );
-
   $effect.pre(() => {
     if (openedTarget === null) return;
     untrack(() => {
@@ -91,17 +87,9 @@
     });
   });
 
-  $effect(() => {
-    if (draftSignature !== '') {
-      untrack(() => {
-        saveError = null;
-      });
-    }
-  });
-
   const pending = $derived({
     ...draft,
-    bait: savedBait(draft.bait, opened.bait, baits)
+    bait: savedBait(draft.bait, opened.bait, suggestions.baits)
   });
 
   const dirty = $derived(
@@ -139,19 +127,24 @@
     onclose();
   };
 
-  const commit = async (advance: boolean) => {
-    saveError = null;
-    const checked = checkDetails(coded ? { ...pending, label: '' } : pending);
-    if (!checked) {
-      await tick();
-      document.getElementById(`${ID_PREFIX}-depth`)?.focus();
+  const commit = async (action: 'save' | 'next' | 'clear') => {
+    let saved: boolean;
+    if (action === 'clear') {
+      saved = onclear();
+    } else {
+      const checked = checkDetails(coded ? { ...pending, label: '' } : pending);
+      if (!checked) {
+        await tick();
+        document.getElementById(`${ID_PREFIX}-depth`)?.focus();
+        return;
+      }
+      saved = onsave(checked, draftKind);
+    }
+    if (!saved) {
+      saveError = action === 'clear' ? CLEAR_FAILED : SAVE_FAILED;
       return;
     }
-    if (!onsave(checked, draftKind)) {
-      saveError = SAVE_FAILED;
-      return;
-    }
-    if (advance && nextTarget && onnext) {
+    if (action === 'next' && nextTarget && onnext) {
       onnext();
       await tick();
       form?.parentElement?.scrollTo({ top: 0 });
@@ -163,16 +156,7 @@
 
   const save = (event: SubmitEvent) => {
     event.preventDefault();
-    void commit(false);
-  };
-
-  const clear = () => {
-    saveError = null;
-    if (!onclear()) {
-      saveError = CLEAR_FAILED;
-      return;
-    }
-    onclose();
+    void commit('save');
   };
 </script>
 
@@ -221,13 +205,22 @@
     <RepeatSetup bind:draft {prior} {heading} />
     <DetailsFields
       bind:draft
-      {baits}
+      {suggestions}
       idPrefix={ID_PREFIX}
       {session}
       hideLabel={coded}
       gear={coded ? undefined : kindPicker}
       onescape={leave}
     />
+    {#if prepared}
+      <UiButton
+        type="button"
+        variant="destructive-ghost"
+        size="compact"
+        class="-ml-3 justify-self-start"
+        onclick={() => void commit('clear')}>Clear preparation</UiButton
+      >
+    {/if}
   </form>
 
   <Confirm
@@ -246,32 +239,31 @@
     {#if saveError}
       <p role="alert" class="w-full {PROBLEM}">{saveError}</p>
     {/if}
+    {#if nextTarget}
+      <p
+        class="flex w-full min-w-0 items-baseline justify-between gap-3 text-sm"
+      >
+        <span class="shrink-0 text-muted-foreground">Next gear</span>
+        <span
+          id="next-drop-destination"
+          class="min-w-0 text-right font-semibold [overflow-wrap:anywhere]"
+          >{nextTarget.code}</span
+        >
+      </p>
+    {/if}
     <UiButton
       type="submit"
       form={FORM_ID}
       variant="primary"
-      class={nextTarget ? 'flex-[1_1_5.5rem]' : 'flex-[2_1_9rem]'}
-      >Save</UiButton
+      class="flex-[1_1_6rem]">Save</UiButton
     >
     {#if nextTarget}
-      <div
-        class="grid min-w-0 flex-[2_1_9.5rem] gap-1 text-center [overflow-wrap:anywhere]"
-      >
-        <UiButton
-          type="button"
-          variant="accent-outline"
-          aria-describedby="next-drop-destination"
-          onclick={() => void commit(true)}>Save and next</UiButton
-        >
-        <span
-          id="next-drop-destination"
-          class="text-sm font-medium text-primary-ink">{nextTarget.code}</span
-        >
-      </div>
-    {/if}
-    {#if prepared}
-      <UiButton variant="outline" class="flex-[1_1_5rem]" onclick={clear}
-        >Clear</UiButton
+      <UiButton
+        type="button"
+        variant="accent-outline"
+        class="flex-[1.5_1_9.5rem]"
+        aria-describedby="next-drop-destination"
+        onclick={() => void commit('next')}>Save and next</UiButton
       >
     {/if}
   {/snippet}

@@ -67,14 +67,12 @@ export type CheckedDraft =
   | { valid: true; edit: DropEdit; kind: Kind | null }
   | { valid: false; invalid: readonly InvalidField[] };
 
-const depthOf = (text: string): { depthFt: number | null } | null => {
+export const depthOf = (text: string): { depthFt: number | null } | null => {
   const trimmed = text.trim().replace(',', '.');
   if (trimmed === '') return { depthFt: null };
   const depthFt = Number(trimmed);
   return validDepth(depthFt) ? { depthFt } : null;
 };
-
-export const depthAccepted = (text: string) => depthOf(text) !== null;
 
 export const countOf = (text: string) => {
   const trimmed = text.trim();

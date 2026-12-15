@@ -557,6 +557,10 @@ test('while a sheet action is storing, the sheet ignores its other actions, and 
   }
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
+  await gearRow(page, 'Pot 2').click();
+  await sheet.getByLabel('Depth').fill('86.5');
+  await save.click();
+  await expect(sheet).toBeHidden();
   await gearRow(page, 'Pot 1').click();
   await label.fill('red float');
   await holdStorage(page);
@@ -567,7 +571,7 @@ test('while a sheet action is storing, the sheet ignores its other actions, and 
     sheet.getByLabel('Depth'),
     sheet.getByRole('radio', { name: 'Net' }),
     sheet.getByRole('combobox', { name: 'Bait' }),
-    sheet.getByRole('button', { name: '70 ft' }),
+    sheet.getByRole('button', { name: '86.5 ft' }),
     sheet.getByRole('button', { name: 'Add notes' })
   ])
     await expect(control).toBeDisabled();

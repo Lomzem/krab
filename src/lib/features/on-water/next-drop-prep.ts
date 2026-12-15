@@ -3,7 +3,7 @@ import {
   type Drop,
   type DropDetails
 } from '#lib/features/trip/index.js';
-import { baitKey, baitLabel } from './bait-options';
+import { baitKey, baitLabel } from './setup-options';
 import { checkDetails, type DetailsDraft } from './details-draft';
 import type { BoardSlot, RosterGear } from './roster.svelte';
 

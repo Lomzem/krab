@@ -45,7 +45,7 @@
   import LocationIntro from './LocationIntro.svelte';
   import LoadFailed from './LoadFailed.svelte';
   import LocationSteps from './LocationSteps.svelte';
-  import { baitChoices } from './bait-options';
+  import { setupChoices } from './setup-options';
   import { DEFAULT_MAP_FILTER, filterToShow } from './map-filter';
   import MapTab from './MapTab.svelte';
   import NextDropSheet from './NextDropSheet.svelte';
@@ -134,7 +134,8 @@
   );
 
   const gearSheet = new GearSheetSession({
-    trips: () => (water.trip ? [water.trip, ...water.past] : water.past),
+    trips: () => allTrips,
+    prepared: () => preparedSetups,
     save: (dropId, edit, nextKind) => water.save(dropId, edit, nextKind),
     reassign: (dropId, code, swapId) => water.reassign(dropId, code, swapId),
     collect: (dropId) => water.collect(dropId),
@@ -419,21 +420,25 @@
     water.trip ? [water.trip, ...water.past] : water.past
   );
 
-  const preparedBaits = $derived.by(() => {
-    const saved: string[] = [];
-    if (water.next.details.bait) saved.push(water.next.details.bait);
-    for (const item of roster.items) {
-      const bait = water.next.detailsFor(item.code).bait;
-      if (bait) saved.push(bait);
-    }
-    if (lastPrepared?.setup.bait && saved.includes(lastPrepared.setup.bait)) {
-      return [lastPrepared.setup.bait, ...saved];
-    }
+  const preparedSetups = $derived.by(() => {
+    const saved = [
+      water.next.details,
+      ...roster.items.map((item) => water.next.detailsFor(item.code))
+    ];
+    const latest = lastPrepared?.setup;
+    if (
+      latest &&
+      saved.some(
+        ({ bait, depthFt }) =>
+          bait === latest.bait && depthFt === latest.depthFt
+      )
+    )
+      return [latest, ...saved];
     return saved;
   });
 
-  const nextBaits = $derived(
-    baitChoices(allTrips, water.trip?.id ?? '', preparedBaits)
+  const suggestions = $derived(
+    setupChoices(allTrips, water.trip?.id ?? '', preparedSetups)
   );
 
   const nextPrep = $derived(roster.prepare(nextTarget, board.selected));
@@ -601,7 +606,7 @@
           onprepared={rememberSetup}
           active={tab === 'gear'}
           {roster}
-          baits={nextBaits}
+          {suggestions}
           prior={nextPrior}
           canEnd={!busy}
           onend={() => {
@@ -684,7 +689,7 @@
     {kind}
     details={nextPrep.details}
     prepared={nextPrep.prepared}
-    baits={nextBaits}
+    {suggestions}
     prior={nextPrior}
     onsave={savePrepare}
     onnext={advancePrepare}

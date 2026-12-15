@@ -8,18 +8,14 @@
   import UiTextarea from '#lib/shared/ui/UiTextarea.svelte';
   import BaitField from './BaitField.svelte';
   import { PROBLEM } from './controls';
-  import type { BaitChoice } from './bait-options';
-  import {
-    depthAccepted,
-    emptyDraft,
-    type DetailsDraft
-  } from './details-draft';
+  import type { SetupChoices } from './setup-options';
+  import { depthOf, emptyDraft, type DetailsDraft } from './details-draft';
 
   const DEPTH_PROBLEM = 'Enter 0 or more feet';
 
   let {
     draft = $bindable(emptyDraft()),
-    baits,
+    suggestions,
     idPrefix,
     session = 0,
     onescape,
@@ -28,7 +24,7 @@
     gear
   }: {
     draft?: DetailsDraft;
-    baits: readonly BaitChoice[];
+    suggestions: SetupChoices;
     idPrefix: string;
     session?: number;
     onescape: () => void;
@@ -46,9 +42,8 @@
     });
   });
 
-  const depthError = $derived(
-    depthAccepted(draft.depth) ? null : DEPTH_PROBLEM
-  );
+  const depth = $derived(depthOf(draft.depth));
+  const depthError = $derived(depth ? null : DEPTH_PROBLEM);
 
   const label = 'text-sm font-semibold';
 </script>
@@ -59,19 +54,14 @@
       >Depth<span class="sr-only"> (ft)</span></label
     >
     <div
-      class="grid grid-cols-[1fr_1fr_minmax(0,1.4fr)] items-center gap-2 @max-[17rem]:grid-cols-2"
+      class={[
+        'grid items-center gap-2',
+        suggestions.depths.length === 1 &&
+          'grid-cols-[minmax(0,2fr)_minmax(0,1fr)]',
+        suggestions.depths.length === 2 &&
+          'grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] @max-[17rem]:grid-cols-2'
+      ]}
     >
-      {#each ['70', '140'] as feet (feet)}
-        <UiButton
-          size="compact"
-          class="min-h-12 tabular-nums"
-          variant={draft.depth === feet ? 'accent-outline' : 'outline'}
-          aria-pressed={draft.depth === feet}
-          onclick={() => {
-            draft.depth = feet;
-          }}>{feet} ft</UiButton
-        >
-      {/each}
       <div
         class="relative flex min-w-0 items-center @max-[17rem]:col-span-full"
       >
@@ -90,6 +80,19 @@
           aria-hidden="true">ft</span
         >
       </div>
+      {#each suggestions.depths as feet (feet)}
+        {@const selected = depth?.depthFt === feet}
+        <UiButton
+          type="button"
+          size="compact"
+          class="min-h-12 min-w-0 px-2 [overflow-wrap:anywhere] tabular-nums"
+          variant={selected ? 'accent-outline' : 'outline'}
+          aria-pressed={selected}
+          onclick={() => {
+            draft.depth = String(feet);
+          }}>{feet} ft</UiButton
+        >
+      {/each}
     </div>
     {#if depthError}
       <p id="{idPrefix}-depth-error" class={PROBLEM}>
@@ -122,7 +125,7 @@
   {/if}
   <BaitField
     bind:bait={draft.bait}
-    choices={baits}
+    choices={suggestions.baits}
     {idPrefix}
     {session}
     {onescape}

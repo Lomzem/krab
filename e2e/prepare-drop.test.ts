@@ -133,14 +133,9 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await sheet.getByLabel('Depth').fill('-4');
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet.getByLabel('Depth')).toBeFocused();
-  for (const feet of ['70', '140']) {
-    const preset = sheet.getByRole('button', { name: `${feet} ft` });
-    await preset.tap();
-    await expect(sheet.getByLabel('Depth')).toHaveValue(feet);
-    await expect(preset).toHaveAttribute('aria-pressed', 'true');
-    await expect(sheet.getByLabel('Depth')).not.toHaveAttribute('aria-invalid');
-  }
+  await expect(sheet.getByRole('button', { name: /^\d.* ft$/ })).toHaveCount(0);
   await sheet.getByLabel('Depth').fill(PREPARED.Depth);
+  await expect(sheet.getByLabel('Depth')).not.toHaveAttribute('aria-invalid');
   await sheet.getByRole('button', { name: 'Add notes' }).click();
   await sheet.getByLabel('Notes').fill(PREPARED.Notes);
   await expectAccessibleInBothThemes(page);
@@ -274,7 +269,7 @@ test('14-name batch prep wraps and skips ready or deployed gear, reuses prior se
   await expect(bait).toHaveAttribute('autocorrect', 'off');
   await expect(bait).toHaveAttribute('spellcheck', 'false');
   await bait.fill('  Fresh   herring ');
-  await sheet.getByRole('button', { name: '70 ft', exact: true }).tap();
+  await sheet.getByLabel('Depth').fill('70');
   await sheet.getByRole('button', { name: 'Add notes' }).click();
   await expect(sheet.getByLabel('Notes')).toBeVisible();
   await saveAndNext.tap();
@@ -337,7 +332,7 @@ test('14-name batch prep wraps and skips ready or deployed gear, reuses prior se
     sheet.getByRole('option', { name: 'Discarded bait' })
   ).toHaveCount(0);
   await bait.fill('FRESH  HERRING');
-  await sheet.getByRole('button', { name: '140 ft', exact: true }).tap();
+  await sheet.getByLabel('Depth').fill('140');
   await saveAndNext.tap();
   await expect(sheet.getByRole('heading', { name: 'Cedar' })).toBeVisible();
   await save.tap();
@@ -432,7 +427,7 @@ test('generic kind is staged until save while dock selection stays immediate, an
   const board = page.getByRole('list', { name: 'My gear' });
   await board.getByRole('button', { name: /^Red pot / }).click();
   await sheet.getByRole('combobox', { name: 'Bait' }).fill('Sardine');
-  await sheet.getByRole('button', { name: '70 ft', exact: true }).click();
+  await sheet.getByLabel('Depth').fill('83.5');
   await blockPrepStorage(
     page,
     ['krab.gear-roster', 'krab.next-drop-gear'],
@@ -446,6 +441,11 @@ test('generic kind is staged until save while dock selection stays immediate, an
   await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
     'Sardine'
   );
+  await sheet.getByLabel('Depth').fill('86.5');
+  await expect(sheet.getByRole('alert')).toBeVisible();
+  await saveAndNext.click();
+  await expect(sheet.getByRole('heading', { name: 'Red pot' })).toBeVisible();
+  await expect(sheet.getByLabel('Depth')).toHaveValue('86.5');
 
   await blockPrepStorage(
     page,
@@ -454,6 +454,20 @@ test('generic kind is staged until save while dock selection stays immediate, an
   );
   await saveAndNext.click();
   await expect(sheet.getByRole('heading', { name: 'Blue net' })).toBeVisible();
+  await expect(sheet.getByRole('alert')).toHaveCount(0);
+  await expect(sheet.getByRole('button', { name: /^\d.* ft$/ })).toHaveText([
+    '86.5 ft'
+  ]);
+  const shortcut = sheet.getByRole('button', { name: '86.5 ft', exact: true });
+  const depth = sheet.getByLabel('Depth');
+  await expect(depth).toHaveValue('');
+  await depth.fill('-1');
+  await shortcut.tap();
+  await expect(depth).toHaveValue('86.5');
+  await expect(depth).not.toHaveAttribute('aria-invalid');
+  await expect(shortcut).toHaveAttribute('aria-pressed', 'true');
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue('');
+  await depth.clear();
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await expect(board.getByRole('button', { name: /^Red pot / })).toContainText(
@@ -466,7 +480,8 @@ test('generic kind is staged until save while dock selection stays immediate, an
     ['krab.gear-roster', 'krab.next-drop-gear'],
     true
   );
-  await sheet.getByRole('button', { name: 'Clear', exact: true }).click();
+  const clear = sheet.getByRole('button', { name: 'Clear preparation' });
+  await clear.click();
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole('alert')).toHaveText(
     "Couldn't clear preparation"
@@ -476,7 +491,7 @@ test('generic kind is staged until save while dock selection stays immediate, an
     ['krab.gear-roster', 'krab.next-drop-gear'],
     false
   );
-  await sheet.getByRole('button', { name: 'Clear', exact: true }).click();
+  await clear.click();
   await expect(sheet).toBeHidden();
   await expect(board.getByRole('button', { name: /^Red pot / })).toContainText(
     'Available'

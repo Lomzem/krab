@@ -20,7 +20,7 @@
     type GearRow
   } from '#lib/features/trip/index.js';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
-  import type { BaitChoice } from './bait-options';
+  import type { SetupChoices } from './setup-options';
   import BatchPrepare from './BatchPrepare.svelte';
   import Confirm from './Confirm.svelte';
   import { PROBLEM } from './controls';
@@ -46,7 +46,7 @@
     onprepared,
     active,
     roster,
-    baits,
+    suggestions,
     prior,
     canEnd,
     onend,
@@ -63,7 +63,7 @@
     onprepared: (setup: PrepSetup) => void;
     active: boolean;
     roster: GearRoster;
-    baits: readonly BaitChoice[];
+    suggestions: SetupChoices;
     prior: PrepSetup | null;
     canEnd: boolean;
     onend: () => void;
@@ -476,7 +476,14 @@
     {#if !empty}
       <div class="my-2 flex flex-wrap items-center gap-2">
         {#if available >= 2}
-          <BatchPrepare {roster} {board} {gear} {baits} {prior} {onprepared} />
+          <BatchPrepare
+            {roster}
+            {board}
+            {gear}
+            {suggestions}
+            {prior}
+            {onprepared}
+          />
         {/if}
         {#if gear}
           {#if !board.configured}
