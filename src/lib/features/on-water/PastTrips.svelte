@@ -6,8 +6,8 @@
   import Icon from '#lib/shared/Icon.svelte';
   import { tick } from 'svelte';
   import {
+    collectedCount,
     dayGroups,
-    inWaterCount,
     isInWater,
     pastGear,
     pastTripSummaries,
@@ -80,8 +80,8 @@
   const dropCount = $derived(
     past.reduce((total, item) => total + item.drops.length, 0)
   );
-  const uncollected = $derived(
-    past.reduce((total, item) => total + inWaterCount(item), 0)
+  const collected = $derived(
+    past.reduce((total, item) => total + collectedCount(item), 0)
   );
   const allTrips = $derived(active ? [active, ...past] : past);
   const summaries = $derived(pastTripSummaries(past));
@@ -439,7 +439,7 @@
           count={dropCount}
           label={dropCount === 1 ? 'drop' : 'drops'}
         />
-        <ListTotal count={dropCount - uncollected} label="collected" />
+        <ListTotal count={collected} label="collected" />
       </div>
       <ul bind:this={list} class={listClass}>
         {#each summaries as item (item.trip.id)}

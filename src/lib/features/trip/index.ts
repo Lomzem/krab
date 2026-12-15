@@ -119,6 +119,7 @@ export {
 export { availability, type Availability } from './availability';
 export {
   activeGear,
+  collectedCount,
   dayGroups,
   dayOf,
   inWaterCount,

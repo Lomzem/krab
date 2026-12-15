@@ -164,11 +164,12 @@ const byDistance = (a: GearRow, b: GearRow) =>
 
 export const inWaterCount = (trip: Trip) => trip.drops.filter(isInWater).length;
 
+export const collectedCount = (trip: Trip) =>
+  trip.drops.filter((drop) => drop.collectedAt !== null).length;
+
 const gearCounts = (trip: Trip) => {
   const inWater = inWaterCount(trip);
-  const collected = trip.drops.filter(
-    (drop) => drop.collectedAt !== null
-  ).length;
+  const collected = collectedCount(trip);
   return {
     collectedCount: collected,
     counts: {

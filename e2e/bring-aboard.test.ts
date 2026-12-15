@@ -9,7 +9,7 @@ import {
 } from './fixtures';
 import { failStorage, injectStorageFaults } from './storage-faults';
 
-test('bring a pot aboard offline, undo, then lift and drop it again after reload without a collection', async ({
+test('bring a pot aboard offline, undo, then lift and drop it again after reload and count only the final collection', async ({
   page,
   context,
   providers
@@ -82,6 +82,22 @@ test('bring a pot aboard offline, undo, then lift and drop it again after reload
     { collected: false, catch: null },
     { collected: false, catch: null }
   ]);
+
+  await wet.click();
+  await button('Collect').click();
+  await expect(sheet.getByRole('heading', { name: 'Catch' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await page.getByRole('button', { name: 'End trip' }).click();
+  await page
+    .getByRole('alertdialog', { name: 'End trip?' })
+    .getByRole('button', { name: 'End trip' })
+    .click();
+  await expect(toastOf(page)).toContainText('Trip ended');
+  await page.getByRole('tab', { name: 'Past trips', exact: true }).click();
+  await expect(
+    page.getByRole('group', { name: 'Past trip totals' })
+  ).toHaveText('1 trip 2 drops 1 collected', { useInnerText: true });
 });
 
 test('dropping named gear from Aboard uses a new preparation once', async ({
