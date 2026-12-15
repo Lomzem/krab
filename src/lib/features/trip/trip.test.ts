@@ -605,7 +605,12 @@ it('types a catch as belonging only to a collected drop', () => {
     Pulled<{ collectedAt: null; catch: Catch }>
   >().not.toExtend<Drop>();
   expectTypeOf<
-    Pulled<{ liftedAt: number; collectedAt: number; catch: null }>
+    Pulled<{
+      liftId: string;
+      liftedAt: number;
+      collectedAt: number;
+      catch: null;
+    }>
   >().not.toExtend<Drop>();
 });
 
@@ -740,8 +745,12 @@ it.each([
     'a catch while its gear is in the water',
     { collectedAt: null, catch: crabs(2, 1) }
   ],
-  ['both a lift and a collection', { liftedAt: T0 + 30_000 }],
-  ['a nonfinite lift time', { collectedAt: null, liftedAt: Infinity }],
+  ['both a lift and a collection', { liftId: 'lift', liftedAt: T0 + 30_000 }],
+  [
+    'a nonfinite lift time',
+    { collectedAt: null, liftId: 'lift', liftedAt: Infinity }
+  ],
+  ['a lift ID without a lift', { collectedAt: null, liftId: 'lift' }],
   ['a catch with no species', { catch: { kept: 2, released: 1 } }],
   ['a catch missing Rock', { catch: { dungeness: { kept: 2, released: 1 } } }],
   [
@@ -2037,13 +2046,20 @@ it('keeps a lifted trap aboard after reload, ends its soak and lets Undo restore
   abortNextTransaction();
   expect((await flip(book.lift(drop.id)))._tag).toBe('StorageFailed');
   expect(await run(activeIn(book))).toEqual(moved.trip);
-  expect((await run(book.lift(drop.id))).changed).toBe(true);
+  const result = await run(book.lift(drop.id));
+  expect(result.changed).toBe(true);
+  const liftId = result.trip.drops[0].liftId;
+  expect(liftId).toBeTruthy();
   setup.advance(60_000);
   const reopened = await setup.open();
   const trip = await run(activeIn(reopened));
   assert(trip);
   const lifted = trip.drops[0];
-  expect(lifted).toEqual({ ...moved.trip.drops[0], liftedAt: T0 + 180_000 });
+  expect(lifted).toEqual({
+    ...moved.trip.drops[0],
+    liftId,
+    liftedAt: T0 + 180_000
+  });
   expect(timeInWater(lifted, setup.state.now).short).toBe('2 min');
   expect(activeGear(trip, SEA, setup.state.now, 'all')).toMatchObject({
     aboard: [{ name: 'B7', drop: lifted }],
@@ -2070,7 +2086,10 @@ it('keeps a lifted trap aboard after reload, ends its soak and lets Undo restore
   expect(await run(activeIn(reopened))).toEqual(trip);
   expect((await run(reopened.undoLift(drop.id))).changed).toBe(true);
   expect((await run(reopened.undoLift(drop.id))).changed).toBe(false);
-  expect(await run(activeIn(book))).toEqual(moved.trip);
+  expect(await run(activeIn(book))).toEqual({
+    ...moved.trip,
+    drops: [{ ...moved.trip.drops[0], undoneLiftIds: [lifted.liftId] }]
+  });
 });
 
 it.each(['named', 'unnamed'])(

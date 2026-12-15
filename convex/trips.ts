@@ -120,8 +120,11 @@ const compatiblePayload = (
   return {
     ...incoming,
     gear: legacy ? withStoredCodes(stored, incoming) : incoming.gear,
-    drops: incoming.drops.map((drop) => {
-      const prior = drops.get(drop.id);
+    drops: incoming.drops.map((item) => {
+      const prior = drops.get(item.id);
+      const drop = prior?.undoneLiftIds
+        ? { ...item, undoneLiftIds: prior.undoneLiftIds }
+        : item;
       const placed =
         legacy && prior?.moves !== undefined
           ? {
@@ -137,6 +140,7 @@ const compatiblePayload = (
         return {
           ...placed,
           collectedAt: null,
+          liftId: prior?.liftId ?? placed.liftId ?? 'legacy',
           liftedAt: Math.max(liftedAt, placed.placedAt)
         };
       }
@@ -149,13 +153,17 @@ const compatiblePayload = (
 };
 
 const validRetrieval = (drop: TripDocument['drops'][number]) => {
-  if (!Number.isFinite(drop.placedAt)) return false;
+  if (!Number.isFinite(drop.placedAt) || drop.undoneLiftIds?.includes(''))
+    return false;
   if (drop.liftedAt === undefined) {
+    if (drop.liftId !== undefined) return false;
     return drop.collectedAt === null
       ? drop.catch === null
       : Number.isFinite(drop.collectedAt);
   }
   return (
+    !!drop.liftId &&
+    !drop.undoneLiftIds?.includes(drop.liftId) &&
     Number.isFinite(drop.liftedAt) &&
     drop.liftedAt >= drop.placedAt &&
     drop.collectedAt === null &&

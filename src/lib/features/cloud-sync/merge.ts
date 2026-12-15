@@ -1,4 +1,5 @@
 import {
+  canUndoLift,
   firstPlacedAt,
   placementOf,
   reconcileGear,
@@ -37,30 +38,59 @@ const withPlacements = (drop: Drop, remote: Drop): Drop => {
   return { ...drop, ...current, moves: ordered.slice(0, -1) };
 };
 
-const retrievalOf = (local: Drop, remote: Drop) => {
+const retrievalOf = (
+  local: Drop,
+  remote: Drop,
+  undone: ReadonlySet<string>
+) => {
   if (local.catch !== null) return local;
   if (remote.catch !== null) return remote;
-  if (local.liftedAt !== undefined && remote.liftedAt !== undefined) {
-    return local.liftedAt >= remote.liftedAt ? local : remote;
+  const a = local.liftId && !undone.has(local.liftId) ? local : null;
+  const b = remote.liftId && !undone.has(remote.liftId) ? remote : null;
+  if (a && b) {
+    if (a.liftedAt === b.liftedAt) return a.liftId > b.liftId ? a : b;
+    return a.liftedAt > b.liftedAt ? a : b;
   }
-  if (local.liftedAt !== undefined) return local;
-  if (remote.liftedAt !== undefined) return remote;
-  return local.collectedAt === null ? remote : local;
+  if (a || b) return a ?? b;
+  if (local.collectedAt !== null) return local;
+  return remote.collectedAt !== null ? remote : null;
 };
 
-const mergeDrop = (local: Drop, remote: Drop): Drop => {
-  const placed = withPlacements(local, remote);
-  const end = retrievalOf(local, remote);
+const mergeDrop = (
+  local: Drop,
+  remote: Drop,
+  here: Trip,
+  there: Trip
+): Drop => {
+  const undone = new Set([
+    ...(local.undoneLiftIds ?? []),
+    ...(remote.undoneLiftIds ?? [])
+  ]);
+  if (local.liftId && undone.has(local.liftId) && !canUndoLift(here, local))
+    undone.delete(local.liftId);
+  if (remote.liftId && undone.has(remote.liftId) && !canUndoLift(there, remote))
+    undone.delete(remote.liftId);
+  const {
+    liftId: _liftId,
+    liftedAt: _liftedAt,
+    undoneLiftIds: _undone,
+    ...placed
+  } = withPlacements(local, remote);
+  const details = {
+    ...placed,
+    ...(undone.size && { undoneLiftIds: [...undone].sort() })
+  };
+  const end = retrievalOf(local, remote, undone);
+  if (!end) return { ...details, collectedAt: null, catch: null };
   if (end.liftedAt !== undefined) {
     return {
-      ...placed,
+      ...details,
+      liftId: end.liftId,
       liftedAt: Math.max(placed.placedAt, end.liftedAt),
       collectedAt: null,
       catch: null
     };
   }
-  if (end.collectedAt === null) return placed;
-  const { liftedAt: _liftedAt, ...details } = placed;
   return {
     ...details,
     collectedAt: Math.max(placed.placedAt, end.collectedAt),
@@ -149,7 +179,12 @@ const endedAt = (local: Trip, remote: Trip) => {
 };
 
 export const mergeTrips = (local: Trip, remote: Trip): Trip => {
-  const drops = unionById(local.drops, remote.drops, mergeDrop, firstPlacedAt);
+  const drops = unionById(
+    local.drops,
+    remote.drops,
+    (a, b) => mergeDrop(a, b, local, remote),
+    firstPlacedAt
+  );
   const first = firstDrops(drops);
   const gear = unionById(
     local.gear,

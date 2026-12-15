@@ -1,4 +1,4 @@
-import { Schema, Tuple, type Effect } from 'effect';
+import { Effect, Schema, Tuple } from 'effect';
 
 const Kind = Schema.Literals(['pot', 'net']);
 export type Kind = typeof Kind.Type;
@@ -43,11 +43,21 @@ export type Fate = keyof SpeciesCatch;
 
 const Retrieval = Schema.Union([
   Schema.Struct({
-    liftedAt: Schema.optionalKey(Schema.Finite),
+    liftId: Schema.optionalKey(Schema.Never),
+    liftedAt: Schema.optionalKey(Schema.Never),
     collectedAt: Schema.Null,
     catch: Schema.Null
   }),
   Schema.Struct({
+    liftId: Schema.NonEmptyString.pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed('legacy'))
+    ),
+    liftedAt: Schema.Finite,
+    collectedAt: Schema.Null,
+    catch: Schema.Null
+  }),
+  Schema.Struct({
+    liftId: Schema.optionalKey(Schema.Never),
     liftedAt: Schema.optionalKey(Schema.Never),
     collectedAt: Schema.Finite,
     catch: Schema.NullOr(Catch)
@@ -82,6 +92,7 @@ const dropLocated = <const Fields extends Schema.Struct.Fields>(
         bait: Schema.String,
         depthFt: Schema.NullOr(Schema.Finite),
         notes: Schema.String,
+        undoneLiftIds: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
         moves: Schema.optionalKey(Schema.Array(Placement))
       })
     )

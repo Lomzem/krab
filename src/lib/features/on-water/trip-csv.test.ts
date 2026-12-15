@@ -136,7 +136,13 @@ it('leaves missing counts blank and keeps recorded zeroes and drop labels distin
       ...trip,
       gear: [{ id: 'g1', kind: 'pot', number: 1 }],
       drops: [
-        { ...drop, id: 'aboard', placedAt: 1000, liftedAt: 2000 },
+        {
+          ...drop,
+          id: 'aboard',
+          placedAt: 1000,
+          liftedAt: 2000,
+          liftId: 'lift'
+        },
         { ...drop, collectedAt: 4000 },
         {
           ...drop,

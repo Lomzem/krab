@@ -276,7 +276,7 @@ export const retrieveDrop = (
   return replaceDrop(
     trip,
     action === 'lift'
-      ? { ...drop, liftedAt: endedAt }
+      ? { ...drop, liftId: crypto.randomUUID(), liftedAt: endedAt }
       : { ...drop, collectedAt: endedAt }
   );
 };
@@ -293,9 +293,16 @@ export const undoRetrieval = (
   if (!canDropAgain(trip, drop)) {
     return Result.fail(new DroppedAgain({ dropId: drop.id }));
   }
-  const { liftedAt: _liftedAt, ...details } = drop;
+  const { liftId, liftedAt: _liftedAt, ...details } = drop;
   return Result.succeed(
-    replaceDrop(trip, { ...details, collectedAt: null, catch: null })
+    replaceDrop(trip, {
+      ...details,
+      ...(liftId && {
+        undoneLiftIds: [...(drop.undoneLiftIds ?? []), liftId].sort()
+      }),
+      collectedAt: null,
+      catch: null
+    })
   );
 };
 
