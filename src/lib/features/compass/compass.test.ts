@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import type { LatLon } from '#lib/shared/lat-lon.js';
 import { Compass } from './compass';
-import { arrowDeg } from './heading';
+import { arrowDeg, loadDeclinationModel } from './heading';
 import type {
   Access,
   CompassState,
@@ -12,6 +12,8 @@ import type {
 const NOAA_ARCTIC = { lat: 80, lon: 0 };
 const NOAA_ARCTIC_D_2025 = 1.28;
 const JAN_2025 = Date.UTC(2025, 0, 1);
+
+beforeAll(() => loadDeclinationModel());
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -27,13 +29,15 @@ type PhoneOptions = {
   remembered?: boolean;
   position?: LatLon | null;
   now?: number;
+  make?: typeof Compass;
 };
 
 const phone = ({
   access = 'granted',
   remembered = false,
   position = NOAA_ARCTIC,
-  now = JAN_2025
+  now = JAN_2025,
+  make = Compass
 }: PhoneOptions = {}) => {
   const world = { access, remembered, position, now, asked: 0, at: 0 };
   let listeners: SensorListener[] = [];
@@ -57,7 +61,7 @@ const phone = ({
       };
     }
   };
-  const compass = new Compass({
+  const compass = new make({
     sensor,
     choice: {
       remembered: () => world.remembered,
@@ -135,6 +139,18 @@ const expectHeading = (state: CompassState, deg: number) => {
   if (state.kind !== 'usable') return;
   expect(circularGap(state.trueHeadingDeg, deg)).toBeLessThan(0.005);
 };
+
+test('readings before the declination model loads keep the compass waiting, then it points', async () => {
+  vi.resetModules();
+  const { Compass: Fresh } = await import('./compass');
+  const { loadDeclinationModel: load } = await import('./heading');
+  const { compass, read } = phone({ remembered: true, make: Fresh });
+  compass.start();
+
+  expect(read(10).kind).toBe('waiting');
+  await load();
+  expectHeading(read(10), 10 + NOAA_ARCTIC_D_2025);
+});
 
 test.each([
   { year: 2025.0, when: JAN_2025, lat: 80, lon: 0, d: 1.28 },

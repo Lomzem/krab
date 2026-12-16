@@ -130,7 +130,7 @@ test('a phone nobody signed in on makes no Clerk or Convex request and loads no 
     readFileSync('.svelte-kit/output/client/.vite/manifest.json', 'utf8')
   ) as Manifest;
   const clerkFiles = Object.values(manifest)
-    .filter(({ src }) => src?.includes('@clerk/clerk-js/'))
+    .filter(({ name }) => name === 'cloud-clerk')
     .map(({ file }) => `/${file}`);
   expect(clerkFiles).not.toHaveLength(0);
   const cloudRequests: string[] = [];

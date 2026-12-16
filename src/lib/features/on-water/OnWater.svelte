@@ -15,7 +15,7 @@
     PositionWatch,
     readiness as watchReadiness
   } from '#lib/features/location/index.js';
-  import type { Camera } from '#lib/features/map/index.js';
+  import { loadChartMap, type Camera } from '#lib/features/map/index.js';
   import {
     activeGear,
     inWaterCount,
@@ -27,12 +27,11 @@
   } from '#lib/features/trip/index.js';
   import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
-  import AccountSheet from './AccountSheet.svelte';
+  import { lazyView } from '#lib/shared/lazy-view.svelte.js';
   import DirectionCue from './DirectionCue.svelte';
   import DockRow from './DockRow.svelte';
   import DockStatus from './DockStatus.svelte';
   import DropControl from './DropControl.svelte';
-  import EndTripSheet from './EndTripSheet.svelte';
   import GearList from './GearList.svelte';
   import {
     GearSheetSession,
@@ -56,7 +55,6 @@
     setupOf,
     type PrepSetup
   } from './next-drop-prep';
-  import PastTrips from './PastTrips.svelte';
   import { OnWater, type Undo } from './on-water.svelte';
   import {
     locationExplained,
@@ -70,6 +68,10 @@
   const TICK_MS = 15_000;
   const SAVING_SHOWN_AFTER_MS = 500;
   const TRIP_LOAD_FAILED = "Couldn't load the trip";
+
+  const pastTripsView = lazyView(() => import('./PastTrips.svelte'));
+  const endTripView = lazyView(() => import('./EndTripSheet.svelte'));
+  const accountView = lazyView(() => import('./AccountSheet.svelte'));
 
   const watch = new PositionWatch();
   const water = new OnWater(watch);
@@ -89,6 +91,7 @@
 
   let tab = $state<Tab>('map');
   let mapKept = $state(false);
+  let gearKept = $state(false);
   let wide = $state(false);
   let kind = $state(savedKind());
   let explained = $state(locationExplained());
@@ -279,7 +282,34 @@
     };
   });
 
-  onMount(() => cloud.connect());
+  onMount(() => {
+    const frame = requestAnimationFrame(() => {
+      void loadChartMap();
+    });
+    const disconnect = cloud.connect();
+    return () => {
+      cancelAnimationFrame(frame);
+      disconnect();
+    };
+  });
+
+  $effect(() => {
+    if (tab === 'trips') void pastTripsView.request();
+  });
+
+  $effect(() => {
+    if (!endOpen) return;
+    void endTripView.request().then((view) => {
+      if (!view) endOpen = false;
+    });
+  });
+
+  $effect(() => {
+    if (!accountOpen) return;
+    void accountView.request().then((view) => {
+      if (!view) accountOpen = false;
+    });
+  });
 
   $effect(() => {
     const query = matchMedia('(min-width: 48rem)');
@@ -310,6 +340,7 @@
     if (next === tab) return;
     if (main) scrolls[tab] = main.scrollTop;
     if (next !== 'map') clearMapSelection();
+    if (next === 'gear') gearKept = true;
     tab = next;
     await tick();
     if (main) main.scrollTop = scrolls[next];
@@ -417,6 +448,7 @@
     if (!endedTrip) return;
     pastTripId = endedTrip.id;
     await switchTo('trips');
+    await pastTripsView.request();
     await tick();
     pastTrips?.heading()?.focus();
   };
@@ -600,7 +632,7 @@
           <h1 class="text-display font-bold tracking-tight">Gear</h1>
         </header>
         <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
-      {:else if water.load === 'ready'}
+      {:else if water.load === 'ready' && gearKept}
         <GearList
           {gear}
           {board}
@@ -632,7 +664,8 @@
       {/if}
     </TabsPanel>
     <TabsPanel value="trips" keepMounted class="flex min-h-0 flex-1 flex-col">
-      {#if tab === 'trips' && water.load !== 'opening'}
+      {#if tab === 'trips' && water.load !== 'opening' && pastTripsView.view}
+        {@const PastTrips = pastTripsView.view}
         <PastTrips
           bind:this={pastTrips}
           active={water.trip}
@@ -653,6 +686,13 @@
           ondelete={(tripId: string) => water.deleteTrip(tripId)}
           onretry={reload}
           notice={water.notice}
+        />
+      {:else if tab === 'trips' && pastTripsView.failed}
+        <LoadFailed
+          text="Couldn't load past trips"
+          onretry={async () => {
+            await pastTripsView.request();
+          }}
         />
       {/if}
     </TabsPanel>
@@ -700,18 +740,21 @@
     notice={water.notice}
   />
 
-  <EndTripSheet
-    uncollected={gear?.inWater ?? []}
-    unsaved={water.unsaved}
-    open={endOpen && water.trip !== null}
-    busy={ending}
-    onend={(choice) => void endTrip(choice)}
-    onclose={() => {
-      endOpen = false;
-    }}
-    returnFocus={endReturnFocus}
-    notice={water.notice}
-  />
+  {#if endTripView.view}
+    {@const EndTripSheet = endTripView.view}
+    <EndTripSheet
+      uncollected={gear?.inWater ?? []}
+      unsaved={water.unsaved}
+      open={endOpen && endTripView.ready && water.trip !== null}
+      busy={ending}
+      onend={(choice) => void endTrip(choice)}
+      onclose={() => {
+        endOpen = false;
+      }}
+      returnFocus={endReturnFocus}
+      notice={water.notice}
+    />
+  {/if}
 
   <footer
     class={[
@@ -867,15 +910,18 @@
   </header>
 </Tabs>
 
-<AccountSheet
-  open={accountOpen}
-  {cloud}
-  onclose={() => {
-    accountOpen = false;
-  }}
-  returnFocus={() =>
-    accountButton?.isConnected ? accountButton : restingFocus()}
-/>
+{#if accountView.view}
+  {@const AccountSheet = accountView.view}
+  <AccountSheet
+    open={accountOpen && accountView.ready}
+    {cloud}
+    onclose={() => {
+      accountOpen = false;
+    }}
+    returnFocus={() =>
+      accountButton?.isConnected ? accountButton : restingFocus()}
+  />
+{/if}
 
 <LocationSteps
   open={stepsOpen}

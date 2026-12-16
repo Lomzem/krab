@@ -1,5 +1,6 @@
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeAll, expect, test, vi } from 'vitest';
 import { Compass } from './compass';
+import { loadDeclinationModel } from './heading';
 import { compassSupported, deviceCompass } from './sensor';
 import type { CompassState } from './types';
 
@@ -83,6 +84,8 @@ const settle = () =>
   new Promise((resolve) => {
     setTimeout(resolve, 0);
   });
+
+beforeAll(() => loadDeclinationModel());
 
 afterEach(() => {
   vi.useRealTimers();
