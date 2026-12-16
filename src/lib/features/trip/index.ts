@@ -123,6 +123,7 @@ export {
   collectedCount,
   dayGroups,
   dayOf,
+  dropState,
   inWaterCount,
   pastGear,
   pastTripSummaries,

@@ -173,6 +173,13 @@ const byDistance = (a: GearRow, b: GearRow) =>
   (a.direction?.feet ?? Number.POSITIVE_INFINITY) -
   (b.direction?.feet ?? Number.POSITIVE_INFINITY);
 
+export type DropState = 'in-water' | 'aboard' | 'collected';
+
+export const dropState = (drop: Drop): DropState => {
+  if (drop.liftedAt !== undefined) return 'aboard';
+  return isInWater(drop) ? 'in-water' : 'collected';
+};
+
 export const inWaterCount = (trip: Trip) => trip.drops.filter(isInWater).length;
 
 export const collectedCount = (trip: Trip) =>
@@ -418,10 +425,13 @@ const DAY_OF_PAST: Record<PastDaySelection, DaySelection> = {
 
 type PastGear = { rows: PastDropRow[]; multiDay: boolean };
 
-const pastStatus = (drop: Drop) => {
-  if (drop.liftedAt !== undefined) return 'Brought aboard';
-  return isInWater(drop) ? 'Uncollected' : catchText(drop.catch);
-};
+const PAST_STATUS = {
+  aboard: () => 'Brought aboard',
+  'in-water': () => 'Uncollected',
+  collected: (drop: Drop) => catchText(drop.catch)
+} satisfies Record<DropState, (drop: Drop) => string>;
+
+const pastStatus = (drop: Drop) => PAST_STATUS[dropState(drop)](drop);
 
 export const pastGear = (trip: Trip, selection: PastDaySelection): PastGear => {
   const { rows, multiDay } = projection(trip);

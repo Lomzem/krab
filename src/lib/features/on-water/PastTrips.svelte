@@ -8,6 +8,7 @@
   import {
     collectedCount,
     dayGroups,
+    dropState,
     isInWater,
     pastGear,
     pastTripSummaries,
@@ -176,10 +177,12 @@
 
   const pinDetails = (row: PastDropRow) =>
     [row.day?.text, row.status].filter((part): part is string => Boolean(part));
-  const rowState = ({ drop }: PastDropRow) => {
-    if (isInWater(drop)) return 'uncollected';
-    return drop.liftedAt === undefined ? 'collected' : 'aboard';
-  };
+  const ROW_STATE = {
+    'in-water': 'uncollected',
+    aboard: 'aboard',
+    collected: 'collected'
+  } as const;
+  const rowState = ({ drop }: PastDropRow) => ROW_STATE[dropState(drop)];
 
   const mapItems = $derived(
     rows.flatMap((row): MapItem[] =>

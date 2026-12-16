@@ -543,6 +543,59 @@ test('deleting a drop already deleted in another tab closes the sheet without an
   await expect(gearRow(page, 'Pot 2')).toBeVisible();
 });
 
+for (const target of ['Pot 2', 'Pot 1']) {
+  test(`a Save of ${target} in another tab refreshes this tab but keeps the open sheet's typed catch and label`, async ({
+    page,
+    context
+  }) => {
+    const sheet = page.getByRole('dialog');
+    const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
+    const label = sheet.getByLabel('Label');
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Turn on location' }).click();
+    await expect(page.getByText('Finding position')).toBeHidden();
+    for (const name of ['Pot 1', 'Pot 2']) {
+      await page.getByRole('button', { name: 'Drop pot' }).click();
+      await expect(toastOf(page)).toContainText(`${name} dropped`);
+    }
+    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await gearRow(page, 'Pot 1').click();
+    await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+    await kept.fill('3');
+    await sheet.getByRole('button', { name: 'Details' }).click();
+    await label.fill('red float');
+
+    const other = await context.newPage();
+    await other.goto('/');
+    await other.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await gearRow(other, target).click();
+    if (target === 'Pot 1')
+      await other
+        .getByRole('dialog')
+        .getByRole('button', { name: 'Details' })
+        .click();
+    await other.getByRole('dialog').getByLabel('Label').fill('blue buoy');
+    await other
+      .getByRole('dialog')
+      .getByRole('button', {
+        name: 'Save',
+        exact: true
+      })
+      .click();
+    await expect(gearRow(other, target)).toContainText('blue buoy');
+    await other.close();
+
+    await expect(gearRow(page, target)).toContainText('blue buoy');
+    await expect(kept).toHaveValue('3');
+    await expect(label).toHaveValue('red float');
+    await page.keyboard.press('Escape');
+    await expect(
+      sheet.getByRole('button', { name: 'Discard changes' })
+    ).toBeVisible();
+  });
+}
+
 test('while a sheet action is storing, the sheet ignores its other actions, and finishing after another gear opens leaves that sheet and its draft alone', async ({
   page
 }) => {

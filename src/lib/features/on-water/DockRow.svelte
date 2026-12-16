@@ -73,6 +73,7 @@
   let toastShows: { key: number; text: string } | null = null;
 
   let countdown: Countdown | null = null;
+  let repaint: (() => void) | null = null;
   let row = $state<HTMLDivElement>();
   let item: HTMLElement | undefined;
   const held = new SvelteSet<string>();
@@ -146,17 +147,22 @@
     const stepped = reduced();
     let frame = 0;
     const draw = () => {
+      frame = 0;
       const remaining = current.remaining();
       left =
         (stepped ? Math.ceil(remaining / STEP_MS) * STEP_MS : remaining) /
         shownMs;
-      frame = requestAnimationFrame(draw);
+      if (current.running) frame = requestAnimationFrame(draw);
     };
     draw();
+    repaint = () => {
+      if (frame === 0) draw();
+    };
     return () => {
       cancelAnimationFrame(frame);
       current.cancel();
       countdown = null;
+      repaint = null;
     };
   });
 
@@ -167,6 +173,7 @@
   const release = (reason: string) => () => {
     held.delete(reason);
     countdown?.release(reason);
+    repaint?.();
   };
   const touchStart = (event: TouchEvent) => {
     for (const touch of event.changedTouches) touches.add(touch.identifier);
