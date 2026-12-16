@@ -112,7 +112,35 @@
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
-  const collectedByDay = $derived(dayGroups(collected));
+  const COLLECTED_SHOWN = 20;
+  let collectedExpanded = $state(false);
+  const matchingCollected = $derived(
+    filter === 'all' ? collected.filter((row) => matches(row.name)) : []
+  );
+  const collectedCut = $derived(
+    !collectedExpanded && !search && matchingCollected.length > COLLECTED_SHOWN
+  );
+  const shownCollected = $derived(
+    collectedCut
+      ? matchingCollected.slice(0, COLLECTED_SHOWN)
+      : matchingCollected
+  );
+  const collectedByDay = $derived(dayGroups(shownCollected));
+  const searchable = $derived(
+    board.configured
+      ? board.slots.length >= 8
+      : board.extraInWater.length +
+          (gear?.aboard.length ?? 0) +
+          collected.length >=
+          10
+  );
+  const nothingMatches = $derived(
+    (board.configured || Boolean(search)) &&
+      slots.length === 0 &&
+      extras.length === 0 &&
+      aboard.length === 0 &&
+      matchingCollected.length === 0
+  );
   const soakNumbers = $derived.by(() => {
     const numbers = new SvelteMap<string, number>();
     const groups = Map.groupBy(collected, (row) => gearCodeKey(row.name));
@@ -168,6 +196,22 @@
         .querySelector<HTMLElement>(`[data-roster-code="${CSS.escape(code)}"]`)
         ?.focus();
     else document.getElementById('add-gear')?.focus();
+  };
+
+  const showMoreCollected = async () => {
+    const next = matchingCollected.at(COLLECTED_SHOWN);
+    collectedExpanded = true;
+    await tick();
+    if (next)
+      document
+        .querySelector<HTMLElement>(`[data-drop="${CSS.escape(next.drop.id)}"]`)
+        ?.focus();
+  };
+
+  const clearSearch = async () => {
+    search = null;
+    await tick();
+    document.getElementById('gear-search-toggle')?.focus();
   };
 
   const pauseEdit = () => {
@@ -411,8 +455,9 @@
       </h1>
       {#if !empty}
         <div class="ml-auto flex flex-wrap gap-1">
-          {#if board.slots.length >= 8 || search !== null}
+          {#if searchable || search !== null}
             <Button
+              id="gear-search-toggle"
               class="min-h-11 rounded-control px-2 text-sm font-semibold text-primary-ink {FOCUS}"
               aria-expanded={search !== null}
               onclick={() => {
@@ -497,17 +542,17 @@
           >
         </div>
       {/if}
+      {#if search !== null}
+        <UiInput
+          id="gear-search"
+          class="mt-2 block"
+          aria-label="Search gear"
+          placeholder="Search gear"
+          bind:value={search}
+          autocomplete="off"
+        />
+      {/if}
       {#if board.configured}
-        {#if search !== null}
-          <UiInput
-            id="gear-search"
-            class="mt-2 block"
-            aria-label="Search gear"
-            placeholder="Search gear"
-            bind:value={search}
-            autocomplete="off"
-          />
-        {/if}
         <div
           role="group"
           aria-label="Gear status"
@@ -526,11 +571,18 @@
             </Button>
           {/each}
         </div>
-        {#if slots.length === 0 && extras.length === 0 && aboard.length === 0}
-          <p class="py-6 text-center text-base text-muted-foreground">
-            No matching gear
-          </p>
-        {/if}
+      {/if}
+      {#if nothingMatches}
+        <div
+          class="flex flex-col items-center gap-2 py-6 text-base text-muted-foreground"
+        >
+          <p>No matching gear</p>
+          {#if search}
+            <UiButton size="compact" onclick={() => void clearSearch()}
+              >Clear search</UiButton
+            >
+          {/if}
+        </div>
       {/if}
       {#if slots.length}
         <ul aria-label="My gear" class={listClass}>
@@ -609,7 +661,7 @@
           </ul>
         </section>
       {/if}
-      {#if collected.length > 0 && filter === 'all' && !search}
+      {#if shownCollected.length > 0}
         <section aria-labelledby="collected-title" class="mt-6">
           <h2 id="collected-title" class={groupClass}>
             Collected
@@ -633,8 +685,15 @@
               {@render collectedRows(group.rows)}
             </section>
           {:else}
-            {@render collectedRows(collected)}
+            {@render collectedRows(shownCollected)}
           {/each}
+          {#if collectedCut}
+            <UiButton
+              size="compact"
+              class="mt-3 w-full"
+              onclick={() => void showMoreCollected()}>Show more</UiButton
+            >
+          {/if}
         </section>
       {/if}
     {/if}

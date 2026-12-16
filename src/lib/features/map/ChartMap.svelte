@@ -77,6 +77,7 @@
     beside,
     onactivate,
     controls,
+    failure,
     status = null,
     keepClear = null,
     fitLabel = 'Show all gear',
@@ -96,6 +97,7 @@
     beside?: Snippet<[spot: Spot]>;
     onactivate: (spot: Spot) => void;
     controls?: Snippet;
+    failure?: Snippet;
     status?: string | null;
     keepClear?: string | null;
     fitLabel?: string;
@@ -935,11 +937,12 @@
   </div>
 
   {#if failed}
-    <p
-      class="relative col-start-1 row-start-1 m-3 self-start rounded-control border border-input bg-card px-4 py-3 text-base"
+    <div
+      class="relative col-start-1 row-start-1 m-3 flex flex-col items-start gap-2 self-start rounded-control border border-input bg-card px-4 py-3 text-base"
     >
-      This phone can't show maps
-    </p>
+      <p>This phone can't show maps</p>
+      {@render failure?.()}
+    </div>
   {/if}
 
   {#if ready}

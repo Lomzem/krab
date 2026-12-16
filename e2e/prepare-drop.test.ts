@@ -131,6 +131,26 @@ const blockPrepStorage = async (
   );
 };
 
+test('shortened gear names on the drop bar keep their full names for assistive tech and pass the accessibility checks in both themes', async ({
+  page
+}) => {
+  const names = ['01', '02', '03', '04', '05', '06'].map(
+    (number) => `North Channel Pot ${number}`
+  );
+  const bar = page.getByRole('region', { name: 'Drop gear' });
+  await start(page);
+  await addRoster(page, names);
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+
+  const first = bar.getByRole('radio', { name: 'North Channel Pot 01' });
+  await expect(first).toBeVisible();
+  await expect(first).toContainText('Nort…01');
+  await expect(
+    bar.getByRole('button', { name: 'All gear, 6 to drop' })
+  ).toContainText('All');
+  await expectAccessibleInBothThemes(page);
+});
+
 test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and notes survives a reload, goes onto the next drop in one tap with its kind, and its mark clears', async ({
   page,
   context

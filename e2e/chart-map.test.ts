@@ -2477,8 +2477,12 @@ test('when the map cannot start, Show on map leaves no pending show, so a gear s
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await expect(page.getByText("This phone can't show maps")).toBeVisible();
+  await page.getByRole('button', { name: 'Show gear list' }).click();
+  await expect(gearTab).toHaveAttribute('aria-selected', 'true');
+  await expect(
+    page.getByRole('heading', { name: 'Gear', level: 1 })
+  ).toBeFocused();
 
-  await gearTab.click();
   await pot1.click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
   await expect(sheet).toHaveCount(0);

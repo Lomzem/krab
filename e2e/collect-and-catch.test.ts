@@ -5,6 +5,7 @@ import {
   expect,
   holdStorage,
   releaseStorage,
+  seedTrips,
   storedBaits,
   storedCollections,
   tapsDuring,
@@ -944,4 +945,49 @@ test('the open sheet shows what Collect and End trip did, including a failed wri
   await ask.getByRole('button', { name: 'End trip' }).click();
   await expect(ask.getByText("Couldn't end the trip")).toBeVisible();
   await expect(ask.getByRole('button', { name: 'End trip' })).toBeVisible();
+});
+
+test('on a long unnamed trip, Collected stays open with Show more past 20, and Search finds collected and in-water gear with a one-tap Clear search', async ({
+  page
+}) => {
+  await page.goto('/');
+  await seedTrips(page, [
+    {
+      id: 'long-trip',
+      startedAt: Date.now() - 3 * 60 * 60 * 1000,
+      endedAt: null,
+      pots: 24,
+      collected: 22
+    }
+  ]);
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  const collected = page.getByRole('region', { name: 'Collected' });
+  const rows = collected.getByRole('listitem');
+  await expect(rows).toHaveCount(20);
+  await collected.getByRole('button', { name: 'Show more' }).click();
+  await expect(rows).toHaveCount(22);
+  await expect(
+    collected.getByRole('button', { name: 'Show more' })
+  ).toHaveCount(0);
+  await expect(rows.nth(20).getByRole('button')).toBeFocused();
+
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  const search = page.getByRole('textbox', { name: 'Search gear' });
+  await search.fill('Pot 2');
+  await expect(rows).toHaveText([/Pot 22 /, /Pot 21 /, /Pot 20 /, /Pot 2 /]);
+  await expect(
+    page.getByRole('main').getByRole('button', { name: /^Pot 24/ })
+  ).toBeVisible();
+  await search.fill('Pot 99');
+  await expect(page.getByText('No matching gear')).toBeVisible();
+  await page
+    .getByRole('main')
+    .getByRole('button', { name: 'Clear search', exact: true })
+    .last()
+    .click();
+  await expect(search).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Search', exact: true })
+  ).toBeFocused();
+  await expect(rows).toHaveCount(22);
 });

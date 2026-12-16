@@ -567,6 +567,10 @@
           newest={water.notice?.offer.action === 'undo-drop'
             ? water.notice.offer.dropId
             : null}
+          ongear={() =>
+            void switchTo('gear').then(() => {
+              gearHeading?.focus();
+            })}
           active={tab === 'map'}
         />
       {:else if tab === 'map' && water.load === 'failed'}
@@ -871,6 +875,10 @@
   open={stepsOpen}
   onclose={() => {
     stepsOpen = false;
+  }}
+  onretry={() => {
+    stepsOpen = false;
+    watch.retry();
   }}
   returnFocus={() => (stepsOpener?.isConnected ? stepsOpener : restingFocus())}
 />

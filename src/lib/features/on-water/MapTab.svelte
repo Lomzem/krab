@@ -28,6 +28,7 @@
     type MapFilter
   } from './map-filter';
   import MapFilterSheet from './MapFilterSheet.svelte';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
 
   let {
     gear,
@@ -45,6 +46,7 @@
     onshown,
     onopen,
     newest,
+    ongear,
     active = true
   }: {
     gear: ActiveGear | null;
@@ -62,6 +64,7 @@
     onshown: () => void;
     onopen: (dropId: string, returnFocus: () => HTMLElement | null) => void;
     newest: string | null;
+    ongear: () => void;
     active?: boolean;
   } = $props();
 
@@ -274,6 +277,10 @@
   const hasControls = $derived(hasFilter || compassShown);
 </script>
 
+{#snippet mapFailed()}
+  <UiButton size="compact" onclick={ongear}>Show gear list</UiButton>
+{/snippet}
+
 {#snippet mapControls()}
   {#if hasFilter}
     <Button
@@ -335,6 +342,7 @@
   keepClear={newest}
   fitLabel={hides ? 'Fit shown gear' : 'Show all gear'}
   controls={hasControls ? mapControls : undefined}
+  failure={mapFailed}
   {active}
 >
   {#snippet frame(map: Snippet)}

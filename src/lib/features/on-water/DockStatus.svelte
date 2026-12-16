@@ -110,7 +110,7 @@
       Finding position
     </span>
   </p>
-{:else if target && direction}
+{:else if target && (direction || selected)}
   <Button
     {@attach elementRef<HTMLButtonElement>((node) => {
       targetButton = node;
@@ -165,12 +165,12 @@
         </span>
       {/if}
     </span>
-    {#if direction.atGear}
+    {#if direction?.atGear}
       <span
         class="flex-none text-title font-bold whitespace-nowrap text-primary-ink"
         ><span class="sr-only">, </span>At gear</span
       >
-    {:else}
+    {:else if direction}
       <span class="flex flex-wrap items-center gap-1.5">
         <span
           class="text-title font-bold text-foreground tabular-nums @max-[13rem]:text-control"

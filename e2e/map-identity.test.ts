@@ -91,6 +91,7 @@ test('long gear names stay distinct on the strip and the full list selects witho
   const clipped = await choices.evaluateAll((options) => {
     for (const option of options) {
       for (const node of option.querySelectorAll('*')) {
+        if (node.getBoundingClientRect().width <= 1) continue;
         if (node.clientWidth && node.scrollWidth > node.clientWidth + 1)
           return node.textContent;
       }

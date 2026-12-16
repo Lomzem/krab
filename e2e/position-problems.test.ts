@@ -60,7 +60,7 @@ test.describe('with location denied', () => {
     for (const screen of ['Map', 'Gear', 'Map'] as const) {
       await page.getByRole('tab', { name: screen, exact: true }).click();
       await show.click();
-      await expect(steps).toContainText('Reopen Krab');
+      await expect(steps).toContainText('Safari Websites › While Using');
       await page.keyboard.press('Escape');
       await expect(steps, `steps closed on ${screen}`).toBeHidden();
       await expect(show).toBeFocused();
@@ -76,6 +76,27 @@ test.describe('with location denied', () => {
     await expect(
       page.getByRole('main').getByRole('listitem').filter({ hasText: 'Pot 1' })
     ).toContainText('No position');
+  });
+
+  test('after location is allowed in Settings, Try again in the steps finds a position with no reload', async ({
+    page,
+    context
+  }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Turn on location' }).click();
+    const guidance = page.getByRole('region', { name: 'Location is off' });
+    const steps = page.getByRole('dialog', { name: 'Turn on location' });
+    await guidance.getByRole('button', { name: 'Show steps' }).click();
+    await expect(steps).toContainText('Location Services on');
+
+    await context.grantPermissions(['geolocation']);
+    await steps.getByRole('button', { name: 'Try again' }).click();
+    await expect(steps).toBeHidden();
+    await expect(guidance).toBeHidden();
+    await expect(page.getByText('Finding position')).toBeHidden();
+    await page.getByRole('button', { name: 'Drop pot' }).click();
+    await expect(toastOf(page)).toContainText('Pot 1 dropped');
+    await expect(toastOf(page)).not.toContainText('no position');
   });
 
   test('Drop again while location is off says it saves without position', async ({
@@ -717,4 +738,24 @@ test('the position watch stops while Krab is hidden and resumes as one watch whe
   await setHidden(page, false);
   expect(await watches(page)).toEqual({ active: 1, most: 1 });
   await expect(page.getByText('Finding position')).toBeHidden();
+});
+
+test.describe('with location denied on Android', () => {
+  test.use({
+    permissions: [],
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36'
+  });
+
+  test('the steps name the Android and Chrome settings', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Turn on location' }).click();
+    await page
+      .getByRole('region', { name: 'Location is off' })
+      .getByRole('button', { name: 'Show steps' })
+      .click();
+    const steps = page.getByRole('dialog', { name: 'Turn on location' });
+    await expect(steps).toContainText('Chrome › Site settings › Location');
+    await expect(steps).not.toContainText('Safari');
+  });
 });

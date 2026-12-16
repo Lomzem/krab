@@ -37,6 +37,14 @@ export class PositionWatch implements PositionSource {
     this.#unwatch ??= watchVisibility(this.#sync);
   }
 
+  retry() {
+    if (this.#unwatch === null) return;
+    this.#sync(false);
+    this.permission = 'prompt';
+    this.#tell();
+    this.#sync(true);
+  }
+
   stop() {
     this.#unwatch?.();
     this.#unwatch = null;

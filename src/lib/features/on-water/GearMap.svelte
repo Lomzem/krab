@@ -34,6 +34,7 @@
     keepClear = null,
     fitLabel,
     controls,
+    failure,
     status = null,
     frame,
     active = true
@@ -51,6 +52,7 @@
     keepClear?: string | null;
     fitLabel?: string;
     controls?: Snippet;
+    failure?: Snippet;
     status?: string | null;
     frame?: Snippet<[map: Snippet]>;
     active?: boolean;
@@ -142,6 +144,7 @@
       {keepClear}
       {fitLabel}
       {controls}
+      {failure}
       {status}
       {label}
       {active}

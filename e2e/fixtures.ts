@@ -266,3 +266,77 @@ export const tapsDuring = async (page: Page, steps: () => Promise<void>) => {
   expect(taps, 'the tap counter survives the steps').not.toBeNull();
   return taps ?? 0;
 };
+
+type SeededTrip = {
+  id: string;
+  startedAt: number;
+  endedAt: number | null;
+  pots: number;
+  collected: number;
+};
+
+const seededTrip = ({
+  id,
+  startedAt,
+  endedAt,
+  pots,
+  collected
+}: SeededTrip) => {
+  const gear = Array.from({ length: pots }, (_, index) => ({
+    id: `${id}-pot-${String(index + 1)}`,
+    kind: 'pot',
+    number: index + 1
+  }));
+  return {
+    id,
+    startedAt,
+    endedAt,
+    gear,
+    drops: gear.map((item, index) => ({
+      id: `${id}-drop-${String(index + 1)}`,
+      gearId: item.id,
+      placedAt: startedAt + index * 1000,
+      position: null,
+      noPosition: 'skipped',
+      collectedAt:
+        index < collected ? startedAt + 60 * 60 * 1000 + index * 1000 : null,
+      catch: null,
+      label: '',
+      bait: '',
+      depthFt: null,
+      notes: ''
+    })),
+    next: { pot: pots + 1, net: 1 }
+  };
+};
+
+export const seedTrips = async (page: Page, trips: readonly SeededTrip[]) => {
+  await expect(
+    page.getByRole('button', { name: 'Turn on location' })
+  ).toBeVisible();
+  await expect(page.getByText('Loading trip')).toBeHidden();
+  await page.evaluate(
+    (stored) =>
+      new Promise<void>((seeded, failed) => {
+        const request = indexedDB.open('krab');
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('trips', 'readwrite');
+          for (const trip of stored) tx.objectStore('trips').put(trip);
+          tx.oncomplete = () => {
+            db.close();
+            seeded();
+          };
+          tx.onabort = () => {
+            db.close();
+            failed(new Error('seeding aborted'));
+          };
+        };
+        request.onerror = () => {
+          failed(new Error('could not open krab'));
+        };
+      }),
+    trips.map(seededTrip)
+  );
+  await page.reload();
+};
