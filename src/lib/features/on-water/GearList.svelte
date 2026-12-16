@@ -268,9 +268,9 @@
   };
 
   const listClass =
-    'divide-y divide-border overflow-hidden rounded-2xl bg-card shadow-sm';
+    'divide-y divide-border overflow-hidden rounded-panel border border-border bg-card';
   const actionClass = `grid min-h-11 w-11 shrink-0 touch-manipulation place-items-center border-l border-border text-muted-foreground hover:bg-muted active:bg-secondary ${FOCUS_INSET}`;
-  const groupClass = 'mb-2 text-control font-semibold tracking-tight';
+  const groupClass = 'mb-2 text-control font-semibold';
 </script>
 
 {#snippet gearRow(row: GearRow, deployed?: BoardSlot)}
@@ -324,8 +324,7 @@
               degrees={arrowDeg(row.direction.bearingDeg, compass)}
             />
             <span aria-hidden="true" class="text-right">
-              <strong
-                class="block text-title font-bold tracking-tight tabular-nums"
+              <strong class="block text-title font-semibold tabular-nums"
                 >{row.direction.distance}</strong
               >
               <span class="font-semibold text-muted-foreground"
@@ -348,7 +347,7 @@
   {#if slot.state === 'in-water'}
     {@render gearRow(slot.row, slot)}
   {:else if editing?.code === slot.item.code}
-    <li class="rounded-xl ring-2 ring-primary-ink ring-inset">
+    <li class="rounded-panel ring-2 ring-primary-ink ring-inset">
       <GearForm
         {roster}
         {gear}
@@ -449,7 +448,7 @@
       <h1
         bind:this={heading}
         tabindex="-1"
-        class="rounded-control text-display font-bold tracking-tight {FOCUS}"
+        class="rounded-control text-display font-semibold {FOCUS}"
       >
         Gear
       </h1>
@@ -488,7 +487,7 @@
     </header>
     {#if endedUncollected !== null}
       <div
-        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-card p-3"
+        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-card p-3"
       >
         {#if endedUncollected > 0}
           <p class="flex items-center gap-2 font-semibold">
@@ -503,7 +502,9 @@
       <p class="mt-1 text-base text-muted-foreground">Nothing in the water</p>
     {/if}
     {#if empty || adding}
-      <div class="mt-4 overflow-hidden rounded-2xl bg-card shadow-sm">
+      <div
+        class="mt-4 overflow-hidden rounded-panel border border-border bg-card"
+      >
         <GearForm
           {roster}
           {gear}

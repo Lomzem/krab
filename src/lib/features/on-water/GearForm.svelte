@@ -116,7 +116,7 @@
   novalidate
 >
   {#if slot}
-    <p class="text-control font-bold">{slot.item.code}</p>
+    <p class="text-control font-semibold">{slot.item.code}</p>
   {/if}
   <RadioGroup
     class="grid grid-cols-2 gap-1 rounded-control bg-muted p-0.5"
@@ -127,7 +127,7 @@
     {#each KINDS as option (option)}
       <Radio
         value={option}
-        class="{KIND_CHOICE} min-h-11 flex-wrap gap-x-1.5 rounded-md px-1 text-control {FOCUS}"
+        class="{KIND_CHOICE} min-h-11 flex-wrap gap-x-1.5 rounded-tag px-1 text-control {FOCUS}"
       >
         <GearIcon kind={option} size={18} />
         {KIND_NAMES[option]}

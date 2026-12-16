@@ -35,7 +35,7 @@
       ? 'in this area'
       : 'here'}{/snippet}
 
-  <ul class="overflow-hidden rounded-xl border border-border bg-card">
+  <ul class="overflow-hidden rounded-panel border border-border bg-card">
     {#each items as item (item.id)}
       <li class="border-b border-border last:border-b-0">
         <Button

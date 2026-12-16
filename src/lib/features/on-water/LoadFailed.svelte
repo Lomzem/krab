@@ -17,7 +17,7 @@
 
 <div class="mx-auto w-full max-w-2xl px-4 pt-2 pb-4">
   <div
-    class="flex flex-col items-start gap-3 rounded-xl border border-border bg-card p-4"
+    class="flex flex-col items-start gap-3 rounded-panel border border-border bg-card p-4"
   >
     <p class="flex items-center gap-2.5 text-control font-semibold">
       <Icon name="alert" size={20} class="flex-none text-destructive" />

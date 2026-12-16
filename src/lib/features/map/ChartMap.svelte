@@ -1090,7 +1090,7 @@
       <div
         bind:this={notice}
         role={active ? 'status' : undefined}
-        class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-xl border border-border bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-sm landscape-map:max-w-[calc(100%-8.5rem)]"
+        class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-xs landscape-map:max-w-[calc(100%-8.5rem)]"
       >
         <p>{noticeText}</p>
         {#if canRetry}
@@ -1107,10 +1107,10 @@
     {#if controls}
       <div
         bind:this={topCapsule}
-        class="relative z-10 col-start-1 row-start-1 m-3 mb-0 self-start justify-self-end rounded-xl border border-border bg-card text-foreground shadow-md"
+        class="relative z-10 col-start-1 row-start-1 m-3 mb-0 self-start justify-self-end rounded-control border border-input bg-card text-foreground shadow-xs"
       >
         <div
-          class="flex min-w-11 flex-col overflow-hidden rounded-xl landscape-map:flex-row"
+          class="flex min-w-11 flex-col overflow-hidden rounded-control landscape-map:flex-row"
         >
           {@render controls()}
         </div>
@@ -1121,7 +1121,7 @@
             bind:this={statusNote}
             role={active ? 'status' : undefined}
             class={status &&
-              'rounded-control border border-border bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-sm'}
+              'rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-xs'}
           >
             {status ?? ''}
           </p>
@@ -1131,7 +1131,7 @@
 
     <div
       bind:this={cameraCapsule}
-      class="z-10 col-start-1 row-span-2 row-start-1 m-3 self-end justify-self-end overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-md"
+      class="z-10 col-start-1 row-span-2 row-start-1 m-3 self-end justify-self-end overflow-hidden rounded-control border border-input bg-card text-foreground shadow-xs"
     >
       <div class="flex min-w-11 flex-col landscape-map:flex-row">
         {#if places.length > 0}
@@ -1194,7 +1194,7 @@
           {@attach (node: HTMLButtonElement) => {
             chip = node;
           }}
-          class="grid h-11 min-w-11 touch-manipulation place-items-center rounded-xl border border-border bg-card text-xs font-medium whitespace-nowrap text-muted-foreground shadow-sm {creditsFolded
+          class="grid h-11 min-w-11 touch-manipulation place-items-center rounded-control border border-input bg-card text-xs font-medium whitespace-nowrap text-muted-foreground shadow-xs {creditsFolded
             ? 'w-11'
             : 'px-3'} {FOCUS_INSET} {PRESS} active:bg-muted"
           aria-label={creditsFolded ? 'Map credits' : undefined}
@@ -1212,7 +1212,7 @@
           side="top"
           align="start"
           sideOffset={8}
-          class="max-h-(--available-height) w-max max-w-(--available-width) overflow-y-auto overscroll-contain rounded-control border border-input bg-card py-1 text-foreground shadow-sm transition-opacity duration-120 ease-out motion-reduce:transition-none starting:opacity-0"
+          class="max-h-(--available-height) w-max max-w-(--available-width) overflow-y-auto overscroll-contain rounded-control border border-input bg-card py-1 text-foreground shadow-xs transition-opacity duration-120 ease-out motion-reduce:transition-none starting:opacity-0"
         >
           <PopoverTitle class="sr-only">Map credits</PopoverTitle>
           <ul>

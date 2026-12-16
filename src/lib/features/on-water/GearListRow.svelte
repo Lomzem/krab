@@ -79,14 +79,12 @@
         <GearIcon {kind} size={20} />
       </span>
       <span class="min-w-0 flex-1 text-sm text-muted-foreground tabular-nums">
-        <span
-          class="block text-control font-bold tracking-tight text-foreground"
-        >
+        <span class="block text-control font-semibold text-foreground">
           <span class="whitespace-pre-wrap">{name}</span>
           {#if next}
             <span
               aria-hidden="true"
-              class="inline-block rounded-md bg-accent px-1.5 align-middle text-xs font-semibold tracking-normal text-accent-foreground"
+              class="inline-block rounded-tag bg-accent px-1.5 align-middle text-xs font-semibold tracking-normal text-accent-foreground"
               >Next</span
             >
           {/if}

@@ -134,12 +134,11 @@
   {:else if inWater}
     <div class="grid gap-3">
       <div
-        class="flex min-h-20 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-secondary px-4 py-3"
+        class="flex min-h-20 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-panel bg-secondary px-4 py-3"
       >
         <p>
           <span aria-hidden="true"
-            ><span
-              class="block text-display font-bold tracking-tight tabular-nums"
+            ><span class="block text-display font-semibold tabular-nums"
               >{soak.short}</span
             >
             <span class="block text-sm text-muted-foreground">in the water</span

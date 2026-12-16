@@ -629,7 +629,7 @@
     <TabsPanel value="gear" keepMounted class="flex min-h-0 flex-1 flex-col">
       {#if water.load === 'failed' && tab === 'gear'}
         <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
-          <h1 class="text-display font-bold tracking-tight">Gear</h1>
+          <h1 class="text-display font-semibold">Gear</h1>
         </header>
         <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
       {:else if water.load === 'ready' && gearKept}
@@ -654,7 +654,7 @@
         />
       {:else if tab === 'gear'}
         <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
-          <h1 class="text-display font-bold tracking-tight">Gear</h1>
+          <h1 class="text-display font-semibold">Gear</h1>
         </header>
         <p
           class="mx-auto w-full max-w-2xl px-4 text-base text-muted-foreground"
@@ -870,7 +870,7 @@
             {@attach (node: HTMLButtonElement) => {
               if (item.tab === 'map') mapTabButton = node;
             }}
-            class="relative flex min-h-14 w-full touch-manipulation flex-col items-center justify-center gap-1 px-1 py-1.5 text-center text-xs leading-tight font-medium text-shell-muted after:absolute after:inset-x-4 after:top-0 after:h-0.75 after:rounded-b-sm after:bg-shell-indicator after:opacity-0 md:min-h-14 md:py-2 md:after:inset-x-auto md:after:inset-y-2 md:after:left-0 md:after:h-auto md:after:w-0.75 md:after:rounded-r-sm md:after:rounded-b-none md:compact:min-h-[44px] md:compact:py-1 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:bg-shell-press/60 aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100 aria-selected:[&_svg]:stroke-[2.2]"
+            class="relative flex min-h-14 w-full touch-manipulation flex-col items-center justify-center gap-1 px-1 py-1.5 text-center text-xs leading-tight font-medium text-shell-muted after:absolute after:inset-x-0 after:top-0 after:h-0.5 after:bg-shell-indicator after:opacity-0 md:min-h-14 md:py-2 md:after:inset-x-auto md:after:inset-y-0 md:after:left-0 md:after:h-auto md:after:w-0.5 md:compact:min-h-[44px] md:compact:py-1 {FOCUS_SHELL} {PRESS} active:bg-shell-press aria-selected:bg-shell-press/60 aria-selected:font-semibold aria-selected:text-shell-foreground aria-selected:after:opacity-100 aria-selected:[&_svg]:stroke-[2.2]"
           >
             <Icon name={item.icon} size={20} />
             <span>{item.name}</span>

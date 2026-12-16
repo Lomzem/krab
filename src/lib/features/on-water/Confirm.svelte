@@ -91,9 +91,9 @@
   <AlertDialogContent
     initialFocus={() => keepButton}
     {finalFocus}
-    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-2xl bg-card p-5 text-foreground shadow-xl backdrop:bg-overlay"
+    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-panel border border-input bg-card p-5 text-foreground shadow-md backdrop:bg-overlay"
   >
-    <AlertDialogTitle class="text-title font-bold [overflow-wrap:anywhere]"
+    <AlertDialogTitle class="text-title font-semibold [overflow-wrap:anywhere]"
       >{title}</AlertDialogTitle
     >
     {#if children}

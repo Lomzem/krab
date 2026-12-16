@@ -155,13 +155,13 @@
     </span>
     {#if direction?.atGear}
       <span
-        class="flex-none text-title font-bold whitespace-nowrap text-primary-ink"
+        class="flex-none text-title font-semibold whitespace-nowrap text-primary-ink"
         ><span class="sr-only">, </span>At gear</span
       >
     {:else if direction}
       <span class="flex flex-wrap items-center gap-1.5">
         <span
-          class="text-title font-bold text-foreground tabular-nums @max-[13rem]:text-control"
+          class="text-title font-semibold text-foreground tabular-nums @max-[13rem]:text-control"
           ><span aria-hidden="true"
             >{direction.distance} {direction.pointShort}</span
           ><span class="sr-only"

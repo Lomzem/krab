@@ -39,7 +39,7 @@
       <Radio
         value={option}
         disabled={locked && option !== stored}
-        class="{KIND_CHOICE} min-h-11 flex-wrap gap-x-1.5 rounded-md px-1 text-control {FOCUS} data-disabled:cursor-not-allowed data-disabled:opacity-50"
+        class="{KIND_CHOICE} min-h-11 flex-wrap gap-x-1.5 rounded-tag px-1 text-control {FOCUS} data-disabled:cursor-not-allowed data-disabled:opacity-50"
       >
         <GearIcon kind={option} size={18} />
         {KIND_NAMES[option]}

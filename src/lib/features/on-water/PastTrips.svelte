@@ -225,8 +225,8 @@
   );
 
   const listClass =
-    'divide-y divide-border overflow-hidden rounded-2xl bg-card shadow-sm';
-  const headingClass = `rounded-control text-display font-bold tracking-tight text-balance ${FOCUS}`;
+    'divide-y divide-border overflow-hidden rounded-panel border border-border bg-card';
+  const headingClass = `rounded-control text-display font-semibold text-balance ${FOCUS}`;
 </script>
 
 {#snippet dropRows(shown: PastDropRow[])}
@@ -326,7 +326,7 @@
         <div class="min-w-0 space-y-4">
           {#if hasMap}
             <div
-              class="flex h-[clamp(19rem,35dvh,22rem)] flex-col overflow-hidden rounded-2xl shadow-sm @max-[20rem]:-mx-4 @max-[20rem]:rounded-none @3xl:h-[clamp(19rem,50dvh,36rem)]"
+              class="flex h-[clamp(19rem,35dvh,22rem)] flex-col overflow-hidden rounded-panel border border-border @max-[20rem]:-mx-4 @max-[20rem]:rounded-none @max-[20rem]:border-x-0 @3xl:h-[clamp(19rem,50dvh,36rem)]"
             >
               <GearMap
                 items={mapItems}
@@ -368,12 +368,7 @@
         </div>
       {/if}
       <div class="min-w-0">
-        <h2
-          id="past-gear-title"
-          class="mb-2 text-title font-bold tracking-tight"
-        >
-          Gear
-        </h2>
+        <h2 id="past-gear-title" class="mb-2 text-title font-semibold">Gear</h2>
         {#if byDay.length > 0}
           {#each byDay as group (group.day.number)}
             <section
@@ -442,7 +437,7 @@
             <rect x="3" y="5" width="18" height="16" rx="3" />
             <path d="M7 3v4m10-4v4M3 10h18M8 15h3" />
           </svg>
-          <p class="text-title font-semibold tracking-tight">No past trips</p>
+          <p class="text-title font-semibold">No past trips</p>
         </div>
       {/if}
     {:else}
@@ -472,7 +467,7 @@
               }}
             >
               <div class="min-w-0 flex-1">
-                <p class="text-control font-bold tracking-tight">
+                <p class="text-control font-semibold">
                   <span aria-hidden="true">{tripTitle(item, true)}</span><span
                     class="sr-only">{tripTitle(item, false)}</span
                   >
@@ -513,10 +508,10 @@
   <p>Notes and other text remain</p>
   <p class="text-muted-foreground">Text can reveal locations</p>
   <div
-    class="relative mt-3 flex min-h-11 touch-manipulation items-center gap-3 rounded-xl bg-secondary px-3.5 py-2 font-medium has-data-checked:bg-accent has-data-checked:text-accent-foreground"
+    class="relative mt-3 flex min-h-11 touch-manipulation items-center gap-3 rounded-control bg-secondary px-3.5 py-2 font-medium has-data-checked:bg-accent has-data-checked:text-accent-foreground"
   >
     <Checkbox
-      class="peer absolute inset-0 size-full cursor-pointer rounded-xl {FOCUS_INSET}"
+      class="peer absolute inset-0 size-full cursor-pointer rounded-control {FOCUS_INSET}"
       bind:checked={() => !coordinates, (next) => (coordinates = next !== true)}
       aria-labelledby="export-coordinates"
     />
@@ -524,7 +519,7 @@
       >Leave out coordinates</span
     >
     <span
-      class="pointer-events-none flex size-6 items-center justify-center rounded-md border-2 border-input bg-card text-transparent peer-data-checked:border-primary peer-data-checked:bg-primary peer-data-checked:text-primary-foreground"
+      class="pointer-events-none flex size-6 items-center justify-center rounded-tag border-2 border-input bg-card text-transparent peer-data-checked:border-primary peer-data-checked:bg-primary peer-data-checked:text-primary-foreground"
       aria-hidden="true"
     >
       <Icon name="check" size={16} />

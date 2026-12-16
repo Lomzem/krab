@@ -87,7 +87,7 @@
   <DialogContent
     aria-describedby={describedBy}
     {finalFocus}
-    class="mx-auto flex max-h-[90dvh] w-full max-w-xl flex-col overflow-y-auto rounded-t-2xl bg-card text-foreground shadow-[0_-8px_32px_-8px] shadow-scrim/20 [--sheet-backdrop:var(--overlay)] in-data-keyboard:max-h-(--visual-viewport-height)"
+    class="mx-auto flex max-h-[90dvh] w-full max-w-xl flex-col overflow-y-auto rounded-t-panel border-t border-border bg-card text-foreground shadow-[0_-4px_16px_-8px] shadow-scrim/20 [--sheet-backdrop:var(--overlay)] in-data-keyboard:max-h-(--visual-viewport-height)"
     onpointerdown={presses.note}
     onkeydown={presses.forget}
   >
@@ -104,7 +104,7 @@
         {@render icon?.()}
         <div class="min-w-0 flex-1">
           <DialogTitle
-            class="flex items-center gap-2 text-title font-bold [overflow-wrap:anywhere]"
+            class="flex items-center gap-2 text-title font-semibold [overflow-wrap:anywhere]"
             >{@render title()}</DialogTitle
           >
           {@render subtitle?.()}

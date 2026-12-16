@@ -170,13 +170,13 @@
         <RadioGroup
           aria-label="Gear to drop"
           name="drop-kind"
-          class="flex min-h-16 grow gap-1 rounded-xl bg-muted p-1 ring-1 ring-border/80 ring-inset compact:min-h-14"
+          class="flex min-h-16 grow gap-1 rounded-control bg-muted p-1 ring-1 ring-border/80 ring-inset compact:min-h-14"
           bind:value={() => kind, (next) => (kind = next as Kind)}
         >
           {#each KINDS as option (option)}
             <Radio
               value={option}
-              class="{KIND_CHOICE} min-h-14 min-w-11 flex-1 rounded-lg px-2 text-base whitespace-nowrap compact:min-h-12 {FOCUS_INSET} data-checked:focus-visible:outline-primary-foreground"
+              class="{KIND_CHOICE} min-h-14 min-w-11 flex-1 rounded-tag px-2 text-base whitespace-nowrap compact:min-h-12 {FOCUS_INSET} data-checked:focus-visible:outline-primary-foreground"
             >
               {KIND_NAMES[option]}
             </Radio>
@@ -187,7 +187,7 @@
         {@attach attachPrepare}
         aria-label={board.prepared ? 'Next drop ready' : 'Next drop'}
         class={[
-          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]:w-13 @max-[13rem]:w-11 compact:min-h-14',
+          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-control border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]:w-13 @max-[13rem]:w-11 compact:min-h-14',
           FOCUS,
           PRESS,
           board.prepared
@@ -212,7 +212,7 @@
         data-pending={pending || undefined}
         aria-describedby={summary ? 'drop-summary' : undefined}
         class={[
-          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-xl bg-action px-3 py-1.5 text-title leading-tight font-bold text-action-foreground shadow-xs active:brightness-95 aria-disabled:opacity-60 data-pending:cursor-progress data-pending:opacity-100 motion-safe:data-pending:animate-pulse @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
+          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-control bg-action px-3 py-1.5 text-title leading-tight font-semibold text-action-foreground active:brightness-95 aria-disabled:opacity-60 data-pending:cursor-progress data-pending:opacity-100 motion-safe:data-pending:animate-pulse @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
           FOCUS,
           PRESS,
           selected

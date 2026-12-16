@@ -199,7 +199,7 @@
     class={[
       '-my-2 min-h-7 py-1 text-sm leading-5 font-medium [overflow-wrap:anywhere]',
       refused
-        ? 'rounded-md bg-destructive/10 px-2 text-destructive'
+        ? 'rounded-tag bg-destructive/10 px-2 text-destructive'
         : 'text-muted-foreground'
     ]}
   >
@@ -279,7 +279,7 @@
           aria-describedby={refused ? noteId : undefined}
           class="h-12 w-full min-w-0 rounded-control border-2 border-input bg-card px-1 text-center {countSize(
             text ?? ''
-          )} font-bold text-foreground tabular-nums {FOCUS} aria-invalid:border-destructive"
+          )} font-semibold text-foreground tabular-nums {FOCUS} aria-invalid:border-destructive"
           onValueChange={(next) => {
             set(key, next);
           }}

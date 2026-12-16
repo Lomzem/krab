@@ -12,7 +12,7 @@
   {/if}
   <span aria-hidden={spoken ? 'true' : undefined}>
     <strong
-      class="block text-display font-bold tracking-tight text-foreground tabular-nums"
+      class="block text-display font-semibold text-foreground tabular-nums"
       >{count}</strong
     >
     {label}
