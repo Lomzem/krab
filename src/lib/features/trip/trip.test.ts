@@ -2959,3 +2959,140 @@ it('applies remote trips, a tombstone and the cursor in one write and shows only
   });
   expect(await run(book.trips())).toEqual(committed);
 });
+
+const HOUR_MS = 3_600_000;
+
+type RecordState = 'wet' | 'lifted' | 'collected';
+
+const recorded = (
+  id: string,
+  gearId: string,
+  hour: number,
+  state: RecordState,
+  moved = false
+): Drop => {
+  const placedAt = T0 + hour * HOUR_MS;
+  const base = {
+    id,
+    gearId,
+    placedAt,
+    position: null,
+    noPosition: 'skipped' as const,
+    label: '',
+    bait: '',
+    depthFt: null,
+    notes: '',
+    ...(moved && {
+      moves: [
+        {
+          placedAt: placedAt - HOUR_MS,
+          position: null,
+          noPosition: 'skipped' as const
+        }
+      ]
+    })
+  };
+  if (state === 'lifted')
+    return {
+      ...base,
+      liftId: `lift-${id}`,
+      liftedAt: placedAt + HOUR_MS,
+      collectedAt: null,
+      catch: null
+    };
+  if (state === 'collected')
+    return { ...base, collectedAt: placedAt + HOUR_MS, catch: null };
+  return { ...base, collectedAt: null, catch: null };
+};
+
+const mixedHistory: Trip = {
+  id: 'mixed',
+  startedAt: T0,
+  endedAt: null,
+  next: { pot: 6, net: 2 },
+  gear: [
+    { id: 'alder-pot', kind: 'pot', number: 1, code: 'Alder' },
+    { id: 'alder-net', kind: 'net', number: 1, code: 'alder ' },
+    { id: 'plain', kind: 'pot', number: 3 },
+    { id: 'birch', kind: 'pot', number: 4, code: 'Birch' },
+    { id: 'cedar', kind: 'pot', number: 5, code: 'Cedar' }
+  ],
+  drops: [
+    recorded('alder-lifted', 'alder-pot', 0, 'lifted'),
+    recorded('alder-collected', 'alder-net', 3, 'collected'),
+    recorded('plain-first', 'plain', 4, 'lifted'),
+    recorded('plain-again', 'plain', 6, 'lifted'),
+    recorded('birch-lifted', 'birch', 7, 'lifted'),
+    recorded('birch-wet', 'birch', 9, 'wet'),
+    recorded('missing-gear', 'gone', 10, 'lifted'),
+    recorded('cedar-moved', 'cedar', 30, 'lifted', true)
+  ]
+};
+
+it.each([
+  ['alder-lifted', false, false],
+  ['alder-collected', true, false],
+  ['plain-first', false, false],
+  ['plain-again', true, true],
+  ['birch-lifted', false, false],
+  ['birch-wet', false, false],
+  ['missing-gear', true, true],
+  ['cedar-moved', true, true]
+])(
+  'in a mixed history, %s can drop again: %s, and can undo its lift: %s',
+  (id, again, undoLift) => {
+    const drop = mixedHistory.drops.find((item) => item.id === id);
+    assert(drop);
+    expect(canDropAgain(mixedHistory, drop)).toBe(again);
+    expect(canUndoLift(mixedHistory, drop)).toBe(undoLift);
+    const ended = { ...mixedHistory, endedAt: T0 + 40 * HOUR_MS };
+    expect([canDropAgain(ended, drop), canUndoLift(ended, drop)]).toEqual([
+      false,
+      false
+    ]);
+  }
+);
+
+it('lists only the latest lifted drop of each named or unnamed gear aboard, by day, and follows a changed trip', () => {
+  const at = T0 + 40 * HOUR_MS;
+  const aboard = (trip: Trip) =>
+    activeGear(trip, SEA, at, 'all').aboard.map(({ drop, name, day }) => [
+      drop.id,
+      name,
+      day?.text ?? null
+    ]);
+  expect(aboard(mixedHistory)).toEqual([
+    ['plain-again', 'Pot 3', 'Day 1'],
+    ['cedar-moved', 'Cedar', 'Day 2']
+  ]);
+  const later = mixedHistory.drops.find((drop) => drop.id === 'plain-again');
+  assert(later);
+  expect(canDropAgain(mixedHistory, later, later.placedAt)).toBe(false);
+
+  const birchOut = {
+    ...mixedHistory,
+    drops: mixedHistory.drops.filter((drop) => drop.id !== 'birch-wet')
+  };
+  expect(aboard(birchOut)).toEqual([
+    ['plain-again', 'Pot 3', 'Day 1'],
+    ['birch-lifted', 'Birch', 'Day 1'],
+    ['cedar-moved', 'Cedar', 'Day 2']
+  ]);
+  expect(aboard({ ...birchOut, endedAt: at })).toEqual([]);
+  expect(activeGear(mixedHistory, SEA, at, 'today')).toMatchObject({
+    multiDay: true,
+    collectedCount: 1,
+    counts: { inWater: '1 in the water', collected: '1 collected' }
+  });
+});
+
+it('dates and lists a trip with 200,000 drops', () => {
+  const drops = Array.from({ length: 200_000 }, (_, index) =>
+    recorded(`drop-${String(index)}`, 'plain', index / 1000, 'collected')
+  );
+  const huge = { ...mixedHistory, drops, endedAt: T0 + 300 * HOUR_MS };
+  expect(pastTripSummaries([huge])[0]?.dropCount).toBe('200000 drops');
+  expect(
+    activeGear({ ...huge, endedAt: null }, SEA, T0, 'all').collectedCount
+  ).toBe(200_000);
+});

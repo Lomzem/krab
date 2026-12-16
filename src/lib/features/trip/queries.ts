@@ -98,7 +98,14 @@ const dayFilter = (
 
 type Projected = { drop: Drop; gear: Gear; name: string; day: Day | null };
 
+const projections = new WeakMap<
+  Trip,
+  { rows: Projected[]; multiDay: boolean }
+>();
+
 const projection = (trip: Trip) => {
+  const cached = projections.get(trip);
+  if (cached) return cached;
   const gearById = new Map<string, Gear>();
   for (const gear of trip.gear) {
     if (!gearById.has(gear.id)) gearById.set(gear.id, gear);
@@ -111,7 +118,9 @@ const projection = (trip: Trip) => {
       ? [{ drop, gear, name: gearName(gear), day: dayFor(drop) }]
       : [];
   });
-  return { rows, multiDay };
+  const projected = { rows, multiDay };
+  projections.set(trip, projected);
+  return projected;
 };
 
 export type GearRow = {
@@ -207,28 +216,17 @@ export type ActiveGear = {
   multiDay: boolean;
 };
 
-export const activeGear = (
-  trip: Trip,
-  from: LatLon | null,
-  at: number,
-  days: DaySelection
-): ActiveGear => {
+type Standing = Pick<
+  ActiveGear,
+  'aboard' | 'collected' | 'counts' | 'collectedCount' | 'multiDay'
+> & { wet: Projected[] };
+
+const standings = new WeakMap<Trip, Standing>();
+
+const standingOf = (trip: Trip): Standing => {
+  const cached = standings.get(trip);
+  if (cached) return cached;
   const { rows, multiDay } = projection(trip);
-  const inWater = rows
-    .flatMap(({ drop, ...row }): GearRow[] =>
-      isInWater(drop)
-        ? [
-            {
-              ...row,
-              drop,
-              direction: directionTo(from, drop),
-              rough: roughness(drop.position),
-              timeInWater: timeInWater(drop, at)
-            }
-          ]
-        : []
-    )
-    .sort(byDistance);
   const collected = rows
     .flatMap(({ drop, ...row }): CollectedRow[] =>
       drop.collectedAt === null
@@ -243,33 +241,66 @@ export const activeGear = (
           ]
     )
     .sort((a, b) => b.collectedAt - a.collectedAt);
-  const inDays = new Set(
-    trip.drops.filter(dayFilter(days, multiDay, at)).map(({ id }) => id)
-  );
-  return {
-    inWater,
+  const standing = {
+    wet: rows.filter(({ drop }) => isInWater(drop)),
     aboard: rows
       .filter(({ drop }) => canUndoLift(trip, drop))
-      .map((row) => ({ ...row, timeInWater: timeInWater(row.drop, at) })),
+      .map((row) => ({
+        ...row,
+        timeInWater: timeInWater(row.drop, Infinity)
+      })),
     collected,
+    ...gearCounts(trip),
+    multiDay
+  };
+  standings.set(trip, standing);
+  return standing;
+};
+
+export const activeGear = (
+  trip: Trip,
+  from: LatLon | null,
+  at: number,
+  days: DaySelection
+): ActiveGear => {
+  const { wet, ...standing } = standingOf(trip);
+  const inWater = wet
+    .map(({ drop, ...row }): GearRow => ({
+      ...row,
+      drop,
+      direction: directionTo(from, drop),
+      rough: roughness(drop.position),
+      timeInWater: timeInWater(drop, at)
+    }))
+    .sort(byDistance);
+  const inDays = new Set(
+    trip.drops
+      .filter(dayFilter(days, standing.multiDay, at))
+      .map(({ id }) => id)
+  );
+  return {
+    ...standing,
+    inWater,
     inDays,
     nearest:
       inWater.find(
         (row) => row.direction !== null && inDays.has(row.drop.id)
-      ) ?? null,
-    ...gearCounts(trip),
-    multiDay
+      ) ?? null
   };
 };
 
-const latestDrop = (trip: Trip) =>
-  Math.max(trip.startedAt, ...trip.drops.map((drop) => drop.placedAt));
+const latestDrop = (trip: Trip) => {
+  let latest = trip.startedAt;
+  for (const drop of trip.drops) latest = Math.max(latest, drop.placedAt);
+  return latest;
+};
 
-const earliestDrop = (trip: Trip) =>
-  Math.min(
-    latestDrop(trip),
-    ...trip.drops.map((drop) => drop.moves?.[0]?.placedAt ?? drop.placedAt)
-  );
+const earliestDrop = (trip: Trip) => {
+  let earliest = latestDrop(trip);
+  for (const drop of trip.drops)
+    earliest = Math.min(earliest, drop.moves?.[0]?.placedAt ?? drop.placedAt);
+  return earliest;
+};
 
 const tripSpan = (trip: Trip) => ({
   first: earliestDrop(trip),
