@@ -444,6 +444,29 @@ it('saves a draft begun after another tab’s save reached the open sheet', asyn
   expect(stored()).toMatchObject({ label: 'blue', notes: 'tangled' });
 });
 
+it('saves an edit begun after an undone edit and another tab’s save', async () => {
+  const { water, session, dropId, stored } = await collectedOnWater();
+  session.show(origin(dropId));
+  const drop = stored();
+  assert(drop && session.draft);
+  session.draft.details.notes = 'tangled';
+  session.draft.details.notes = '';
+  const details = { ...drop, label: 'blue' };
+  expect(await water.save(dropId, { details, catch: null }, null)).toBeNull();
+  await water.reload();
+
+  session.draft.details.depth = '40';
+  session.save();
+  await vi.waitFor(() => {
+    expect(session.busy).toBe(false);
+  });
+
+  expect(session.problem).toBeNull();
+  expect(session.open).toBe(false);
+  await water.reload();
+  expect(stored()).toMatchObject({ label: 'blue', depthFt: 40 });
+});
+
 it('retries details after collecting in the same sheet without losing the catch', async () => {
   const { water, session, dropId, stored } = await onWaterSheet({
     collected: false

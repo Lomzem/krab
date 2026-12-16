@@ -1,4 +1,3 @@
-import { magvar } from 'magvar';
 import type { LatLon } from '#lib/shared/lat-lon.js';
 import type { CompassState, Reading } from './types';
 
@@ -24,6 +23,21 @@ const decimalYear = (ms: number) => {
 
 export type Declination = { at: LatLon; day: number; deg: number | null };
 
+let model: typeof import('magvar').magvar | null = null;
+let loading: Promise<void> | null = null;
+
+export const loadDeclinationModel = () => {
+  loading ??= import('magvar').then(
+    (module) => {
+      model = module.magvar;
+    },
+    () => {
+      loading = null;
+    }
+  );
+  return loading;
+};
+
 const stillValid = (cached: Declination, where: LatLon, day: number) =>
   cached.day === day &&
   Math.abs(cached.at.lat - where.lat) < MEANINGFUL_MOVE_DEG &&
@@ -33,16 +47,18 @@ export const declinationFor = (
   cached: Declination | null,
   where: LatLon,
   now: number
-): Declination => {
+): Declination | null => {
   const day = Math.floor(now / DAY_MS);
   if (cached && stillValid(cached, where, day)) return cached;
   const year = decimalYear(now);
-  const modelled = year >= MODEL_FROM_YEAR && year < MODEL_UNTIL_YEAR;
-  return {
-    at: { lat: where.lat, lon: where.lon },
-    day,
-    deg: modelled ? magvar(where.lat, where.lon, SEA_LEVEL_KM, year) : null
-  };
+  const at = { lat: where.lat, lon: where.lon };
+  if (year < MODEL_FROM_YEAR || year >= MODEL_UNTIL_YEAR)
+    return { at, day, deg: null };
+  if (!model) {
+    void loadDeclinationModel();
+    return null;
+  }
+  return { at, day, deg: model(where.lat, where.lon, SEA_LEVEL_KM, year) };
 };
 
 type Sample = { at: number; sin: number; cos: number };

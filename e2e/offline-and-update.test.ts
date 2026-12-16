@@ -1,7 +1,14 @@
-import { readFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserContext, Page } from '@playwright/test';
-import { expect, test, toastOf } from './fixtures';
+import { controlled, expect, test, toastOf, workerReady } from './fixtures';
 import { CURRENT_BUILD, PREVIOUS_BUILD } from './builds';
 import { siteAt, type Site } from './static-host';
 
@@ -45,12 +52,6 @@ const expectStoredPot = async (page: Page) => {
   ).toBeVisible();
 };
 
-const workerReady = (page: Page) =>
-  page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
-
-const controlled = (page: Page) =>
-  page.evaluate(() => Boolean(navigator.serviceWorker.controller));
-
 const waitingWorker = (page: Page) =>
   page.evaluate(() =>
     navigator.serviceWorker
@@ -78,6 +79,9 @@ const installOutcome = (page: Page) =>
 const storedBuilds = (page: Page) =>
   page.evaluate(() => caches.keys().then((keys) => keys.length));
 
+const buildNames = (page: Page) =>
+  page.evaluate(() => caches.keys().then((keys) => keys.join(' ')));
+
 const fetchFrom = (page: Page, url: string) =>
   page.evaluate(
     (target) =>
@@ -99,16 +103,33 @@ const launch = async (context: BrowserContext, site: Site) => {
   return page;
 };
 
-const relaunchUntilServing = async (
+const relaunchUntil = async (
+  context: BrowserContext,
+  site: Site,
+  ready: (page: Page) => Promise<boolean>
+) => {
+  const relaunched = await launch(context, site);
+  const done = await ready(relaunched);
+  if (!done) await relaunched.close();
+  return done;
+};
+
+const relaunchUntilServing = (
   context: BrowserContext,
   site: Site,
   version: string
-) => {
-  const relaunched = await launch(context, site);
-  const serving = await servesVersion(relaunched, version);
-  if (!serving) await relaunched.close();
-  return serving;
-};
+) => relaunchUntil(context, site, (page) => servesVersion(page, version));
+
+const relaunchUntilStored = (
+  context: BrowserContext,
+  site: Site,
+  names: string
+) =>
+  relaunchUntil(
+    context,
+    site,
+    async (page) => (await buildNames(page)) === names
+  );
 
 test('after one online load Krab opens offline and shows the stored trip on the map and in Gear', async ({
   context,
@@ -128,6 +149,160 @@ test('after one online load Krab opens offline and shows the stored trip on the 
   await expect(map.getByRole('region', { name: 'Map view' })).toBeVisible();
   await expect(map.getByRole('button', { name: /^Pot 1,/ })).toBeVisible();
   await expectStoredPot(offline);
+});
+
+const hashedFiles = (build: string) =>
+  new Set(
+    readdirSync(join(build, '_app', 'immutable'), { recursive: true })
+      .map(String)
+      .filter((path) => /\.[a-z0-9]+$/.test(path))
+      .map((path) => `/_app/immutable/${path}`)
+  );
+
+const onlineOnly = () => {
+  const manifest = JSON.parse(
+    readFileSync('.svelte-kit/output/client/.vite/manifest.json', 'utf8')
+  ) as Record<string, { file: string; name?: string }>;
+  return new Set(
+    Object.values(manifest)
+      .filter(({ name }) => name === 'cloud-clerk' || name === 'cloud-convex')
+      .map(({ file }) => `/${file}`)
+  );
+};
+
+const withWorkerVersion = (build: string, version: string) => {
+  const copy = mkdtempSync(join(tmpdir(), 'krab-next-'));
+  cpSync(build, copy, { recursive: true });
+  const worker = join(copy, 'service-worker.js');
+  writeFileSync(
+    worker,
+    readFileSync(worker, 'utf8').replaceAll(versionOf(build), version)
+  );
+  return copy;
+};
+
+const installNext = async (page: Page, site: Site, build: string) => {
+  await watchInstall(page);
+  site.served();
+  await site.deploy(build);
+  await page.evaluate(() =>
+    navigator.serviceWorker
+      .getRegistration()
+      .then((registration) => registration?.update())
+  );
+  await expect.poll(() => installOutcome(page)).toBe('installed');
+  return site.served();
+};
+
+test('updates download only hashed files that changed, refresh the shell and static files, skip account services and keep one stored build', async ({
+  context,
+  page
+}) => {
+  const next = versionOf(CURRENT_BUILD);
+  const site = openSite(4180);
+  await site.deploy(PREVIOUS_BUILD);
+  await page.goto(site.origin);
+  await dropPot(page);
+  await workerReady(page);
+
+  const cloud = onlineOnly();
+  expect(cloud.size).toBe(2);
+  const before = hashedFiles(PREVIOUS_BUILD);
+  const changed = [...hashedFiles(CURRENT_BUILD)].filter(
+    (path) => !before.has(path) && !cloud.has(path)
+  );
+  const fromAToB = await installNext(page, site, CURRENT_BUILD);
+  const hashedFromAToB = fromAToB.filter((path) =>
+    path.startsWith('/_app/immutable/')
+  );
+  expect(hashedFromAToB.sort()).toEqual(changed.sort());
+  expect(fromAToB).toContain('/');
+  expect(fromAToB).toContain('/manifest.webmanifest');
+
+  await page.close();
+  await expect
+    .poll(() => relaunchUntilStored(context, site, `krab-shell-${next}`), {
+      timeout: 15_000
+    })
+    .toBe(true);
+  const [second] = context.pages();
+  expect(await servesVersion(second, next)).toBe(true);
+
+  const third = withWorkerVersion(CURRENT_BUILD, 'next-worker');
+  const fromBToC = await installNext(second, site, third);
+  expect(
+    fromBToC.filter((path) => path.startsWith('/_app/immutable/'))
+  ).toEqual([]);
+  expect(fromBToC).toContain('/');
+  expect(fromBToC.some((path) => cloud.has(path))).toBe(false);
+
+  await second.close();
+  await expect
+    .poll(() => relaunchUntilStored(context, site, 'krab-shell-next-worker'), {
+      timeout: 15_000
+    })
+    .toBe(true);
+  const [relaunched] = context.pages();
+  await expectStoredPot(relaunched);
+});
+
+test('after one online load every screen and sheet opens offline', async ({
+  context,
+  page
+}) => {
+  const site = openSite(4181);
+  await site.deploy(CURRENT_BUILD);
+  await page.goto(site.origin);
+  await dropPot(page);
+  await workerReady(page);
+  await expect.poll(() => controlled(page)).toBe(true);
+
+  await goOffline(context, site);
+  const offline = await launch(context, site);
+  const dialog = offline.getByRole('dialog');
+  const close = async () => {
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeHidden();
+  };
+
+  const map = offline.getByRole('region', { name: 'Map', exact: true });
+  await expect(map.getByRole('region', { name: 'Map view' })).toBeVisible();
+  await map.getByRole('button', { name: /^Filter/ }).click();
+  await expect(
+    dialog.getByRole('heading', { name: 'Map filter' })
+  ).toBeVisible();
+  await close();
+  await offline
+    .getByRole('region', { name: 'Drop gear' })
+    .getByRole('button', { name: /^Next drop/ })
+    .click();
+  await expect(dialog).toBeVisible();
+  await close();
+
+  await expectStoredPot(offline);
+  await offline
+    .getByRole('main')
+    .getByRole('button')
+    .filter({ hasText: 'Pot 1' })
+    .first()
+    .click();
+  await expect(offline.getByRole('dialog', { name: /^Pot 1/ })).toBeVisible();
+  await close();
+  await offline.getByRole('button', { name: 'End trip' }).click();
+  const ask = offline.getByRole('alertdialog');
+  await expect(ask.getByRole('heading', { name: 'End trip?' })).toBeVisible();
+  await ask.getByRole('button', { name: 'Keep trip going' }).click();
+  await expect(ask).toBeHidden();
+
+  await offline.getByRole('tab', { name: 'Past trips', exact: true }).click();
+  await expect(
+    offline.getByRole('heading', { name: 'Past trips', level: 1 })
+  ).toBeVisible();
+  await offline
+    .getByRole('banner')
+    .getByRole('button', { name: /^Account/ })
+    .click();
+  await expect(offline.getByRole('dialog', { name: 'Account' })).toBeVisible();
 });
 
 test('Krab leaves third-party requests to the network', async ({

@@ -51,6 +51,7 @@ function png(reference: string, base: URL): { width: number; height: number } {
 }
 
 const links = new Map<string, string>();
+const preloads = new Set<string>();
 const metadata = new Map<string, string>();
 const shell = readFileSync(resolve(output, 'index.html'), 'utf8');
 await new HTMLRewriter()
@@ -61,6 +62,7 @@ await new HTMLRewriter()
       for (const relation of relations) {
         if (href) links.set(relation, href);
       }
+      if (href && relations.includes('modulepreload')) preloads.add(href);
     }
   })
   .on('head meta', {
@@ -126,4 +128,44 @@ assert(
   sizes.has('192x192') && sizes.has('512x512'),
   'Installation needs 192px and 512px icons'
 );
+const chunks = record(
+  JSON.parse(
+    readFileSync('.svelte-kit/output/client/.vite/manifest.json', 'utf8')
+  ) as unknown
+);
+const cloudNames = new Set(['cloud-clerk', 'cloud-convex']);
+const cloud = new Set(
+  Object.entries(chunks)
+    .filter(([, chunk]) => cloudNames.has(String(record(chunk).name)))
+    .map(([key]) => key)
+);
+assert.deepEqual(
+  new Set([...cloud].map((key) => String(record(chunks[key]).name))),
+  cloudNames,
+  'Build must emit the cloud-clerk and cloud-convex chunks'
+);
+for (const [key, chunk] of Object.entries(chunks)) {
+  if (cloud.has(key)) continue;
+  const imports = record(chunk).imports ?? [];
+  assert(Array.isArray(imports));
+  const online = imports.filter((target) => cloud.has(String(target)));
+  assert.deepEqual(online, [], `${key} must load cloud chunks only on demand`);
+}
+const worker = readFileSync(resolve(output, 'service-worker.js'), 'utf8');
+for (const key of cloud) {
+  const file = text(record(chunks[key]).file);
+  assert(
+    [`"/${file}"`, `'/${file}'`, `\`/${file}\``].some((quoted) =>
+      worker.includes(quoted)
+    ),
+    `Worker must know online-only ${file}`
+  );
+}
+const page = Object.values(chunks)
+  .map(record)
+  .find((chunk) => chunk.name === 'nodes/2');
+assert(page, 'Build must emit the root page node');
+const pageFile = `/${text(page.file)}`;
+emittedFile(pageFile, origin);
+assert(preloads.has(pageFile), 'Shell must preload the root page node');
 console.log('Built installation assets resolve correctly.');

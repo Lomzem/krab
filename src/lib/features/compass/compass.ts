@@ -1,6 +1,7 @@
 import type { LatLon } from '#lib/shared/lat-lon.js';
 import {
   declinationFor,
+  loadDeclinationModel,
   NO_SMOOTHING,
   smooth,
   type Declination,
@@ -119,6 +120,7 @@ export class Compass {
   }
 
   #attach() {
+    void loadDeclinationModel();
     this.#detach ??= this.#needs.sensor.watch({
       reading: this.#read,
       visibility: (visible) => {
@@ -140,12 +142,14 @@ export class Compass {
       this.#unusable(unavailable('no-position'));
       return;
     }
-    this.#declination = declinationFor(
+    const declination = declinationFor(
       this.#declination,
       where,
       this.#needs.now()
     );
-    const declinationDeg = this.#declination.deg;
+    if (!declination) return;
+    this.#declination = declination;
+    const declinationDeg = declination.deg;
     if (declinationDeg === null) {
       this.#unusable(unavailable('out-of-model'));
       return;

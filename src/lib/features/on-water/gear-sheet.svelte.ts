@@ -146,12 +146,6 @@ export class SheetDraft {
   constructor(base: () => SheetSubject, recovery?: Recovery) {
     this.#base = base;
     this.recovered = recovery !== undefined;
-    if (recovery) {
-      this.expected = recovery.expected;
-      this.#edits = recovery.value.details;
-      this.#kind = recovery.value.kind;
-      this.typeCatch(recovery.expected.drop, recovery.value.catch);
-    }
     for (const field of DETAILS) {
       Object.defineProperty(this.details, field, {
         enumerable: true,
@@ -161,6 +155,12 @@ export class SheetDraft {
           this.#edits = { ...this.#edits, [field]: value };
         }
       });
+    }
+    if (recovery) {
+      this.expected = recovery.expected;
+      this.#edits = recovery.value.details;
+      this.#kind = recovery.value.kind;
+      this.typeCatch(recovery.expected.drop, recovery.value.catch);
     }
   }
 
@@ -193,7 +193,8 @@ export class SheetDraft {
 
   #begin() {
     const { drop, gear } = this.#base();
-    this.expected ??= { drop, gear };
+    if (!this.expected || !draftChanged(drop, gear.kind, this.of(drop)))
+      this.expected = { drop, gear };
   }
 
   of(drop: Drop): GearDraft {

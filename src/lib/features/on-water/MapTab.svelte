@@ -4,6 +4,7 @@
   import { elementRef } from '#lib/shared/element-ref.js';
   import type { Snippet } from 'svelte';
   import Icon from '#lib/shared/Icon.svelte';
+  import { lazyView } from '#lib/shared/lazy-view.svelte.js';
   import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import type { CompassState } from '#lib/features/compass/index.js';
   import type { Camera } from '#lib/features/map/index.js';
@@ -27,7 +28,6 @@
     filterHides,
     type MapFilter
   } from './map-filter';
-  import MapFilterSheet from './MapFilterSheet.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
 
   let {
@@ -132,6 +132,14 @@
   });
 
   let filterOpen = $state(false);
+  const filterView = lazyView(() => import('./MapFilterSheet.svelte'));
+
+  $effect(() => {
+    if (!filterOpen) return;
+    void filterView.request().then((view) => {
+      if (!view) filterOpen = false;
+    });
+  });
   let filterButton = $state<HTMLButtonElement>();
   const rough = $derived(fix && roughness(fix));
   const headingDeg = $derived(
@@ -355,13 +363,16 @@
   {/snippet}
 </GearMap>
 
-<MapFilterSheet
-  open={filterOpen}
-  bind:filter
-  {multiDay}
-  hasPast={past.length > 0}
-  onclose={() => {
-    filterOpen = false;
-  }}
-  returnFocus={() => filterButton}
-/>
+{#if filterView.view}
+  {@const MapFilterSheet = filterView.view}
+  <MapFilterSheet
+    open={filterOpen && filterView.ready}
+    bind:filter
+    {multiDay}
+    hasPast={past.length > 0}
+    onclose={() => {
+      filterOpen = false;
+    }}
+    returnFocus={() => filterButton}
+  />
+{/if}

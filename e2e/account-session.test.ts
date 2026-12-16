@@ -1,5 +1,5 @@
 import type { BrowserContext, Page, Route } from '@playwright/test';
-import { expect, test as base } from './fixtures';
+import { expect, test as base, toastOf, workerReady } from './fixtures';
 
 type SessionConflict = 'none' | 'matching-id' | 'missing-id' | 'unresolved';
 const test = base.extend<{ sessionConflict: SessionConflict }>({
@@ -54,6 +54,7 @@ const serveAccount = async (
   let conflict = initialConflict;
   const session = crewSession();
   let active = false;
+  let revision = 0;
   let callback = '';
   let prepared = false;
   const answer = (route: Route) => {
@@ -86,6 +87,28 @@ const serveAccount = async (
       return json({
         status: 'success',
         value: { kind: 'ok', changes: [], cursor: 0, hasMore: false }
+      });
+    }
+    if (
+      url.origin === convex &&
+      path === '/api/mutation' &&
+      active &&
+      request.headers()['authorization'] ===
+        'Bearer ' + session.last_active_token.jwt
+    ) {
+      const { args } = request.postDataJSON() as {
+        args: [{ items: { tripId: string }[] }];
+      };
+      return json({
+        status: 'success',
+        value: {
+          kind: 'ok',
+          results: args[0].items.map(({ tripId }) => ({
+            status: 'ok',
+            tripId,
+            serverRevision: (revision += 1)
+          }))
+        }
       });
     }
     if (url.hostname !== clerk) return route.abort();
@@ -402,6 +425,113 @@ test('Account recovers an active session after the local email hint is lost', as
   await page.reload();
   await open(page);
   await expectCrew(page);
+});
+
+const hasController = () => Boolean(navigator.serviceWorker.controller);
+
+type SyncState = {
+  owner: string | null;
+  cursor: number;
+  revisions: Record<string, number>;
+  pending: Record<string, { deleted: boolean }>;
+};
+
+const syncState = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<SyncState>((read, failed) => {
+        const opened = indexedDB.open('krab');
+        opened.onerror = () => {
+          failed(new Error('could not open krab'));
+        };
+        opened.onsuccess = () => {
+          const db = opened.result;
+          const state = db.transaction('sync').objectStore('sync').get('state');
+          state.onerror = () => {
+            db.close();
+            failed(new Error('could not read sync state'));
+          };
+          state.onsuccess = () => {
+            db.close();
+            read(state.result as SyncState);
+          };
+        };
+      })
+  );
+
+const WORKER_SCRIPT = '**/service-worker.js';
+const refuse = (route: Route) => route.abort();
+const ACCOUNT_SERVICES_UNREACHABLE = {
+  server: 'http://127.0.0.1:9',
+  bypass: '127.0.0.1'
+};
+
+test.describe('offline relaunch', () => {
+  test.use({
+    serviceWorkers: 'allow',
+    proxy: ACCOUNT_SERVICES_UNREACHABLE
+  });
+
+  test('a signed-in phone relaunched offline keeps working on its local trip and keeps its sync state', async ({
+    page,
+    context
+  }) => {
+    await context.route(WORKER_SCRIPT, refuse);
+    await signInByEmail(page);
+    await close(page);
+    await page.getByRole('button', { name: 'Turn on location' }).click();
+    await expect(page.getByText('Finding position')).toBeHidden();
+    await page.getByRole('button', { name: 'Drop pot' }).click();
+    await expect(toastOf(page)).toContainText('Pot 1 dropped');
+    await page.reload();
+    await expect(
+      page.getByRole('banner').getByRole('button', { name: 'Account, synced' })
+    ).toBeVisible();
+    const before = await syncState(page);
+    expect(before.owner).not.toBeNull();
+    expect(before.pending).toEqual({});
+    const trips = Object.keys(before.revisions);
+    expect(trips).toHaveLength(1);
+    await context.unroute(WORKER_SCRIPT);
+    await page.reload();
+    await page.waitForFunction(hasController);
+    await workerReady(page);
+    await page.close();
+    await context.setOffline(true);
+    const relaunched = await context.newPage();
+    await relaunched.goto('/');
+    await expect(
+      relaunched
+        .getByRole('banner')
+        .getByRole('button', { name: 'Account, offline' })
+    ).toBeVisible();
+    expect(await syncState(relaunched)).toEqual(before);
+    await relaunched.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await relaunched
+      .getByRole('main')
+      .getByRole('button', { name: /^Pot 1 .*in the water/i })
+      .click();
+    await relaunched
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Bring aboard', exact: true })
+      .click();
+    await expect(toastOf(relaunched)).toContainText('Pot 1 aboard');
+    await expect(
+      relaunched
+        .getByRole('region', { name: 'Aboard' })
+        .getByRole('button', { name: /Pot 1/ })
+    ).toBeVisible();
+    await open(relaunched);
+    await expect(account(relaunched)).toContainText(email);
+    await expect(account(relaunched).getByRole('status')).toHaveText('Offline');
+    const after = await syncState(relaunched);
+    expect(after).toMatchObject({
+      owner: before.owner,
+      cursor: before.cursor,
+      revisions: before.revisions
+    });
+    expect(Object.keys(after.pending)).toEqual(trips);
+  });
 });
 
 for (const newTab of [false, true]) {

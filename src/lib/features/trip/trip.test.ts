@@ -2826,6 +2826,22 @@ it('dates and groups a past trip in the phone’s current time zone after the zo
   expect(activeDays().multiDay).toBe(false);
 });
 
+it('renumbers past trip days after a move to a zone that shares offsets but starts daylight saving on another date', async () => {
+  vi.stubEnv('TZ', 'Europe/Helsinki');
+  const { state, open } = withoutLocation();
+  const book = await open();
+  await placeAt(book, state, '2026-03-26T10:00:00Z');
+  const last = await placeAt(book, state, '2026-03-27T21:30:00Z');
+  const ended = await run(book.endTrip(last.trip.id));
+  const days = () => pastGear(ended, 'all').rows.map(({ day }) => day?.text);
+
+  expect(days()).toEqual(['Day 1', 'Day 2']);
+
+  vi.stubEnv('TZ', 'Asia/Jerusalem');
+
+  expect(days()).toEqual(['Day 1', 'Day 3']);
+});
+
 it('adds start times only to past trips that share a date text, with singular and plural drop counts', async () => {
   vi.stubEnv('TZ', 'America/New_York');
   const { state, open } = withoutLocation();

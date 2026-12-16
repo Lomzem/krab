@@ -36,11 +36,13 @@ const read = (root: string, path: string) => {
 const listen = (
   root: string,
   port: number,
-  redirects: Record<string, string>
+  redirects: Record<string, string>,
+  served: string[]
 ) =>
   new Promise<Server>((resolve) => {
     const server = createServer((request, response) => {
       const { pathname } = new URL(request.url ?? '/', 'http://site');
+      served.push(pathname);
       const location = redirects[pathname];
       if (location) {
         response.writeHead(302, { location, 'cache-control': 'no-cache' });
@@ -82,10 +84,12 @@ export type Site = {
   origin: string;
   deploy: (build: string, redirects?: Record<string, string>) => Promise<void>;
   takeDown: () => Promise<void>;
+  served: () => string[];
 };
 
 export const siteAt = (port: number): Site => {
   let server: Server | null = null;
+  const served: string[] = [];
   const takeDown = async () => {
     await stop(server);
     server = null;
@@ -93,9 +97,10 @@ export const siteAt = (port: number): Site => {
   return {
     origin: `http://127.0.0.1:${String(port)}/`,
     takeDown,
+    served: () => served.splice(0),
     deploy: async (build, redirects = {}) => {
       await takeDown();
-      server = await listen(build, port, redirects);
+      server = await listen(build, port, redirects, served);
     }
   };
 };

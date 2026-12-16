@@ -107,6 +107,12 @@ export const withoutTabUpdates = (page: Page) =>
     Reflect.deleteProperty(window, 'BroadcastChannel');
   });
 
+export const workerReady = (page: Page) =>
+  page.evaluate(() => navigator.serviceWorker.ready.then(() => undefined));
+
+export const controlled = (page: Page) =>
+  page.evaluate(() => Boolean(navigator.serviceWorker.controller));
+
 export const toastOf = (page: Page) =>
   page.getByRole('region', { name: 'Messages' }).getByRole('listitem');
 
