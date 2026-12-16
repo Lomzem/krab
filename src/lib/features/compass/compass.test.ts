@@ -18,6 +18,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -313,6 +314,56 @@ test('unchanged readings keep the compass live until five seconds of silence, th
   expectHeading(read(180), 181.28);
   expect(world.asked).toBe(0);
   expect(world.remembered).toBe(true);
+  compass.stop();
+});
+
+test('120 readings at 60 Hz arm one silence timer, the last unchanged heading still expires exactly five seconds later, and stop leaves no timer', () => {
+  const { compass, read, shown } = phone({ remembered: true });
+  const timers = vi.spyOn(globalThis, 'setTimeout');
+  compass.start();
+  for (let tick = 0; tick < 120; tick += 1) {
+    read(90);
+    vi.advanceTimersByTime(16);
+  }
+  expect(timers).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(1);
+  vi.advanceTimersByTime(5000 - 16 - 1);
+  expectHeading(shown(), 91.28);
+  vi.advanceTimersByTime(1);
+  expect(shown().kind).toBe('waiting');
+  expect(vi.getTimerCount()).toBe(0);
+
+  expectHeading(read(90), 91.28);
+  expect(vi.getTimerCount()).toBe(1);
+  compass.stop();
+  expect(shown().kind).toBe('off');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([-3_600_000, 3_600_000])(
+  'a wall clock jump of %i ms leaves the five seconds of silence unchanged',
+  (jumpMs) => {
+    const { compass, read, shown } = phone({ remembered: true });
+    compass.start();
+    read(90);
+    vi.setSystemTime(Date.now() + jumpMs);
+    vi.advanceTimersByTime(4999);
+    expectHeading(shown(), 91.28);
+    vi.advanceTimersByTime(1);
+    expect(shown().kind).toBe('waiting');
+    compass.stop();
+  }
+);
+
+test('a silent compass still waits north-up within ten seconds when the monotonic clock steps back an hour', () => {
+  const { compass, read, shown } = phone({ remembered: true });
+  compass.start();
+  read(90);
+  const clock = performance.now.bind(performance);
+  vi.spyOn(performance, 'now').mockImplementation(() => clock() - 3_600_000);
+  vi.advanceTimersByTime(10_000);
+  expect(shown().kind).toBe('waiting');
+  expect(vi.getTimerCount()).toBe(0);
   compass.stop();
 });
 

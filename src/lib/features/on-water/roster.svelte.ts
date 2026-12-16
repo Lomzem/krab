@@ -8,12 +8,7 @@ import {
 } from '#lib/features/trip/index.js';
 import type { NextDrop } from './next-drop.svelte';
 import { setupSummary, type PrepSetup } from './next-drop-prep';
-import {
-  batchSelection,
-  buildGearBoard,
-  gearEntry,
-  type RosterGear
-} from './roster-board';
+import { buildGearBoard, gearEntry, type RosterGear } from './roster-board';
 
 export { gearEntry };
 export type { BoardSlot, GearBoard, RosterGear } from './roster-board';
@@ -30,7 +25,7 @@ export class GearRoster {
     return [...this.#next.roster.items.values()];
   }
 
-  repeatFor({ code, kind }: Gear) {
+  repeatFor({ code, kind }: Gear, saved: PrepSetup | null) {
     if (
       code !== undefined &&
       this.#next.roster.items.get(gearCodeKey(code))?.kind !== kind
@@ -40,9 +35,12 @@ export class GearRoster {
       code && this.#next.isReadyFor(code)
         ? this.#next.detailsFor(code)
         : undefined;
+    const setup = details ?? saved;
+    const summary = setup ? setupSummary(setup) : '';
     return {
       details,
-      summary: details ? setupSummary(details) || 'No bait or depth' : undefined
+      setup,
+      summary: details ? summary || 'No bait or depth' : summary
     };
   }
 
@@ -106,18 +104,6 @@ export class GearRoster {
       else items.set(gearCodeKey(entry.code), entry);
     }
     return this.#next.saveRoster(items, previous, key) ? 'renamed' : 'failed';
-  }
-
-  prepareMany(
-    targets: readonly RosterGear[],
-    setup: PrepSetup,
-    gear: ActiveGear | null
-  ): 'saved' | 'stale' | 'failed' {
-    const selected = batchSelection(this.board(gear), targets);
-    if (!selected) return 'stale';
-    return this.#next.saveManyFor(targets, setup, selected.code)
-      ? 'saved'
-      : 'failed';
   }
 
   prepare(target: RosterGear | null, current?: RosterGear | null) {

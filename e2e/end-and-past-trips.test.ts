@@ -1,6 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import type { Locator, Page } from '@playwright/test';
-import { expect, holdStorage, releaseStorage, test, toastOf } from './fixtures';
+import {
+  expect,
+  holdStorage,
+  releaseStorage,
+  seedTrips,
+  test,
+  toastOf
+} from './fixtures';
 import { MADE_UP_SEA } from '../playwright.config';
 import { expectAccessibleInBothThemes } from './accessibility';
 import { chooseDays } from './day-choices';
@@ -734,4 +741,29 @@ test('on a 640 by 320 screen with doubled text, the End trip ask fits the screen
   await ask.getByRole('button', { name: 'End trip' }).click();
   await expect(ask).toBeHidden();
   await expect(toastOf(page)).toContainText('Trip ended');
+});
+
+test('a long trip history lists 25 past trips first, and Show more lists the rest from the first new trip', async ({
+  page
+}) => {
+  const day = 24 * 60 * 60 * 1000;
+  const startedAt = Date.parse('2031-05-01T08:00:00-04:00');
+  await page.goto('/');
+  await seedTrips(
+    page,
+    Array.from({ length: 27 }, (_, index) => ({
+      id: `past-${String(index + 1)}`,
+      startedAt: startedAt + index * day,
+      endedAt: startedAt + index * day + 4 * 60 * 60 * 1000,
+      pots: 2,
+      collected: 1
+    }))
+  );
+  await tab(page, 'Past trips').click();
+  const trips = page.getByRole('main').getByRole('listitem');
+  await expect(trips).toHaveCount(25);
+  await page.getByRole('button', { name: 'Show more' }).click();
+  await expect(trips).toHaveCount(27);
+  await expect(page.getByRole('button', { name: 'Show more' })).toHaveCount(0);
+  await expect(trips.nth(25).getByRole('button')).toBeFocused();
 });

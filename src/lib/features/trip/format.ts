@@ -63,19 +63,44 @@ export const durationText = (ms: number) => {
   };
 };
 
-const SHORT_DATE = new Intl.DateTimeFormat('en-US', {
-  month: 'short',
+const MINUTE_MS = 60_000;
+
+const MOST_MS = 8.64e15;
+
+const wallClock = (at: number) => {
+  const shifted = at - new Date(at).getTimezoneOffset() * MINUTE_MS;
+  return Math.abs(shifted) <= MOST_MS ? shifted : Number.NaN;
+};
+
+const inUtc = (options: Intl.DateTimeFormatOptions) =>
+  new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' });
+
+const SHORT_DATE = inUtc({ month: 'short', day: 'numeric', year: 'numeric' });
+
+const SHORT_TIME = inUtc({ hour: 'numeric', minute: '2-digit' });
+
+const FULL_DATE = inUtc({
+  weekday: 'long',
+  month: 'long',
   day: 'numeric',
   year: 'numeric'
 });
 
-const SHORT_TIME: Intl.DateTimeFormatOptions = {
-  hour: 'numeric',
-  minute: '2-digit'
+const DATE_IN_YEAR = inUtc({ weekday: 'long', month: 'long', day: 'numeric' });
+
+const formatted = (format: Intl.DateTimeFormat, at: number) => {
+  const local = wallClock(at);
+  return Number.isNaN(local) ? 'Invalid Date' : format.format(local);
 };
 
-export const shortDateRange = (first: number, last: number) =>
-  SHORT_DATE.formatRange(first, last);
+export const shortDateRange = (first: number, last: number) => {
+  const start = wallClock(first);
+  return SHORT_DATE.formatRange(start, Math.max(start, wallClock(last)));
+};
 
 export const shortTime = (at: number) =>
-  new Date(at).toLocaleTimeString('en-US', SHORT_TIME).replace(/\u202f/g, ' ');
+  formatted(SHORT_TIME, at).replace(/\u202f/g, ' ');
+
+export const fullDate = (at: number) => formatted(FULL_DATE, at);
+
+export const dateInYear = (at: number) => formatted(DATE_IN_YEAR, at);

@@ -1,5 +1,11 @@
 import type { Page } from '@playwright/test';
-import { expect, storedDrops, test, toastOf } from './fixtures';
+import {
+  expect,
+  storedDrops,
+  test,
+  toastOf,
+  withoutTabUpdates
+} from './fixtures';
 import { expectAccessibleInBothThemes } from './accessibility';
 import { MADE_UP_SEA } from '../playwright.config';
 import { deliverFix, holdFixes } from './held-geolocation';
@@ -199,6 +205,7 @@ test('a drop saved while an older reload is still reading stays on the Gear list
     .getByRole('button')
     .filter({ hasText: 'in the water' });
 
+  await withoutTabUpdates(page);
   await startWithLocation(page);
   await dropPot(page, 'Pot 1');
   await dropPot(page, 'Pot 2');
@@ -230,6 +237,35 @@ test('a drop saved while an older reload is still reading stays on the Gear list
   await expect(inWaterRow(page, 'Pot 3')).toHaveCount(1);
   await expect(inWaterRow(page, 'Pot 2')).toHaveCount(1);
   await expect(inWater).toHaveCount(2);
+});
+
+test('two tabs each dropping gear show each other’s drops without a reload, and every drop stays after both reload', async ({
+  page,
+  context
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await dropPot(page, 'Pot 1');
+
+  const other = await context.newPage();
+  await other.goto('/');
+  await dropPot(other, 'Pot 2');
+
+  await tab(page, 'Gear').click();
+  await expect(inWaterRow(page, 'Pot 2')).toHaveCount(1);
+  await tab(page, 'Map').click();
+  await dropPot(page, 'Pot 3');
+  await tab(other, 'Gear').click();
+  await expect(inWaterRow(other, 'Pot 3')).toHaveCount(1);
+
+  await page.reload();
+  await other.reload();
+  for (const shown of [page, other]) {
+    await tab(shown, 'Gear').click();
+    for (const name of ['Pot 1', 'Pot 2', 'Pot 3'])
+      await expect(inWaterRow(shown, name)).toHaveCount(1);
+  }
+  expect(await storedDrops(page)).toBe(3);
 });
 
 test('a failed End trip write keeps the unsaved drop and its setup available for Retry', async ({

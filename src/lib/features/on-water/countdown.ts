@@ -23,6 +23,10 @@ export class Countdown {
     if (this.#holds.delete(reason) && this.#holds.size === 0) this.#run();
   }
 
+  get running() {
+    return this.#holds.size === 0;
+  }
+
   remaining() {
     const running = this.#holds.size === 0 ? Date.now() - this.#since : 0;
     return Math.max(this.#left - running, 0);

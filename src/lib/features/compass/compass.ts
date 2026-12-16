@@ -47,7 +47,8 @@ export class Compass {
   #runs: ((state: CompassState) => void)[] = [];
   #detach: (() => void) | null = null;
   #visible = true;
-  #expiry: ReturnType<typeof setTimeout> | undefined;
+  #watchdog: ReturnType<typeof setTimeout> | undefined;
+  #deadline = 0;
   #asking: Promise<Access> | null = null;
   #smoothing: Smoothing = NO_SMOOTHING;
   #declination: Declination | null = null;
@@ -162,19 +163,34 @@ export class Compass {
     this.#unusable(WAITING);
   };
 
+  readonly #watch = () => {
+    const now = performance.now();
+    const left = Math.min(this.#deadline - now, SILENCE_MS);
+    if (left <= 0) {
+      this.#watchdog = undefined;
+      this.#wait();
+      return;
+    }
+    this.#deadline = now + left;
+    this.#watchdog = setTimeout(this.#watch, left);
+  };
+
   #unusable(state: CompassState) {
     this.#smoothing = NO_SMOOTHING;
     this.#set(state);
   }
 
   #set(state: CompassState) {
-    clearTimeout(this.#expiry);
     if (
       state.kind === 'starting' ||
       state.kind === 'usable' ||
       state.kind === 'calibrating'
     ) {
-      this.#expiry = setTimeout(this.#wait, SILENCE_MS);
+      this.#deadline = performance.now() + SILENCE_MS;
+      this.#watchdog ??= setTimeout(this.#watch, SILENCE_MS);
+    } else {
+      clearTimeout(this.#watchdog);
+      this.#watchdog = undefined;
     }
     this.#state = state;
     const key = shownKey(state);

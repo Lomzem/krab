@@ -59,11 +59,55 @@ const nonOverlapping = (trip: Trip, gearId: string) => {
   });
 };
 
+type Latest = { id: string; wet: boolean };
+
+type Histories = {
+  codes: ReadonlyMap<string, string | undefined>;
+  byName: ReadonlyMap<string, Latest>;
+  byGear: ReadonlyMap<string, Latest>;
+};
+
+const historiesByTrip = new WeakMap<Trip, Histories>();
+
+const note = (latest: Map<string, Latest>, key: string, drop: Drop) => {
+  const seen = latest.get(key);
+  const wet = isInWater(drop);
+  if (seen) {
+    seen.id = drop.id;
+    seen.wet ||= wet;
+  } else latest.set(key, { id: drop.id, wet });
+};
+
+const historiesOf = (trip: Trip): Histories => {
+  const cached = historiesByTrip.get(trip);
+  if (cached) return cached;
+  const codes = new Map<string, string | undefined>();
+  const names = new Map<string, Set<string>>();
+  for (const gear of trip.gear) {
+    if (!codes.has(gear.id)) codes.set(gear.id, gear.code);
+    if (!gear.code) continue;
+    const keys = names.get(gear.id) ?? new Set<string>();
+    keys.add(gearCodeKey(gear.code));
+    names.set(gear.id, keys);
+  }
+  const byName = new Map<string, Latest>();
+  const byGear = new Map<string, Latest>();
+  for (const drop of trip.drops) {
+    note(byGear, drop.gearId, drop);
+    for (const key of names.get(drop.gearId) ?? []) note(byName, key, drop);
+  }
+  const histories = { codes, byName, byGear };
+  historiesByTrip.set(trip, histories);
+  return histories;
+};
+
 export const canDropAgain = (trip: Trip, drop: Drop, at = Infinity) => {
   const end = soakEndedAt(drop);
   if (trip.endedAt !== null || end === null || end > at) return false;
-  const drops = historyOf(trip, drop.gearId);
-  return drops.at(-1)?.id === drop.id && !drops.some(isInWater);
+  const { codes, byName, byGear } = historiesOf(trip);
+  const code = codes.get(drop.gearId);
+  const latest = code ? byName.get(gearCodeKey(code)) : byGear.get(drop.gearId);
+  return latest?.id === drop.id && !latest.wet;
 };
 
 export const canUndoCollect = (trip: Trip, drop: Drop) =>
@@ -228,8 +272,12 @@ export const insertDrop = (drops: readonly Drop[], drop: Drop) =>
 export const firstPlacedAt = (drop: Drop) =>
   drop.moves?.[0]?.placedAt ?? drop.placedAt;
 
-const firstDroppedAt = (trip: Trip, gearId: string) =>
-  Math.min(...dropsOf(trip, gearId).map(firstPlacedAt));
+const firstDroppedAt = (trip: Trip, gearId: string) => {
+  let first = Infinity;
+  for (const drop of dropsOf(trip, gearId))
+    first = Math.min(first, firstPlacedAt(drop));
+  return first;
+};
 
 export const restoreIn = (
   trip: Trip,

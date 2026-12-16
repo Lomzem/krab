@@ -3,6 +3,7 @@ import type {
   OutboxEntry,
   StorageFailed,
   SyncAck,
+  SyncSnapshot,
   TripSync
 } from '#lib/features/trip/index.js';
 import { mergeTrips } from './merge';
@@ -48,20 +49,24 @@ type Failure = SyncFailed | StorageFailed;
 const reasonOf = (failure: Failure): FailureReason =>
   failure._tag === 'SyncFailed' ? failure.reason : 'failed';
 
-const batchOf = (
-  outbox: readonly OutboxEntry[],
-  batchId: () => string
-): PushBatch | null =>
-  outbox.length === 0
-    ? null
-    : {
-        batchId: batchId(),
-        items: outbox.slice(0, PUSH_LIMIT).map((entry) => ({
-          tripId: entry.tripId,
-          expectedRevision: entry.expectedRevision,
-          trip: entry.trip
-        }))
-      };
+const PUSH_BYTES = 4_000_000;
+
+const encoder = new TextEncoder();
+
+const bytesOf = (entry: OutboxEntry) =>
+  encoder.encode(JSON.stringify(entry.trip)).length;
+
+const firstFitting = (outbox: readonly OutboxEntry[]) => {
+  const fitting: OutboxEntry[] = [];
+  let bytes = 0;
+  for (const entry of outbox) {
+    if (fitting.length === PUSH_LIMIT) break;
+    bytes += bytesOf(entry);
+    if (fitting.length > 0 && bytes > PUSH_BYTES) break;
+    fitting.push(entry);
+  }
+  return fitting;
+};
 
 type Sent = { batch: PushBatch; generations: ReadonlyMap<string, number> };
 
@@ -69,15 +74,21 @@ const sentOf = (
   outbox: readonly OutboxEntry[],
   batchId: () => string
 ): Sent | null => {
-  const batch = batchOf(outbox, batchId);
-  return (
-    batch && {
-      batch,
-      generations: new Map(
-        outbox.map((entry) => [entry.tripId, entry.generation])
-      )
-    }
-  );
+  const entries = firstFitting(outbox);
+  if (entries.length === 0) return null;
+  return {
+    batch: {
+      batchId: batchId(),
+      items: entries.map((entry) => ({
+        tripId: entry.tripId,
+        expectedRevision: entry.expectedRevision,
+        trip: entry.trip
+      }))
+    },
+    generations: new Map(
+      entries.map((entry) => [entry.tripId, entry.generation])
+    )
+  };
 };
 
 const acksOf = (sent: Sent, results: readonly PushResult[]): SyncAck[] =>
@@ -93,6 +104,13 @@ const acksOf = (sent: Sent, results: readonly PushResult[]): SyncAck[] =>
         ]
       : [];
   });
+
+const phaseAfter = (more: boolean, missing: number): SyncPhase => {
+  if (missing > 0) return 'error';
+  return more ? 'syncing' : 'idle';
+};
+
+const unsent = (state: SyncSnapshot) => state.outbox.length + state.missing;
 
 export class SyncEngine {
   readonly #deps: EngineDeps;
@@ -229,9 +247,9 @@ export class SyncEngine {
     if (Result.isSuccess(outcome)) {
       this.#failures = 0;
       this.#rateLimited = false;
-      const { pending, more } = outcome.success;
+      const { pending, more, missing } = outcome.success;
       if (more) this.#wanted ??= { pull: false };
-      this.#set({ phase: more ? 'syncing' : 'idle', pending });
+      this.#set({ phase: phaseAfter(more, missing), pending });
       return;
     }
     this.#fail(outcome.failure, pull);
@@ -278,11 +296,12 @@ export class SyncEngine {
         let cursor = before.owner === userId ? before.cursor : 0;
         for (let more = true; more;) {
           const page = yield* transport.pull(token, cursor, PULL_LIMIT);
-          yield* trips.applyRemoteSync({
-            changes: page.changes,
-            cursor: page.cursor,
-            merge: mergeTrips
-          });
+          if (page.changes.length > 0 || page.cursor !== cursor)
+            yield* trips.applyRemoteSync({
+              changes: page.changes,
+              cursor: page.cursor,
+              merge: mergeTrips
+            });
           cursor = page.cursor;
           more = page.hasMore;
         }
@@ -292,7 +311,12 @@ export class SyncEngine {
       const initial = state.outbox.length;
       for (let round = 0; round < PUSH_ROUNDS; round += 1) {
         const sent = outstanding.sent ?? sentOf(state.outbox, deps.batchId);
-        if (!sent) return { pending: 0, more: false };
+        if (!sent)
+          return {
+            pending: unsent(state),
+            more: false,
+            missing: state.missing
+          };
         outstanding.sent = sent;
         const results = yield* transport.push(token, sent.batch);
         outstanding.sent = null;
@@ -310,11 +334,19 @@ export class SyncEngine {
         const sentAll = state.outbox.length <= sent.batch.items.length;
         state = yield* trips.readSyncState();
         if (conflicts.length === 0 && sentAll) {
-          return { pending: state.outbox.length, more: false };
+          return {
+            pending: unsent(state),
+            more: false,
+            missing: state.missing
+          };
         }
       }
-      const pending = state.outbox.length;
-      return { pending, more: pending > 0 && pending < initial };
+      const queued = state.outbox.length;
+      return {
+        pending: unsent(state),
+        more: queued > 0 && queued < initial,
+        missing: state.missing
+      };
     });
   }
 }

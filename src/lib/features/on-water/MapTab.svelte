@@ -28,6 +28,7 @@
     type MapFilter
   } from './map-filter';
   import MapFilterSheet from './MapFilterSheet.svelte';
+  import UiButton from '#lib/shared/ui/UiButton.svelte';
 
   let {
     gear,
@@ -44,7 +45,9 @@
     selected = $bindable(null),
     onshown,
     onopen,
-    newest
+    newest,
+    ongear,
+    active = true
   }: {
     gear: ActiveGear | null;
     past: readonly Trip[];
@@ -61,6 +64,8 @@
     onshown: () => void;
     onopen: (dropId: string, returnFocus: () => HTMLElement | null) => void;
     newest: string | null;
+    ongear: () => void;
+    active?: boolean;
   } = $props();
 
   const CAPSULE_BUTTON = `flex h-11 w-full touch-manipulation landscape-map:w-11 items-center justify-center ${FOCUS_INSET} ${PRESS} active:bg-muted`;
@@ -272,6 +277,10 @@
   const hasControls = $derived(hasFilter || compassShown);
 </script>
 
+{#snippet mapFailed()}
+  <UiButton size="compact" onclick={ongear}>Show gear list</UiButton>
+{/snippet}
+
 {#snippet mapControls()}
   {#if hasFilter}
     <Button
@@ -333,6 +342,8 @@
   keepClear={newest}
   fitLabel={hides ? 'Fit shown gear' : 'Show all gear'}
   controls={hasControls ? mapControls : undefined}
+  failure={mapFailed}
+  {active}
 >
   {#snippet frame(map: Snippet)}
     <section class="flex flex-1 flex-col" aria-labelledby="map-title">

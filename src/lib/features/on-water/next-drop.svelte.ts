@@ -10,7 +10,7 @@ import {
   type DropDetails
 } from '#lib/features/trip/index.js';
 import { readSetting, writeSetting } from '#lib/shared/local-setting.js';
-import { setupSummary, type PrepSetup } from './next-drop-prep';
+import { setupSummary } from './next-drop-prep';
 import type { RosterGear } from './roster-board';
 
 const KEY = 'krab.next-drop';
@@ -25,8 +25,15 @@ type Roster = {
 type DraftChange = {
   details?: DropDetails;
   selected?: string;
-  tripCommitted?: boolean;
 };
+type DraftWrite = {
+  drafts: SvelteMap<DraftKey, CheckedDetails>;
+  roster: Roster;
+  saved: boolean;
+};
+export type SetupReceipt = { readonly setupSaved: boolean };
+
+const committed = (setupSaved: boolean): SetupReceipt => ({ setupSaved });
 
 const DetailsSchema = Schema.Struct({
   label: Schema.String,
@@ -154,25 +161,6 @@ export class NextDrop {
     return this.#save(gearCodeKey(code), { details, selected });
   }
 
-  saveManyFor(
-    targets: readonly RosterGear[],
-    { bait, depthFt }: PrepSetup,
-    selected: string
-  ) {
-    const details = { label: '', bait, depthFt, notes: '' };
-    const keys = targets.map(({ code }) => gearCodeKey(code));
-    const drafts = new SvelteMap(this.#drafts);
-    for (const key of keys) {
-      if (!prepare(drafts, key, details)) return false;
-    }
-    const roster = { ...this.#roster, selected: gearCodeKey(selected) };
-    if (!this.#writeRoster(roster, drafts)) return false;
-    this.#roster = roster;
-    this.#drafts = drafts;
-    for (const key of keys) this.#taken.delete(key);
-    return true;
-  }
-
   clear() {
     return this.#save(GENERIC);
   }
@@ -181,38 +169,50 @@ export class NextDrop {
     return this.#save(gearCodeKey(code));
   }
 
-  placed(used: CheckedDetails | undefined, dropId: string, code?: string) {
+  placed(
+    used: CheckedDetails | undefined,
+    dropId: string,
+    code?: string
+  ): SetupReceipt {
     const key = code === undefined ? GENERIC : gearCodeKey(code);
     const draft = this.#drafts.get(key);
-    if (draft && draft !== used) return true;
+    if (draft && draft !== used) return committed(true);
     const selected = this.#roster.selected === key;
-    if (!draft && !selected) return true;
-    const saved = this.#save(key, {
-      selected: selected ? '' : undefined,
-      tripCommitted: true
+    if (!draft && !selected) return committed(true);
+    const receipt = this.#settle(key, {
+      selected: selected ? '' : undefined
     });
     if (draft) this.#taken.set(key, { dropId, details: draft });
-    return saved;
+    return receipt;
   }
 
-  undone(dropId: string, code = '') {
+  undone(dropId: string, code = ''): SetupReceipt {
     const item = gearCodeKey(code);
     const selected = this.#roster.items.has(item) ? item : undefined;
     for (const [key, taken] of this.#taken) {
       if (taken.dropId !== dropId) continue;
-      return this.#save(key, {
-        details: taken.details,
-        selected,
-        tripCommitted: true
-      });
+      return this.#settle(key, { details: taken.details, selected });
     }
-    return selected === undefined || this.select(selected);
+    return committed(selected === undefined || this.select(selected));
   }
 
-  #save(key: DraftKey, { details, selected, tripCommitted }: DraftChange = {}) {
+  #save(key: DraftKey, change: DraftChange = {}) {
+    const write = this.#write(key, change);
+    if (!write?.saved) return false;
+    this.#apply(key, write);
+    return true;
+  }
+
+  #settle(key: DraftKey, change: DraftChange): SetupReceipt {
+    const write = this.#write(key, change);
+    if (write) this.#apply(key, write);
+    return committed(write?.saved ?? false);
+  }
+
+  #write(key: DraftKey, { details, selected }: DraftChange): DraftWrite | null {
     const drafts = new SvelteMap(this.#drafts);
     if (!details) drafts.delete(key);
-    else if (!prepare(drafts, key, details)) return false;
+    else if (!prepare(drafts, key, details)) return null;
     const roster =
       selected !== undefined
         ? { ...this.#roster, selected: gearCodeKey(selected) }
@@ -221,11 +221,13 @@ export class NextDrop {
       key === GENERIC
         ? writeSetting(KEY, JSON.stringify(drafts.get(key) ?? NO_DETAILS))
         : this.#writeRoster(roster, drafts);
-    if (!saved && !tripCommitted) return false;
+    return { drafts, roster, saved };
+  }
+
+  #apply(key: DraftKey, { drafts, roster }: DraftWrite) {
     this.#roster = roster;
     this.#drafts = drafts;
     this.#taken.delete(key);
-    return saved;
   }
 
   #writeRoster(

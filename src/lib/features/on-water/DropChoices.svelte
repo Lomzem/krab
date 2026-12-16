@@ -20,7 +20,6 @@
 </script>
 
 <Button
-  aria-label={`All gear, ${String(board.available.length)} to drop`}
   aria-haspopup="dialog"
   class="flex min-h-11 min-w-11 flex-none touch-manipulation items-center justify-center gap-1 rounded-control border border-border bg-secondary px-2 text-base font-semibold text-foreground active:bg-muted @max-[13rem]:flex-col @max-[13rem]:gap-0 @max-[13rem]:px-0 @max-[13rem]:text-sm {FOCUS} {PRESS}"
   onclick={(event) => {
@@ -29,7 +28,10 @@
     open = true;
   }}
 >
-  <span>All</span> <span>{board.available.length}</span>
+  <span aria-hidden="true">All</span>
+  <span aria-hidden="true">{board.available.length}</span><span class="sr-only"
+    >All gear, {board.available.length} to drop</span
+  >
 </Button>
 
 <Sheet

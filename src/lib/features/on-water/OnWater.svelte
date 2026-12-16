@@ -88,6 +88,7 @@
   });
 
   let tab = $state<Tab>('map');
+  let mapKept = $state(false);
   let wide = $state(false);
   let kind = $state(savedKind());
   let explained = $state(locationExplained());
@@ -228,6 +229,10 @@
 
   $effect(() => {
     if (water.trip) endedTripId = null;
+  });
+
+  $effect(() => {
+    if (tab === 'map' && water.load === 'ready') mapKept = true;
   });
 
   $effect(() => {
@@ -495,6 +500,12 @@
     return prepareButton?.isConnected ? prepareButton : restingFocus();
   };
 
+  const reloadSafe = () =>
+    water.unsaved.length === 0 &&
+    !water.placementBlocked() &&
+    !gearSheet.dirty &&
+    !gearSheet.busy;
+
   const endReturnFocus = () =>
     endButton?.isConnected ? endButton : restingFocus();
 
@@ -531,53 +542,56 @@
 >
   <main
     bind:this={main}
-    class="col-start-1 row-start-1 flex min-h-0 flex-col overflow-y-auto md:col-start-2 md:pr-[env(safe-area-inset-right,0px)]"
+    class="relative col-start-1 row-start-1 flex min-h-0 flex-col overflow-y-auto md:col-start-2 md:pr-[env(safe-area-inset-right,0px)]"
   >
     <TabsPanel value="map" keepMounted class="flex min-h-0 flex-1 flex-col">
-      {#if tab === 'map'}
-        {#if water.load === 'failed'}
-          <section aria-labelledby="map-title">
-            <h1 id="map-title" class="sr-only">Map</h1>
-            <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
-          </section>
-        {:else if water.load === 'ready'}
-          <MapTab
-            {gear}
-            past={water.past}
-            fix={readiness.fix}
-            lastFix={readiness.lastFix}
-            courseDeg={watch.courseDeg}
-            compass={$compass}
-            compassShown={compassSupported()}
-            oncompass={toggleCompass}
-            bind:camera
-            bind:filter={mapFilter}
-            show={showOnMap}
-            bind:selected={
-              () => mapSelection?.id ?? null,
-              (id) => {
-                if (id === null) clearMapSelection();
-              }
+      {#if water.load === 'ready' && (tab === 'map' || mapKept)}
+        <MapTab
+          {gear}
+          past={water.past}
+          fix={readiness.fix}
+          lastFix={readiness.lastFix}
+          courseDeg={watch.courseDeg}
+          compass={$compass}
+          compassShown={compassSupported()}
+          oncompass={toggleCompass}
+          bind:camera
+          bind:filter={mapFilter}
+          show={showOnMap}
+          bind:selected={
+            () => mapSelection?.id ?? null,
+            (id) => {
+              if (id === null) clearMapSelection();
             }
-            onshown={() => {
-              showOnMap = null;
-            }}
-            onopen={(dropId: string, returnFocus: () => HTMLElement | null) => {
-              showSheet({ dropId, from: 'map', returnFocus });
-            }}
-            newest={water.notice?.offer.action === 'undo-drop'
-              ? water.notice.offer.dropId
-              : null}
-          />
-        {:else}
-          <section
-            aria-labelledby="map-title"
-            class="mx-auto w-full max-w-2xl px-4 pt-5"
-          >
-            <h1 id="map-title" class="sr-only">Map</h1>
-            <p class="text-base text-muted-foreground">Loading trip</p>
-          </section>
-        {/if}
+          }
+          onshown={() => {
+            showOnMap = null;
+          }}
+          onopen={(dropId: string, returnFocus: () => HTMLElement | null) => {
+            showSheet({ dropId, from: 'map', returnFocus });
+          }}
+          newest={water.notice?.offer.action === 'undo-drop'
+            ? water.notice.offer.dropId
+            : null}
+          ongear={() =>
+            void switchTo('gear').then(() => {
+              gearHeading?.focus();
+            })}
+          active={tab === 'map'}
+        />
+      {:else if tab === 'map' && water.load === 'failed'}
+        <section aria-labelledby="map-title">
+          <h1 id="map-title" class="sr-only">Map</h1>
+          <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
+        </section>
+      {:else if tab === 'map'}
+        <section
+          aria-labelledby="map-title"
+          class="mx-auto w-full max-w-2xl px-4 pt-5"
+        >
+          <h1 id="map-title" class="sr-only">Map</h1>
+          <p class="text-base text-muted-foreground">Loading trip</p>
+        </section>
       {/if}
     </TabsPanel>
     <TabsPanel value="gear" keepMounted class="flex min-h-0 flex-1 flex-col">
@@ -593,11 +607,8 @@
           compass={$compass}
           onopen={opensFrom('list')}
           onprepare={openPrepare}
-          onprepared={rememberSetup}
           active={tab === 'gear'}
           {roster}
-          {suggestions}
-          prior={nextPrior}
           canEnd={!busy}
           onend={() => {
             endOpen = true;
@@ -735,6 +746,7 @@
               finding={(water.notice !== null || water.unsaved.length > 0) &&
                 readiness.status.kind === 'finding'}
               busy={water.placementBlocked(board.selected?.code)}
+              pending={water.pending !== null}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
                 prepareButton = element;
               })}
@@ -869,6 +881,12 @@
   open={stepsOpen}
   onclose={() => {
     stepsOpen = false;
+  }}
+  onretry={() => {
+    stepsOpen = false;
+    void watch.retry().then((outcome) => {
+      if (outcome === 'needs-fresh-page' && reloadSafe()) location.reload();
+    });
   }}
   returnFocus={() => (stepsOpener?.isConnected ? stepsOpener : restingFocus())}
 />

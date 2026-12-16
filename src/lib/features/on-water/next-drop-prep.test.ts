@@ -8,7 +8,7 @@ import {
   setupOf,
   setupSummary
 } from './next-drop-prep';
-it('chooses the latest batch prep or latest actual drop when meaningful and preserves explicit zero depth', () => {
+it('chooses the latest prepared setup or latest actual drop when meaningful and preserves explicit zero depth', () => {
   const dropSetup = latestDropSetup([
     {
       drops: [
@@ -25,15 +25,15 @@ it('chooses the latest batch prep or latest actual drop when meaningful and pres
     'Herring · 0\u00a0ft'
   );
 
-  const batch = {
+  const prepared = {
     setup: setupOf({ bait: '  Mackerel ', depthFt: 140 }),
     at: 250
   };
-  expect(priorSetup(batch, dropSetup)).toEqual({
+  expect(priorSetup(prepared, dropSetup)).toEqual({
     bait: 'Mackerel',
     depthFt: 140
   });
-  expect(priorSetup({ setup: batch.setup, at: 150 }, dropSetup)).toEqual({
+  expect(priorSetup({ setup: prepared.setup, at: 150 }, dropSetup)).toEqual({
     bait: 'Herring',
     depthFt: 0
   });
@@ -46,7 +46,7 @@ it('chooses the latest batch prep or latest actual drop when meaningful and pres
       ]
     }
   ]);
-  expect(priorSetup(batch, blankDrop)).toBeNull();
+  expect(priorSetup(prepared, blankDrop)).toBeNull();
 });
 
 it('applies only prior bait and depth without touching label, notes, or omitted fields', () => {

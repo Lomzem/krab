@@ -1,5 +1,6 @@
 import type { Box, MapPlace } from '#lib/features/map/index.js';
 import type { Day, Kind } from '#lib/features/trip/index.js';
+import type { LatLon } from '#lib/shared/lat-lon.js';
 
 export type Layer = 'in-water' | 'collected' | 'past';
 
@@ -176,5 +177,43 @@ export const chipBoxes = (
       up: Math.max(height / 2 + SLACK + MARK_REACH, TAP_HALF),
       down: Math.max(height / 2 + SLACK, TAP_HALF)
     })
+  };
+};
+
+type Placed = ChipFace & { id: string; at: LatLon; time: string | null };
+
+const markShape = (mark: ChipFace['mark']) => {
+  if (mark === null) return 'none';
+  return typeof mark === 'string'
+    ? `name ${String(nameWidth(mark))}`
+    : `number ${String(digits(mark))}`;
+};
+
+const footprintOf = (item: Placed) =>
+  [
+    item.id,
+    item.at.lat,
+    item.at.lon,
+    item.layer,
+    markShape(item.mark),
+    item.day ? digits(item.day.number) : 0,
+    item.uncollected,
+    item.time === null ? -1 : item.time.length
+  ].join(' ');
+
+export const chipPlaces = () => {
+  let shape: string | null = null;
+  let places: MapPlace[] = [];
+  return (items: readonly Placed[]): MapPlace[] => {
+    const next = items.map(footprintOf).join('\n');
+    if (next === shape) return places;
+    shape = next;
+    places = items.map((item) => ({
+      id: item.id,
+      at: item.at,
+      priority: LAYER_PRIORITY[item.layer],
+      ...chipBoxes(item, item.time)
+    }));
+    return places;
   };
 };

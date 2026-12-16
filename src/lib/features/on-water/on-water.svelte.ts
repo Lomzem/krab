@@ -21,7 +21,7 @@ import {
   type TripSync
 } from '#lib/features/trip/index.js';
 import { setupSummary, type PrepSetup } from './next-drop-prep';
-import { NextDrop } from './next-drop.svelte';
+import { NextDrop, type SetupReceipt } from './next-drop.svelte';
 import { GearRoster } from './roster.svelte';
 
 type DropFailure = Effect.Error<DropAttempt['result']>;
@@ -215,15 +215,15 @@ export class OnWater {
   dropAgain(dropId: string) {
     const found = this.trip && findDrop([this.trip], dropId);
     if (!found) return Promise.resolve(false);
-    const repeat = this.roster.repeatFor(found.gear);
+    const repeat = this.roster.repeatFor(found.gear, found.drop);
     if (!repeat) return Promise.resolve(false);
     const { code, kind } = found.gear;
-    const { details } = repeat;
+    const { details, setup } = repeat;
     return this.#place(
       { again: dropId, code, details },
       kind,
       gearName(found.gear),
-      details ?? found.drop
+      setup ?? undefined
     );
   }
 
@@ -338,16 +338,20 @@ export class OnWater {
   }
 
   #placed(placed: PlacedDrop, target: DropTarget) {
-    const saved = this.next.placed(target.details, placed.drop.id, target.code);
-    this.#sayDrop(droppedText(placed), saved, {
+    const receipt = this.next.placed(
+      target.details,
+      placed.drop.id,
+      target.code
+    );
+    this.#sayDrop(droppedText(placed), receipt, {
       action: 'undo-drop',
       dropId: placed.drop.id,
       name: placed.name
     });
   }
 
-  #sayDrop(text: string, setupSaved: boolean, offer?: Offer) {
-    this.#say(setupSaved ? text : `${text}, setup not saved`, offer);
+  #sayDrop(text: string, receipt: SetupReceipt, offer?: Offer) {
+    this.#say(receipt.setupSaved ? text : `${text}, setup not saved`, offer);
   }
 
   saving(dropId: string) {
@@ -389,8 +393,8 @@ export class OnWater {
         this.#say(`Couldn't undo, ${undo.name} changed`);
         return true;
       }
-      const saved = this.next.undone(undo.dropId, found?.gear.code);
-      this.#sayDrop(`${undo.name} removed`, saved);
+      const receipt = this.next.undone(undo.dropId, found?.gear.code);
+      this.#sayDrop(`${undo.name} removed`, receipt);
       return true;
     }
     const restored = await resultOf(this.#book.restoreDrop(undo.deletion));

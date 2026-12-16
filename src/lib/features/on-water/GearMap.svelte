@@ -1,9 +1,8 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import {
     loadChartMap,
     type Camera,
-    type MapPlace,
     type MyPosition,
     type Spot
   } from '#lib/features/map/index.js';
@@ -17,7 +16,7 @@
   } from './gear-here';
   import GroupPin from './GroupPin.svelte';
   import PinChip from './PinChip.svelte';
-  import { chipBoxes, LAYER_PRIORITY, pinItems } from './pin-chip';
+  import { chipPlaces, pinItems } from './pin-chip';
 
   type ReturnFocus = () => HTMLElement | null;
 
@@ -35,8 +34,10 @@
     keepClear = null,
     fitLabel,
     controls,
+    failure,
     status = null,
-    frame
+    frame,
+    active = true
   }: {
     items: MapItem[];
     itemOf?: (id: string) => HereItem[];
@@ -51,8 +52,10 @@
     keepClear?: string | null;
     fitLabel?: string;
     controls?: Snippet;
+    failure?: Snippet;
     status?: string | null;
     frame?: Snippet<[map: Snippet]>;
+    active?: boolean;
   } = $props();
 
   let chart = $state<{
@@ -60,16 +63,25 @@
     canvas: () => HTMLElement | null;
   }>();
 
-  const pins = $derived(pinItems(items));
+  let heldItems = untrack(() => items);
+  let heldMe = untrack(() => me);
+  let heldHeading = untrack(() => headingDeg);
+  const shownItems = $derived.by(() => {
+    if (active) heldItems = items;
+    return heldItems;
+  });
+  const shownMe = $derived.by(() => {
+    if (active) heldMe = me;
+    return heldMe;
+  });
+  const shownHeading = $derived.by(() => {
+    if (active) heldHeading = headingDeg;
+    return heldHeading;
+  });
+  const pins = $derived(pinItems(shownItems));
   const byId = $derived(new Map(pins.map((item) => [item.id, item])));
-  const places = $derived(
-    pins.map((item): MapPlace => ({
-      id: item.id,
-      at: item.at,
-      priority: LAYER_PRIORITY[item.layer],
-      ...chipBoxes(item, item.time)
-    }))
-  );
+  const placesOf = chipPlaces();
+  const places = $derived(placesOf(pins));
 
   const itemsOf = (ids: readonly string[]) =>
     ids.flatMap((id) => {
@@ -131,9 +143,9 @@
       bind:this={chart}
       bind:camera
       {places}
-      {me}
+      me={shownMe}
       {locate}
-      {headingDeg}
+      headingDeg={shownHeading}
       {show}
       bind:selected={selectedId}
       keepSelectionOnPan={selectedId !== null &&
@@ -142,8 +154,10 @@
       {keepClear}
       {fitLabel}
       {controls}
+      {failure}
       {status}
       {label}
+      {active}
       onactivate={activate}
     >
       {#snippet face(spot: Spot, selected: boolean)}

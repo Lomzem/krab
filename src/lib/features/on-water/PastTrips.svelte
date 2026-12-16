@@ -8,6 +8,7 @@
   import {
     collectedCount,
     dayGroups,
+    dropState,
     isInWater,
     pastGear,
     pastTripSummaries,
@@ -85,6 +86,9 @@
   );
   const allTrips = $derived(active ? [active, ...past] : past);
   const summaries = $derived(pastTripSummaries(past));
+  const TRIPS_SHOWN = 25;
+  let tripsShown = $state(TRIPS_SHOWN);
+  const listed = $derived(summaries.slice(0, tripsShown));
   const summaryById = $derived(
     new Map(summaries.map((item) => [item.trip.id, item]))
   );
@@ -129,12 +133,26 @@
 
   const backToList = async () => {
     const from = selected;
+    const index = summaries.findIndex((item) => item.trip.id === from);
+    if (index >= tripsShown) tripsShown = index + 1;
     selected = null;
     await tick();
     const row = from
       ? list?.querySelector<HTMLElement>(`[data-trip="${from}"]`)
       : null;
     (row ?? heading())?.focus();
+  };
+
+  const showMoreTrips = async () => {
+    const next = summaries.at(tripsShown);
+    tripsShown += TRIPS_SHOWN;
+    await tick();
+    if (next)
+      list
+        ?.querySelector<HTMLElement>(
+          `[data-trip="${CSS.escape(next.trip.id)}"]`
+        )
+        ?.focus();
   };
 
   const keepTrip = () => {
@@ -176,10 +194,12 @@
 
   const pinDetails = (row: PastDropRow) =>
     [row.day?.text, row.status].filter((part): part is string => Boolean(part));
-  const rowState = ({ drop }: PastDropRow) => {
-    if (isInWater(drop)) return 'uncollected';
-    return drop.liftedAt === undefined ? 'collected' : 'aboard';
-  };
+  const ROW_STATE = {
+    'in-water': 'uncollected',
+    aboard: 'aboard',
+    collected: 'collected'
+  } as const;
+  const rowState = ({ drop }: PastDropRow) => ROW_STATE[dropState(drop)];
 
   const mapItems = $derived(
     rows.flatMap((row): MapItem[] =>
@@ -442,7 +462,7 @@
         <ListTotal count={collected} label="collected" />
       </div>
       <ul bind:this={list} class={listClass}>
-        {#each summaries as item (item.trip.id)}
+        {#each listed as item (item.trip.id)}
           <li>
             <Button
               class="flex min-h-18 w-full touch-manipulation items-center gap-3 px-4 py-4 text-left [overflow-wrap:anywhere] hover:bg-muted active:bg-secondary {FOCUS_INSET} {PRESS}"
@@ -464,6 +484,13 @@
           </li>
         {/each}
       </ul>
+      {#if summaries.length > listed.length}
+        <UiButton
+          size="compact"
+          class="mt-3 w-full"
+          onclick={() => void showMoreTrips()}>Show more</UiButton
+        >
+      {/if}
     {/if}
   </section>
 {/if}

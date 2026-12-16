@@ -20,6 +20,82 @@ export const baitLabel = (text: string) => text.trim().replace(/\s+/g, ' ');
 export const baitKey = (text: string) =>
   baitLabel(text.normalize('NFC')).toLowerCase();
 
+type Placement = {
+  id: string;
+  placedAt: number;
+  bait: string;
+  depthFt: number | null;
+  moved: boolean;
+};
+
+type Rank = { placedAt: number; id: string; trip: number; order: number };
+
+type Ranked<T> = Omit<Rank, 'trip'> & T;
+
+type Summary = {
+  placements: readonly Placement[];
+  baits: ReadonlyMap<string, Ranked<BaitChoice>>;
+  depths: readonly Ranked<{ depth: number }>[];
+};
+
+const summaries = new WeakMap<SetupSource, Summary>();
+
+const latestFirst = (a: Placement, b: Placement) =>
+  b.placedAt - a.placedAt || (a.id < b.id ? -1 : Number(a.id > b.id));
+
+const before = (a: Rank, b: Rank) => {
+  if (a.placedAt !== b.placedAt) return a.placedAt > b.placedAt;
+  if (a.id !== b.id) return a.id < b.id;
+  return a.trip < b.trip || (a.trip === b.trip && a.order < b.order);
+};
+
+const byRank = (a: Rank, b: Rank) => {
+  if (before(a, b)) return -1;
+  return before(b, a) ? 1 : 0;
+};
+
+const placementsOf = (trip: SetupSource) => {
+  const placements: Placement[] = [];
+  for (const { id, placedAt, bait, depthFt, moves } of trip.drops) {
+    placements.push({ id, placedAt, bait, depthFt, moved: false });
+    for (const move of moves ?? []) {
+      placements.push({
+        id,
+        placedAt: move.placedAt,
+        bait: move.bait ?? '',
+        depthFt: move.depthFt ?? null,
+        moved: true
+      });
+    }
+  }
+  return placements.sort(latestFirst);
+};
+
+const savedDepth = (depth: number | null): depth is number =>
+  depth !== null && validDepth(depth);
+
+const summaryOf = (trip: SetupSource): Summary => {
+  const cached = summaries.get(trip);
+  if (cached) return cached;
+  const placements = placementsOf(trip);
+  const baits = new Map<string, Ranked<BaitChoice>>();
+  const depths: Ranked<{ depth: number }>[] = [];
+  for (const [order, { id, placedAt, bait, depthFt }] of placements.entries()) {
+    const key = baitKey(bait);
+    if (key !== '' && !baits.has(key))
+      baits.set(key, { key, label: baitLabel(bait), id, placedAt, order });
+    if (
+      depths.length < 2 &&
+      savedDepth(depthFt) &&
+      !depths.some(({ depth }) => depth === depthFt)
+    )
+      depths.push({ depth: depthFt, id, placedAt, order });
+  }
+  const summary = { placements, baits, depths };
+  summaries.set(trip, summary);
+  return summary;
+};
+
 export const setupChoices = (
   trips: readonly SetupSource[],
   editedTripId: string,
@@ -33,41 +109,38 @@ export const setupChoices = (
     if (key !== '' && !baits.has(key)) {
       baits.set(key, { key, label: baitLabel(bait) });
     }
-    if (depths.size < 2 && depth !== null && validDepth(depth))
-      depths.add(depth);
+    if (depths.size < 2 && savedDepth(depth)) depths.add(depth);
   };
   for (const { bait, depthFt } of prepared) add(bait, depthFt);
-  const placements = [];
-  for (const trip of trips) {
-    const edited = trip.id === editedTripId;
-    for (const { id, placedAt, bait, depthFt, moves } of trip.drops) {
-      placements.push({
-        id,
-        edited,
-        placedAt,
-        bait,
-        depthFt: edited && id === editedDropId ? null : depthFt
-      });
-      for (const move of moves ?? []) {
-        placements.push({
-          id,
-          edited,
-          placedAt: move.placedAt,
-          bait: move.bait ?? '',
-          depthFt: move.depthFt ?? null
-        });
-      }
+  const edited = trips.filter(({ id }) => id === editedTripId);
+  const editedPlacements =
+    edited.length === 1
+      ? summaryOf(edited[0]).placements
+      : edited.flatMap((trip) => summaryOf(trip).placements).sort(latestFirst);
+  for (const { id, bait, depthFt, moved } of editedPlacements)
+    add(bait, !moved && id === editedDropId ? null : depthFt);
+  const winners = new Map<string, Rank & BaitChoice>();
+  const candidates: (Rank & { depth: number })[] = [];
+  for (const [index, trip] of trips.entries()) {
+    if (trip.id === editedTripId) continue;
+    const summary = summaryOf(trip);
+    for (const [key, choice] of summary.baits) {
+      if (baits.has(key)) continue;
+      const ranked = { ...choice, trip: index };
+      const seen = winners.get(key);
+      if (!seen || before(ranked, seen)) winners.set(key, ranked);
     }
+    for (const depth of summary.depths)
+      candidates.push({ ...depth, trip: index });
   }
-  placements.sort(
-    (a, b) =>
-      Number(b.edited) - Number(a.edited) ||
-      b.placedAt - a.placedAt ||
-      (a.id < b.id ? -1 : Number(a.id > b.id))
-  );
-  for (const { bait, depthFt } of placements) add(bait, depthFt);
+  for (const { key, label } of [...winners.values()].sort(byRank))
+    baits.set(key, { key, label });
+  for (const { depth } of candidates.sort(byRank))
+    if (depths.size < 2) depths.add(depth);
   return { baits: [...baits.values()], depths: [...depths] };
 };
+
+const MOST_SHOWN = 50;
 
 export const baitMatches = (
   choices: readonly BaitChoice[],
@@ -75,11 +148,18 @@ export const baitMatches = (
   filtering: boolean
 ) => {
   const typed = baitKey(bait);
-  return choices.filter(({ key, label }) =>
-    key === typed
-      ? filtering && label !== bait
-      : !filtering || key.includes(typed)
-  );
+  const shown: BaitChoice[] = [];
+  for (const choice of choices) {
+    if (shown.length === MOST_SHOWN) break;
+    const { key, label } = choice;
+    if (
+      key === typed
+        ? filtering && label !== bait
+        : !filtering || key.includes(typed)
+    )
+      shown.push(choice);
+  }
+  return shown;
 };
 
 export const savedBait = (

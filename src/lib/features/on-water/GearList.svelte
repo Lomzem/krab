@@ -20,12 +20,9 @@
     type GearRow
   } from '#lib/features/trip/index.js';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
-  import type { SetupChoices } from './setup-options';
-  import BatchPrepare from './BatchPrepare.svelte';
   import Confirm from './Confirm.svelte';
   import { PROBLEM } from './controls';
   import GearForm from './GearForm.svelte';
-  import type { PrepSetup } from './next-drop-prep';
   import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
   import ListTotal from './ListTotal.svelte';
@@ -43,11 +40,8 @@
     compass,
     onopen,
     onprepare,
-    onprepared,
     active,
     roster,
-    suggestions,
-    prior,
     canEnd,
     onend,
     endedUncollected,
@@ -60,11 +54,8 @@
     compass: CompassState;
     onopen: (dropId: string, opener: HTMLElement) => void;
     onprepare: (item: RosterGear, opener: HTMLElement) => void;
-    onprepared: (setup: PrepSetup) => void;
     active: boolean;
     roster: GearRoster;
-    suggestions: SetupChoices;
-    prior: PrepSetup | null;
     canEnd: boolean;
     onend: () => void;
     endedUncollected: number | null;
@@ -121,7 +112,35 @@
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
-  const collectedByDay = $derived(dayGroups(collected));
+  const COLLECTED_SHOWN = 20;
+  let collectedExpanded = $state(false);
+  const matchingCollected = $derived(
+    filter === 'all' ? collected.filter((row) => matches(row.name)) : []
+  );
+  const collectedCut = $derived(
+    !collectedExpanded && !search && matchingCollected.length > COLLECTED_SHOWN
+  );
+  const shownCollected = $derived(
+    collectedCut
+      ? matchingCollected.slice(0, COLLECTED_SHOWN)
+      : matchingCollected
+  );
+  const collectedByDay = $derived(dayGroups(shownCollected));
+  const searchable = $derived(
+    board.configured
+      ? board.slots.length >= 8
+      : board.extraInWater.length +
+          (gear?.aboard.length ?? 0) +
+          collected.length >=
+          10
+  );
+  const nothingMatches = $derived(
+    (board.configured || Boolean(search)) &&
+      slots.length === 0 &&
+      extras.length === 0 &&
+      aboard.length === 0 &&
+      matchingCollected.length === 0
+  );
   const soakNumbers = $derived.by(() => {
     const numbers = new SvelteMap<string, number>();
     const groups = Map.groupBy(collected, (row) => gearCodeKey(row.name));
@@ -177,6 +196,22 @@
         .querySelector<HTMLElement>(`[data-roster-code="${CSS.escape(code)}"]`)
         ?.focus();
     else document.getElementById('add-gear')?.focus();
+  };
+
+  const showMoreCollected = async () => {
+    const next = matchingCollected.at(COLLECTED_SHOWN);
+    collectedExpanded = true;
+    await tick();
+    if (next)
+      document
+        .querySelector<HTMLElement>(`[data-drop="${CSS.escape(next.drop.id)}"]`)
+        ?.focus();
+  };
+
+  const clearSearch = async () => {
+    search = null;
+    await tick();
+    document.getElementById('gear-search-toggle')?.focus();
   };
 
   const pauseEdit = () => {
@@ -420,8 +455,9 @@
       </h1>
       {#if !empty}
         <div class="ml-auto flex flex-wrap gap-1">
-          {#if board.slots.length >= 8 || search !== null}
+          {#if searchable || search !== null}
             <Button
+              id="gear-search-toggle"
               class="min-h-11 rounded-control px-2 text-sm font-semibold text-primary-ink {FOCUS}"
               aria-expanded={search !== null}
               onclick={() => {
@@ -479,18 +515,8 @@
       </div>
     {/if}
     {#if !empty}
-      <div class="my-2 flex flex-wrap items-center gap-2">
-        {#if available >= 2}
-          <BatchPrepare
-            {roster}
-            {board}
-            {gear}
-            {suggestions}
-            {prior}
-            {onprepared}
-          />
-        {/if}
-        {#if gear}
+      {#if gear}
+        <div class="my-2 flex flex-wrap items-center gap-2">
           {#if !board.configured}
             <ListTotal
               count={gear.inWater.length}
@@ -514,18 +540,19 @@
               if (canEnd) onend();
             }}>End trip</UiButton
           >
-        {/if}
-      </div>
+        </div>
+      {/if}
+      {#if search !== null}
+        <UiInput
+          id="gear-search"
+          class="mt-2 block"
+          aria-label="Search gear"
+          placeholder="Search gear"
+          bind:value={search}
+          autocomplete="off"
+        />
+      {/if}
       {#if board.configured}
-        {#if search !== null}
-          <UiInput
-            id="gear-search"
-            aria-label="Search gear"
-            placeholder="Search gear"
-            bind:value={search}
-            autocomplete="off"
-          />
-        {/if}
         <div
           role="group"
           aria-label="Gear status"
@@ -544,11 +571,18 @@
             </Button>
           {/each}
         </div>
-        {#if slots.length === 0 && extras.length === 0 && aboard.length === 0}
-          <p class="py-6 text-center text-base text-muted-foreground">
-            No matching gear
-          </p>
-        {/if}
+      {/if}
+      {#if nothingMatches}
+        <div
+          class="flex flex-col items-center gap-2 py-6 text-base text-muted-foreground"
+        >
+          <p>No matching gear</p>
+          {#if search}
+            <UiButton size="compact" onclick={() => void clearSearch()}
+              >Clear search</UiButton
+            >
+          {/if}
+        </div>
       {/if}
       {#if slots.length}
         <ul aria-label="My gear" class={listClass}>
@@ -602,12 +636,12 @@
           <h2 id="aboard-title" class={groupClass}>Aboard</h2>
           <ul class={listClass}>
             {#each aboard as row (row.drop.id)}
-              {@const repeat = roster.repeatFor(row.gear)}
+              {@const repeat = roster.repeatFor(row.gear, row.drop)}
               <GearListRow
                 name={row.name}
                 kind={row.gear.kind}
                 drop={row.drop}
-                prepared={repeat?.summary}
+                prepared={repeat?.details && repeat.summary}
                 state="aboard"
                 onopen={(opener) => {
                   onopen(row.drop.id, opener);
@@ -627,7 +661,7 @@
           </ul>
         </section>
       {/if}
-      {#if collected.length > 0 && filter === 'all' && !search}
+      {#if shownCollected.length > 0}
         <section aria-labelledby="collected-title" class="mt-6">
           <h2 id="collected-title" class={groupClass}>
             Collected
@@ -651,8 +685,15 @@
               {@render collectedRows(group.rows)}
             </section>
           {:else}
-            {@render collectedRows(collected)}
+            {@render collectedRows(shownCollected)}
           {/each}
+          {#if collectedCut}
+            <UiButton
+              size="compact"
+              class="mt-3 w-full"
+              onclick={() => void showMoreCollected()}>Show more</UiButton
+            >
+          {/if}
         </section>
       {/if}
     {/if}

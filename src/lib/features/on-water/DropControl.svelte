@@ -21,6 +21,7 @@
     denied,
     finding = false,
     busy = false,
+    pending = false,
     ondrop,
     onprepare,
     onselect,
@@ -33,6 +34,7 @@
     denied: boolean;
     finding?: boolean;
     busy?: boolean;
+    pending?: boolean;
     ondrop: () => void;
     onprepare: () => void;
     onselect: (code: string) => boolean;
@@ -125,7 +127,6 @@
                 ? revealSelection
                 : undefined}
               value={item.code}
-              aria-label={itemReady ? `${item.code}, ready` : item.code}
               class={[
                 'relative flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]:px-0.5 @max-[13rem]:text-sm',
                 FOCUS_INSET,
@@ -138,8 +139,11 @@
                 ><GearIcon kind={item.kind} size={16} /></span
               >
               <bdi
+                aria-hidden="true"
                 class="truncate @max-[13rem]:[overflow-wrap:anywhere] @max-[13rem]:whitespace-normal"
                 >{marks.get(item.code)}</bdi
+              ><span class="sr-only"
+                >{itemReady ? `${item.code}, ready` : item.code}</span
               >
               {#if itemReady}
                 <span
@@ -204,9 +208,11 @@
       <Button
         {@attach attachButton}
         aria-disabled={busy || undefined}
+        aria-busy={pending || undefined}
+        data-pending={pending || undefined}
         aria-describedby={summary ? 'drop-summary' : undefined}
         class={[
-          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-xl bg-action px-3 py-1.5 text-title leading-tight font-bold text-action-foreground shadow-xs active:brightness-95 aria-disabled:opacity-60 @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
+          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-xl bg-action px-3 py-1.5 text-title leading-tight font-bold text-action-foreground shadow-xs active:brightness-95 aria-disabled:opacity-60 data-pending:cursor-progress data-pending:opacity-100 motion-safe:data-pending:animate-pulse @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
           FOCUS,
           PRESS,
           selected

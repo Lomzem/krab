@@ -376,7 +376,7 @@ test('a Street style still loading when the map reconnects or the Map tab closes
   await expect(anyOutage(page)).toHaveCount(0);
 });
 
-test('the screen tabs take one Tab stop, arrow keys only move focus between them, and the map loads nothing until Enter or Space opens Map', async ({
+test('the screen tabs take one Tab stop, arrow keys only move focus between them, and the map stays hidden and loads nothing until Enter or Space opens Map', async ({
   context,
   page
 }) => {
@@ -389,10 +389,7 @@ test('the screen tabs take one Tab stop, arrow keys only move focus between them
       .getByRole('tab', { name, exact: true });
   const panel = (name: string) =>
     page.getByRole('tabpanel', { name, exact: true });
-  const mapView = page.getByRole('region', {
-    name: 'Map view',
-    includeHidden: true
-  });
+  const mapView = page.getByRole('region', { name: 'Map view' });
   const focusedTabs = page.locator('[role="tab"]:focus');
   await dropPotAndOpenMap(page);
   await expect(potOnMap(page)).toBeVisible();
@@ -436,8 +433,8 @@ test('the screen tabs take one Tab stop, arrow keys only move focus between them
   await page.keyboard.press('Enter');
   await expect(screenTab('Map')).toHaveAttribute('aria-selected', 'true');
   await expect(panel('Map')).toBeVisible();
+  await expect(mapView).toBeVisible();
   await expect(potOnMap(page)).toBeVisible();
-  await expect.poll(() => streetTiles().length).toBeGreaterThan(tilesBefore);
 });
 
 test('a Street style that has not arrived after 10 seconds is cancelled and says the map cannot load right now, with gear and my position still shown', async ({
@@ -2480,8 +2477,12 @@ test('when the map cannot start, Show on map leaves no pending show, so a gear s
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await expect(page.getByText("This phone can't show maps")).toBeVisible();
+  await page.getByRole('button', { name: 'Show gear list' }).click();
+  await expect(gearTab).toHaveAttribute('aria-selected', 'true');
+  await expect(
+    page.getByRole('heading', { name: 'Gear', level: 1 })
+  ).toBeFocused();
 
-  await gearTab.click();
   await pot1.click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
   await expect(sheet).toHaveCount(0);
@@ -2494,4 +2495,144 @@ test('when the map cannot start, Show on map leaves no pending show, so a gear s
   await sheet.getByRole('button', { name: 'Close' }).click();
   await expect(sheet).toHaveCount(0);
   await expect(pot1).toBeFocused();
+});
+
+test('a map left for Gear changes nothing while hidden, and shows my newest position as Map opens again', async ({
+  page
+}) => {
+  const gearRowName = () =>
+    page
+      .getByRole('main')
+      .getByRole('button')
+      .filter({ hasText: 'Pot 1' })
+      .textContent();
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await dropAt(page, 1);
+  await expect(potOnMap(page)).toBeVisible();
+  await expect(myPosition(page)).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page
+    .locator('[role="tabpanel"][hidden] .chart-map')
+    .evaluate((hidden) => {
+      const seen = window as unknown as { mapChanges: number };
+      seen.mapChanges = 0;
+      new MutationObserver((records) => {
+        seen.mapChanges += records.length;
+      }).observe(hidden, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true
+      });
+    });
+  const before = await gearRowName();
+  for (const north of [0.0004, 0.0008, 0.0012]) {
+    await deliverFix(page, {
+      latitude: MADE_UP_SEA.latitude + north,
+      longitude: MADE_UP_SEA.longitude
+    });
+  }
+  await expect.poll(gearRowName).not.toBe(before);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { mapChanges: number }).mapChanges
+    )
+  ).toBe(0);
+
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await expect
+    .poll(async () => {
+      const [me, pot] = await Promise.all([
+        boxOf(myPosition(page)),
+        boxOf(potOnMap(page))
+      ]);
+      return pot.y - me.y;
+    })
+    .toBeGreaterThan(20);
+});
+
+test('a map whose graphics context is lost and restored keeps drawing gear that still opens, with no page error', async ({
+  page
+}) => {
+  const errors: Error[] = [];
+  page.on('pageerror', (error) => errors.push(error));
+  await dropPotAndOpenMap(page);
+  await expect(potOnMap(page)).toBeVisible();
+  const restored = await page
+    .locator('.maplibregl-canvas')
+    .evaluate(async (canvas) => {
+      if (!(canvas instanceof HTMLCanvasElement)) return false;
+      const context = canvas.getContext('webgl2') ?? canvas.getContext('webgl');
+      const lose = context?.getExtension('WEBGL_lose_context');
+      if (!lose) return false;
+      const back = new Promise((resolve) => {
+        canvas.addEventListener('webglcontextrestored', resolve, {
+          once: true
+        });
+      });
+      lose.loseContext();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      lose.restoreContext();
+      await back;
+      return true;
+    });
+  expect(restored).toBe(true);
+
+  const view = mapArea(page).getByRole('region', { name: 'Map view' });
+  const before = await boxOf(potOnMap(page));
+  await view.press('ArrowLeft');
+  await expect
+    .poll(async () => (await boxOf(potOnMap(page))).x)
+    .not.toBe(before.x);
+  await expect(mapArea(page)).not.toContainText("This phone can't show maps");
+  await potOnMap(page).click();
+  await expect(
+    page.getByRole('dialog').getByRole('heading', { name: 'Pot 1' })
+  ).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test('a map whose graphics context is lost and never restored falls back to the gear list after five seconds', async ({
+  page
+}) => {
+  await dropPotAndOpenMap(page);
+  await expect(potOnMap(page)).toBeVisible();
+  const lost = await page.locator('.maplibregl-canvas').evaluate((canvas) => {
+    if (!(canvas instanceof HTMLCanvasElement)) return false;
+    const context = canvas.getContext('webgl2') ?? canvas.getContext('webgl');
+    const lose = context?.getExtension('WEBGL_lose_context');
+    if (!lose) return false;
+    lose.loseContext();
+    return true;
+  });
+  expect(lost).toBe(true);
+  const fallback = mapArea(page).getByText("This phone can't show maps");
+  await expect(fallback).toBeHidden();
+
+  await expect(fallback).toBeVisible({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Show gear list' }).click();
+  await expect(
+    page.getByRole('tab', { name: 'Gear', exact: true })
+  ).toHaveAttribute('aria-selected', 'true');
+});
+
+test('with the map kept behind Gear and Past trips, every screen passes the accessibility checks and the hidden map stays out of reach', async ({
+  page
+}) => {
+  await dropPotAndOpenMap(page);
+  await expect(potOnMap(page)).toBeVisible();
+  await expectAccessibleInBothThemes(page);
+  for (const name of ['Gear', 'Past trips', 'Map']) {
+    await page.getByRole('tab', { name, exact: true }).click();
+    await expect(
+      page.getByRole('tabpanel', { name, exact: true })
+    ).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Map view' })).toHaveCount(
+      name === 'Map' ? 1 : 0
+    );
+    await expectAccessibleInBothThemes(page);
+  }
 });

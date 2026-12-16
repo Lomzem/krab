@@ -4,6 +4,7 @@ import { CannotDropAgain } from './failures';
 import {
   dropCommand,
   gearName,
+  isActive,
   placeDrop,
   type DropCommand,
   type DropTarget
@@ -72,20 +73,23 @@ const settledAt = (positions: PositionSource, tapAt: number, now: number) => {
 const store = (
   storage: TripStorage,
   command: DropCommand,
-  where: Located
+  where: Located,
+  retrying = false
 ): Effect.Effect<PlacedDrop, DropNotSaved | CannotDropAgain> =>
   storage
-    .readModifyWrite((trips) =>
-      Result.map(placeDrop(trips, command, where), (placed) => ({
-        put: placed.isNew ? [placed.trip] : [],
-        remove: [],
-        result: {
-          trip: placed.trip,
-          drop: placed.drop,
-          name: gearName(placed.gear),
-          rough: roughness(placed.drop.position)
-        }
-      }))
+    .readModifyWrite(
+      (trips) =>
+        Result.map(placeDrop(trips, command, where), (placed) => ({
+          put: placed.isNew ? [placed.trip] : [],
+          remove: [],
+          result: {
+            trip: placed.trip,
+            drop: placed.drop,
+            name: gearName(placed.gear),
+            rough: roughness(placed.drop.position)
+          }
+        })),
+      retrying ? undefined : isActive
     )
     .pipe(
       Effect.tap(() => storage.requestPersistence),
@@ -95,7 +99,7 @@ const store = (
             cause,
             tapAt: command.tapAt,
             hasPosition: where.position !== null,
-            retry: Effect.suspend(() => store(storage, command, where))
+            retry: Effect.suspend(() => store(storage, command, where, true))
           })
         )
       )

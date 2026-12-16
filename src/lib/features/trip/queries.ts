@@ -1,7 +1,9 @@
 import {
   compassPoint,
+  dateInYear,
   distanceText,
   durationText,
+  fullDate,
   shortDateRange,
   shortTime
 } from './format';
@@ -96,7 +98,22 @@ const dayFilter = (
 
 type Projected = { drop: Drop; gear: Gear; name: string; day: Day | null };
 
+const zoneKey = (trip: Trip) => {
+  const year = new Date(trip.startedAt).getFullYear();
+  return [new Date(trip.startedAt), new Date(year, 0, 1), new Date(year, 6, 1)]
+    .map((at) => String(at.getTimezoneOffset()))
+    .join(' ');
+};
+
+const projections = new WeakMap<
+  Trip,
+  { rows: Projected[]; multiDay: boolean; zone: string }
+>();
+
 const projection = (trip: Trip) => {
+  const zone = zoneKey(trip);
+  const cached = projections.get(trip);
+  if (cached?.zone === zone) return cached;
   const gearById = new Map<string, Gear>();
   for (const gear of trip.gear) {
     if (!gearById.has(gear.id)) gearById.set(gear.id, gear);
@@ -109,7 +126,9 @@ const projection = (trip: Trip) => {
       ? [{ drop, gear, name: gearName(gear), day: dayFor(drop) }]
       : [];
   });
-  return { rows, multiDay };
+  const projected = { rows, multiDay, zone };
+  projections.set(trip, projected);
+  return projected;
 };
 
 export type GearRow = {
@@ -162,6 +181,13 @@ const byDistance = (a: GearRow, b: GearRow) =>
   (a.direction?.feet ?? Number.POSITIVE_INFINITY) -
   (b.direction?.feet ?? Number.POSITIVE_INFINITY);
 
+export type DropState = 'in-water' | 'aboard' | 'collected';
+
+export const dropState = (drop: Drop): DropState => {
+  if (drop.liftedAt !== undefined) return 'aboard';
+  return isInWater(drop) ? 'in-water' : 'collected';
+};
+
 export const inWaterCount = (trip: Trip) => trip.drops.filter(isInWater).length;
 
 export const collectedCount = (trip: Trip) =>
@@ -205,28 +231,17 @@ export type ActiveGear = {
   multiDay: boolean;
 };
 
-export const activeGear = (
-  trip: Trip,
-  from: LatLon | null,
-  at: number,
-  days: DaySelection
-): ActiveGear => {
-  const { rows, multiDay } = projection(trip);
-  const inWater = rows
-    .flatMap(({ drop, ...row }): GearRow[] =>
-      isInWater(drop)
-        ? [
-            {
-              ...row,
-              drop,
-              direction: directionTo(from, drop),
-              rough: roughness(drop.position),
-              timeInWater: timeInWater(drop, at)
-            }
-          ]
-        : []
-    )
-    .sort(byDistance);
+type Standing = Pick<
+  ActiveGear,
+  'aboard' | 'collected' | 'counts' | 'collectedCount' | 'multiDay'
+> & { wet: Projected[] };
+
+const standings = new WeakMap<Trip, { standing: Standing; zone: string }>();
+
+const standingOf = (trip: Trip): Standing => {
+  const cached = standings.get(trip);
+  const { rows, multiDay, zone } = projection(trip);
+  if (cached?.zone === zone) return cached.standing;
   const collected = rows
     .flatMap(({ drop, ...row }): CollectedRow[] =>
       drop.collectedAt === null
@@ -241,63 +256,83 @@ export const activeGear = (
           ]
     )
     .sort((a, b) => b.collectedAt - a.collectedAt);
-  const inDays = new Set(
-    trip.drops.filter(dayFilter(days, multiDay, at)).map(({ id }) => id)
-  );
-  return {
-    inWater,
+  const standing = {
+    wet: rows.filter(({ drop }) => isInWater(drop)),
     aboard: rows
       .filter(({ drop }) => canUndoLift(trip, drop))
-      .map((row) => ({ ...row, timeInWater: timeInWater(row.drop, at) })),
+      .map((row) => ({
+        ...row,
+        timeInWater: timeInWater(row.drop, Infinity)
+      })),
     collected,
+    ...gearCounts(trip),
+    multiDay
+  };
+  standings.set(trip, { standing, zone });
+  return standing;
+};
+
+export const activeGear = (
+  trip: Trip,
+  from: LatLon | null,
+  at: number,
+  days: DaySelection
+): ActiveGear => {
+  const { wet, ...standing } = standingOf(trip);
+  const inWater = wet
+    .map(({ drop, ...row }): GearRow => ({
+      ...row,
+      drop,
+      direction: directionTo(from, drop),
+      rough: roughness(drop.position),
+      timeInWater: timeInWater(drop, at)
+    }))
+    .sort(byDistance);
+  const inDays = new Set(
+    trip.drops
+      .filter(dayFilter(days, standing.multiDay, at))
+      .map(({ id }) => id)
+  );
+  return {
+    ...standing,
+    inWater,
     inDays,
     nearest:
       inWater.find(
         (row) => row.direction !== null && inDays.has(row.drop.id)
-      ) ?? null,
-    ...gearCounts(trip),
-    multiDay
+      ) ?? null
   };
 };
 
-const latestDrop = (trip: Trip) =>
-  Math.max(trip.startedAt, ...trip.drops.map((drop) => drop.placedAt));
+const latestDrop = (trip: Trip) => {
+  let latest = trip.startedAt;
+  for (const drop of trip.drops) latest = Math.max(latest, drop.placedAt);
+  return latest;
+};
 
-const earliestDrop = (trip: Trip) =>
-  Math.min(
-    latestDrop(trip),
-    ...trip.drops.map((drop) => drop.moves?.[0]?.placedAt ?? drop.placedAt)
-  );
+const earliestDrop = (trip: Trip) => {
+  let earliest = latestDrop(trip);
+  for (const drop of trip.drops)
+    earliest = Math.min(earliest, drop.moves?.[0]?.placedAt ?? drop.placedAt);
+  return earliest;
+};
 
 const tripSpan = (trip: Trip) => ({
   first: earliestDrop(trip),
   last: latestDrop(trip)
 });
 
-const FULL_DATE: Intl.DateTimeFormatOptions = {
-  weekday: 'long',
-  month: 'long',
-  day: 'numeric',
-  year: 'numeric'
-};
-
-const DATE_IN_YEAR: Intl.DateTimeFormatOptions = {
-  weekday: 'long',
-  month: 'long',
-  day: 'numeric'
+const datesOf = (first: number, last: number) => {
+  if (localDate(first) === localDate(last)) return fullDate(first);
+  if (new Date(first).getFullYear() === new Date(last).getFullYear()) {
+    return `${dateInYear(first)} to ${fullDate(last)}`;
+  }
+  return `${fullDate(first)} to ${fullDate(last)}`;
 };
 
 export const tripDates = (trip: Trip) => {
-  const span = tripSpan(trip);
-  const first = new Date(span.first);
-  const last = new Date(span.last);
-  if (localDate(first.getTime()) === localDate(last.getTime())) {
-    return first.toLocaleDateString('en-US', FULL_DATE);
-  }
-  if (first.getFullYear() === last.getFullYear()) {
-    return `${first.toLocaleDateString('en-US', DATE_IN_YEAR)} to ${last.toLocaleDateString('en-US', FULL_DATE)}`;
-  }
-  return `${first.toLocaleDateString('en-US', FULL_DATE)} to ${last.toLocaleDateString('en-US', FULL_DATE)}`;
+  const { first, last } = tripSpan(trip);
+  return datesOf(first, last);
 };
 
 const dropCount = (trip: Trip) => {
@@ -337,18 +372,36 @@ const tripCatch = (trip: Trip) => {
     : `${coverage}: ${catchText(total)}`;
 };
 
+type Archive = Pick<PastTripSummary, 'counts' | 'dropCount' | 'catchTotal'> & {
+  first: number;
+  last: number;
+};
+
+const archives = new WeakMap<Trip, Archive>();
+
+const archiveOf = (trip: Trip): Archive => {
+  const cached = archives.get(trip);
+  if (cached) return cached;
+  const archive = {
+    ...tripSpan(trip),
+    counts: pastTripCounts(trip),
+    dropCount: dropCount(trip),
+    catchTotal: tripCatch(trip)
+  };
+  archives.set(trip, archive);
+  return archive;
+};
+
 export const pastTripSummaries = (
   trips: readonly Trip[]
 ): PastTripSummary[] => {
   const rows = trips.map((trip) => {
-    const span = tripSpan(trip);
+    const { first, last, ...counted } = archiveOf(trip);
     return {
       trip,
-      dates: tripDates(trip),
-      shortDates: shortDateRange(span.first, span.last),
-      counts: pastTripCounts(trip),
-      dropCount: dropCount(trip),
-      catchTotal: tripCatch(trip)
+      dates: datesOf(first, last),
+      shortDates: shortDateRange(first, last),
+      ...counted
     };
   });
   const byDate = new Map<string, number>();
@@ -380,10 +433,13 @@ const DAY_OF_PAST: Record<PastDaySelection, DaySelection> = {
 
 type PastGear = { rows: PastDropRow[]; multiDay: boolean };
 
-const pastStatus = (drop: Drop) => {
-  if (drop.liftedAt !== undefined) return 'Brought aboard';
-  return isInWater(drop) ? 'Uncollected' : catchText(drop.catch);
-};
+const PAST_STATUS = {
+  aboard: () => 'Brought aboard',
+  'in-water': () => 'Uncollected',
+  collected: (drop: Drop) => catchText(drop.catch)
+} satisfies Record<DropState, (drop: Drop) => string>;
+
+const pastStatus = (drop: Drop) => PAST_STATUS[dropState(drop)](drop);
 
 export const pastGear = (trip: Trip, selection: PastDaySelection): PastGear => {
   const { rows, multiDay } = projection(trip);

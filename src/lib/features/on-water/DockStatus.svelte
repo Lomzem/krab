@@ -70,7 +70,7 @@
   ></span>
 {/snippet}
 
-{#if status?.kind === 'denied'}
+{#snippet locationOff()}
   <section
     class="flex min-h-14 w-full items-center gap-2.5 py-1 pr-2 pl-4"
     aria-labelledby="location-off-title"
@@ -91,40 +91,23 @@
       <Icon name="forward" size={16} class="text-muted-foreground" />
     </Button>
   </section>
-{:else if screen === 'gear'}
-  {#if status?.kind === 'finding'}
-    <p
-      class="flex min-h-14 w-full items-center gap-2 px-4 py-1 text-sm text-muted-foreground"
-    >
-      {@render findingSpinner()}
-      Finding position
-    </p>
-  {/if}
-{:else if status?.kind === 'finding'}
-  <p class="flex min-h-14 w-full flex-col justify-center px-4 py-1">
-    {#if count}
-      <span class={LINE_1}>{count}</span>
-    {/if}
-    <span class={LINE_2}>
-      {@render findingSpinner()}
-      Finding position
-    </span>
-  </p>
-{:else if target && direction}
+{/snippet}
+
+{#snippet targetRow(shown: GearRow)}
   <Button
     {@attach elementRef<HTMLButtonElement>((node) => {
       targetButton = node;
     })}
     class="@container flex min-h-14 min-w-0 flex-1 touch-manipulation flex-wrap items-center gap-x-2.5 py-1 pr-2.5 pl-3 text-left {FOCUS_INSET} {PRESS} hover:bg-secondary/60 active:bg-muted"
     onpointerdown={() => {
-      pressedDropId = target.drop.id;
+      pressedDropId = shown.drop.id;
     }}
     onpointercancel={() => {
       pressedDropId = null;
     }}
     onclick={(event) => {
       const dropId =
-        event.detail > 0 && pressedDropId ? pressedDropId : target.drop.id;
+        event.detail > 0 && pressedDropId ? pressedDropId : shown.drop.id;
       pressedDropId = null;
       if (event.currentTarget instanceof HTMLElement)
         onopen(dropId, event.currentTarget);
@@ -133,22 +116,27 @@
     <span
       class="flex h-8 flex-none items-center border-l-3 border-action pl-2 text-action @max-[17rem]:hidden"
     >
-      <GearIcon kind={target.gear.kind} size={20} />
+      <GearIcon kind={shown.gear.kind} size={20} />
     </span>
     <span class="flex min-w-0 flex-1 flex-col @max-[13rem]:basis-full">
       <span class="flex min-w-0 items-baseline gap-1.5 {LINE_1}">
         <span class="sr-only">{label} gear: </span>
         <span class={selected ? '[overflow-wrap:anywhere]' : 'truncate'}
-          >{target.name}</span
+          >{shown.name}</span
         >
-        {#if target.drop.label}
+        {#if shown.drop.label}
           <span
             class="truncate text-sm font-normal text-muted-foreground @max-[20rem]:hidden"
-            aria-hidden="true">· {target.drop.label}</span
+            aria-hidden="true">· {shown.drop.label}</span
           >
         {/if}
       </span>
-      {#if rough}
+      {#if status?.kind === 'finding'}
+        <span class={LINE_2}>
+          {@render findingSpinner()}
+          Finding position
+        </span>
+      {:else if rough}
         {#if selected}<span class={LINE_2} aria-hidden="true">Selected</span
           >{/if}
         {@render roughLine()}
@@ -157,20 +145,20 @@
           <span aria-hidden="true">{label}</span>
           <span class="font-medium text-muted-foreground tabular-nums"
             ><span class="@max-[20rem]:hidden" aria-hidden="true"
-              >· {target.timeInWater.short}</span
+              >· {shown.timeInWater.short}</span
             ><span class="sr-only"
-              >, in the water for {target.timeInWater.spoken}</span
+              >, in the water for {shown.timeInWater.spoken}</span
             ></span
           >
         </span>
       {/if}
     </span>
-    {#if direction.atGear}
+    {#if direction?.atGear}
       <span
         class="flex-none text-title font-bold whitespace-nowrap text-primary-ink"
         ><span class="sr-only">, </span>At gear</span
       >
-    {:else}
+    {:else if direction}
       <span class="flex flex-wrap items-center gap-1.5">
         <span
           class="text-title font-bold text-foreground tabular-nums @max-[13rem]:text-control"
@@ -203,6 +191,40 @@
       <Icon name="close" />
     </Button>
   {/if}
+{/snippet}
+
+{#if status?.kind === 'denied'}
+  {#if selected && screen === 'map'}
+    <div class="flex w-full min-w-0 flex-col">
+      {@render locationOff()}
+      <div class="flex min-w-0 items-center border-t border-border">
+        {@render targetRow(selected)}
+      </div>
+    </div>
+  {:else}
+    {@render locationOff()}
+  {/if}
+{:else if screen === 'gear'}
+  {#if status?.kind === 'finding'}
+    <p
+      class="flex min-h-14 w-full items-center gap-2 px-4 py-1 text-sm text-muted-foreground"
+    >
+      {@render findingSpinner()}
+      Finding position
+    </p>
+  {/if}
+{:else if status?.kind === 'finding' && !selected}
+  <p class="flex min-h-14 w-full flex-col justify-center px-4 py-1">
+    {#if count}
+      <span class={LINE_1}>{count}</span>
+    {/if}
+    <span class={LINE_2}>
+      {@render findingSpinner()}
+      Finding position
+    </span>
+  </p>
+{:else if target && (direction || selected)}
+  {@render targetRow(target)}
 {:else}
   <p class="flex min-h-14 w-full flex-col justify-center px-4 py-1">
     {#if count}

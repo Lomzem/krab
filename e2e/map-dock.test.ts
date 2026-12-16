@@ -6,7 +6,12 @@ import {
   test,
   toastOf
 } from './fixtures';
-import { deliverFix, holdFixes, letFixAge } from './held-geolocation';
+import {
+  deliverFix,
+  denyLocation,
+  holdFixes,
+  letFixAge
+} from './held-geolocation';
 
 test('the drop dock shows the full selected name, bait and depth before release', async ({
   page
@@ -197,9 +202,22 @@ test('Show on map follows the selected gear past nearer gear until cleared or co
   await show();
   await letFixAge(page);
   await page.clock.fastForward(6000);
-  await expect(page.getByText('Finding position')).toBeVisible();
-  await expect(selected).toBeHidden();
+  await expect(selected.getByText('Finding position')).toBeVisible();
+  await selected.tap();
+  await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 1');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await denyLocation(page);
+  const off = page.getByRole('region', { name: 'Location is off' });
+  await expect(off.getByRole('button', { name: 'Show steps' })).toBeVisible();
+  await expect(selected).toBeVisible();
+  await expect(clear).toBeVisible();
+  await selected.tap();
+  await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 1');
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
   await deliverFix(page, MADE_UP_SEA);
+  await expect(off).toBeHidden();
   await selected.tap();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await sheet.getByRole('button', { name: 'Done' }).click();
@@ -209,4 +227,37 @@ test('Show on map follows the selected gear past nearer gear until cleared or co
   await expect(nearest).toBeVisible();
   await expect(clear).toBeHidden();
   await expect(page.locator('[aria-current="true"]')).toHaveCount(0);
+});
+
+test('gear chosen with Show on map before location is on stays openable from the dock and clears back', async ({
+  page
+}) => {
+  const sheet = page.getByRole('dialog');
+  const selected = page.getByRole('button', { name: /^Selected gear: Pot 1/ });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await expect(page.getByText('Finding position')).toBeHidden();
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await page.evaluate(() => {
+    localStorage.removeItem('krab.location-explained');
+  });
+  await page.reload();
+  await expect(
+    page.getByRole('button', { name: 'Turn on location' })
+  ).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page
+    .getByRole('main')
+    .getByRole('button', { name: /^Pot 1 / })
+    .click();
+  await sheet.getByRole('button', { name: 'Show on map' }).click();
+  await expect(sheet).toBeHidden();
+  await selected.click();
+  await expect(sheet.getByRole('heading', { name: 'Pot 1' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await page.getByRole('button', { name: 'Back to nearest' }).click();
+  await expect(selected).toHaveCount(0);
 });

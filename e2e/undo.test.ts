@@ -164,6 +164,47 @@ test('focus inside the Undo toast holds it past 8 seconds and keeps the remainin
   await expectExpiresAfter(page, 5000);
 });
 
+type Frames = { framesAsked?: number };
+
+test('a held Undo toast stops repainting its time bar until released, then resumes it', async ({
+  page
+}) => {
+  await page.clock.install({ time: START });
+  await page.addInitScript(() => {
+    const ask = window.requestAnimationFrame.bind(window);
+    (window as Frames).framesAsked = 0;
+    window.requestAnimationFrame = (callback) => {
+      (window as Frames).framesAsked =
+        ((window as Frames).framesAsked ?? 0) + 1;
+      return ask(callback);
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await expect(page.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+  await page.clock.pauseAt(PAUSED);
+  await dropPot(page, 'Pot 1');
+  const bar = toastOf(page).locator('span[aria-hidden="true"]').last();
+  const framesOver = async (ms: number) => {
+    await page.evaluate(() => {
+      (window as Frames).framesAsked = 0;
+    });
+    await page.clock.runFor(ms);
+    return page.evaluate(() => (window as Frames).framesAsked ?? 0);
+  };
+  expect(await framesOver(1000)).toBeGreaterThan(30);
+
+  await undoOf(page).focus();
+  await page.clock.runFor(100);
+  const heldAt = await bar.getAttribute('style');
+  expect(await framesOver(5000)).toBeLessThan(3);
+  expect(await bar.getAttribute('style')).toBe(heldAt);
+
+  await undoOf(page).blur();
+  expect(await framesOver(2000)).toBeGreaterThan(30);
+  expect(await bar.getAttribute('style')).not.toBe(heldAt);
+});
+
 test('a touch held on the Undo toast holds it past 8 seconds and keeps the remaining time', async ({
   page
 }) => {

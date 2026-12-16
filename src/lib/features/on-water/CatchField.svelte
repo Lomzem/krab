@@ -133,7 +133,7 @@
       : `Whole number for ${name}`;
   });
 
-  const stepper = `flex size-12 shrink-0 touch-manipulation items-center justify-center rounded-control text-foreground select-none ${FOCUS} ${PRESS} not-aria-disabled:active:bg-muted aria-disabled:text-muted-foreground/60`;
+  const stepper = `flex size-11 shrink-0 touch-manipulation items-center justify-center rounded-control text-foreground select-none ${FOCUS} ${PRESS} not-aria-disabled:active:bg-muted aria-disabled:text-muted-foreground/60`;
 </script>
 
 <section
@@ -251,7 +251,7 @@
         >{SPECIES_NAMES[species]}<span class="sr-only"> {fate}</span></label
       >
       <div
-        class="grid w-[11rem] shrink-0 grid-cols-[3rem_minmax(0,1fr)_3rem] items-center rounded-control bg-secondary @max-[11rem]:-mx-2 @max-[11rem]:w-[calc(100%+1rem)]"
+        class="grid w-[11rem] shrink-0 grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center gap-2 rounded-control bg-secondary @max-[11rem]:-mx-2 @max-[11rem]:w-[calc(100%+1rem)]"
       >
         <Button
           {disabled}

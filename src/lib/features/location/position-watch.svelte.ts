@@ -2,9 +2,18 @@ import type { Fix, PositionSource } from '#lib/features/trip/index.js';
 import { watchVisibility } from '#lib/shared/page-visibility.js';
 
 export type LocationPermission = 'prompt' | 'granted' | 'denied';
+export type RetryOutcome = 'answered' | 'needs-fresh-page';
 
 const PERMISSION_DENIED = 1;
 const MOVING_MPS = 0.5;
+
+const allowedInSettings = (): Promise<boolean> =>
+  'permissions' in navigator
+    ? navigator.permissions.query({ name: 'geolocation' }).then(
+        (status) => status.state === 'granted',
+        () => false
+      )
+    : Promise.resolve(false);
 
 const courseOf = ({ heading, speed }: GeolocationCoordinates) =>
   heading !== null &&
@@ -21,6 +30,8 @@ export class PositionWatch implements PositionSource {
   #watchId: number | null = null;
   #unwatch: (() => void) | null = null;
   #listeners: (() => void)[] = [];
+  #answer: ((permission: LocationPermission | null) => void) | null = null;
+  #attempt = 0;
 
   readonly latest = () => this.fix;
 
@@ -37,10 +48,41 @@ export class PositionWatch implements PositionSource {
     this.#unwatch ??= watchVisibility(this.#sync);
   }
 
+  retry(): Promise<RetryOutcome> {
+    if (this.#unwatch === null) return Promise.resolve('answered');
+    this.#release();
+    const attempt = ++this.#attempt;
+    this.#sync(false);
+    this.permission = 'prompt';
+    this.#tell();
+    const answered = new Promise<LocationPermission | null>((resolve) => {
+      this.#answer = resolve;
+    });
+    this.#sync(true);
+    return answered.then(async (permission) => {
+      if (permission !== 'denied') return 'answered';
+      const allowed = await allowedInSettings();
+      return allowed && this.#current(attempt)
+        ? 'needs-fresh-page'
+        : 'answered';
+    });
+  }
+
   stop() {
     this.#unwatch?.();
     this.#unwatch = null;
+    this.#attempt += 1;
+    this.#release();
     this.#sync(false);
+  }
+
+  #current(attempt: number) {
+    return attempt === this.#attempt && this.#unwatch !== null;
+  }
+
+  #release() {
+    this.#answer?.(null);
+    this.#answer = null;
   }
 
   readonly #sync = (watching: boolean) => {
@@ -66,14 +108,20 @@ export class PositionWatch implements PositionSource {
       at: position.timestamp
     };
     this.courseDeg = courseOf(position.coords);
-    this.#tell();
+    this.#settle();
   };
 
   readonly #onError = (error: GeolocationPositionError) => {
     if (error.code !== PERMISSION_DENIED) return;
     this.permission = 'denied';
-    this.#tell();
+    this.#settle();
   };
+
+  #settle() {
+    this.#answer?.(this.permission);
+    this.#answer = null;
+    this.#tell();
+  }
 
   #tell() {
     for (const listener of this.#listeners) listener();

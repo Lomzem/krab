@@ -5,7 +5,8 @@
     'inline-flex touch-manipulation items-center justify-center gap-2 rounded-control py-2 font-semibold',
     FOCUS,
     PRESS,
-    'not-aria-disabled:active:brightness-90 disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-60'
+    'not-aria-disabled:active:brightness-90 disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-60',
+    'data-pending:cursor-progress data-pending:opacity-100 motion-safe:data-pending:animate-pulse'
   ];
 
   const SIZES = {
@@ -39,12 +40,14 @@
     variant = 'outline',
     size = 'default',
     attach,
+    pending = false,
     class: extra,
     children,
     ...rest
   }: ButtonProps & {
     variant?: UiButtonVariant;
     size?: UiButtonSize;
+    pending?: boolean;
     attach?: Attachment<HTMLButtonElement>;
     class?: ClassValue;
     children?: Snippet;
@@ -54,6 +57,8 @@
 <Button
   {@attach attach}
   class={[BASE, SIZES[size], VARIANTS[variant], extra]}
+  aria-busy={pending || undefined}
+  data-pending={pending || undefined}
   {...rest}
 >
   {@render children?.()}

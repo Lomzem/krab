@@ -27,7 +27,8 @@ import {
   type DropEdit,
   type Fix,
   type Trip,
-  type TripBook
+  type TripBook,
+  type Trips
 } from './index';
 
 const T0 = Date.UTC(2026, 5, 1, 13, 0, 0);
@@ -51,9 +52,23 @@ const crabs = (
 
 type Timer = { at: number; wake: () => void };
 
-const harness = (
-  stored: Parameters<typeof tripBook>[0]['stored'] = () => undefined
-) => {
+type TripOptions = Parameters<typeof tripBook>[0];
+
+const ownTabs = () => {
+  const scope = crypto.randomUUID();
+  const Tabs = BroadcastChannel;
+  vi.stubGlobal(
+    'BroadcastChannel',
+    class extends Tabs {
+      constructor(name: string) {
+        super(`${scope}:${name}`);
+      }
+    }
+  );
+};
+
+const harness = (stored: TripOptions['stored'] = () => undefined) => {
+  ownTabs();
   const state: { now: number; fix: Fix | null; denied: boolean } = {
     now: T0,
     fix: { ...SEA, accuracyM: 5, at: T0 },
@@ -110,13 +125,15 @@ const harness = (
     state.denied = true;
     tell();
   };
-  const open = async () => {
-    const book = tripBook(deps);
+  const attach = (options: Partial<TripOptions> = {}) =>
+    tripBook({ ...deps, ...options });
+  const open = async (options: Partial<TripOptions> = {}) => {
+    const book = attach(options);
     await Effect.runPromise(activeIn(book));
     return book;
   };
   const listening = () => listeners.size;
-  return { state, idb, open, advance, report, deny, listening };
+  return { state, idb, attach, open, advance, report, deny, listening };
 };
 
 type Harness = ReturnType<typeof harness>;
@@ -495,6 +512,36 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   expect(reopened?.drops).toEqual([first.drop, unrelated.drop, net.drop]);
   expect(reopened?.gear.map((gear) => gear.number)).toEqual([1, 2, 1]);
   expect(next.name).toBe('Pot 3');
+});
+
+const tripDrops = (trip: Trip | null) => [
+  trip?.id,
+  trip?.drops.map(({ id }) => id)
+];
+
+it('replaying a saved drop’s Retry after its trip ended and another began keeps that drop only in its first trip', async () => {
+  const { open } = harness();
+  const book = await open();
+  abortNextTransaction();
+  const failure = await run(
+    Effect.flip(book.placeDrop({ kind: 'pot' }).result)
+  );
+  assert(failure._tag === 'DropNotSaved');
+  const first = await run(failure.retry);
+  await run(book.endTrip(first.trip.id));
+  const second = await place(book, 'net');
+
+  const replay = await run(failure.retry);
+  const { active, past } = await run((await open()).trips());
+
+  expect([replay.trip.id, replay.drop.id]).toEqual([
+    first.trip.id,
+    first.drop.id
+  ]);
+  expect([...past, active].map(tripDrops)).toEqual([
+    [first.trip.id, [first.drop.id]],
+    [second.trip.id, [second.drop.id]]
+  ]);
 });
 
 const prepared = (details: Parameters<typeof checkedDetails>[0]) => {
@@ -2672,6 +2719,61 @@ it('dates a stored past trip with no drops by the day it started', async () => {
   ).toEqual([{ dates: 'Monday, June 9, 2031', shortDates: 'Jun 9, 2031' }]);
 });
 
+it('shows past trip dates and start times on the phone’s wall clock across midnight, daylight saving and zone changes', async () => {
+  const { state, open } = withoutLocation();
+  const book = await open();
+  await placeAt(book, state, '2031-11-02T01:50:00-04:00');
+  const last = await placeAt(book, state, '2031-11-02T01:10:00-05:00');
+  const ended = await run(book.endTrip(last.trip.id));
+  const startingAt = (...times: string[]) =>
+    pastTripSummaries(
+      times.map((at) => ({
+        ...ended,
+        startedAt: Date.parse(at),
+        gear: [],
+        drops: []
+      }))
+    ).map(({ dates, shortDates, startTime }) => [dates, shortDates, startTime]);
+
+  expect(
+    pastTripSummaries([ended]).map(({ dates, shortDates }) => [
+      dates,
+      shortDates
+    ])
+  ).toEqual([['Sunday, November 2, 2031', 'Nov 2, 2031']]);
+  expect(
+    startingAt('2031-06-11T00:00:00-04:00', '2031-06-11T23:59:00-04:00')
+  ).toEqual([
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031', '12:00 AM'],
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031', '11:59 PM']
+  ]);
+  expect(
+    startingAt('2031-03-09T01:59:00-05:00', '2031-03-09T03:00:00-04:00')
+  ).toEqual([
+    ['Sunday, March 9, 2031', 'Mar 9, 2031', '1:59 AM'],
+    ['Sunday, March 9, 2031', 'Mar 9, 2031', '3:00 AM']
+  ]);
+  expect(
+    startingAt('2031-11-02T01:30:00-04:00', '2031-11-02T01:30:00-05:00')
+  ).toEqual([
+    ['Sunday, November 2, 2031', 'Nov 2, 2031', '1:30 AM'],
+    ['Sunday, November 2, 2031', 'Nov 2, 2031', '1:30 AM']
+  ]);
+
+  vi.stubEnv('TZ', 'Asia/Kathmandu');
+
+  expect(startingAt('2031-06-10T18:15:00Z', '2031-06-11T10:00:00Z')).toEqual([
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031', '12:00 AM'],
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031', '3:45 PM']
+  ]);
+
+  vi.stubEnv('TZ', 'America/Los_Angeles');
+
+  expect(startingAt('2031-06-11T01:00:00-04:00')).toEqual([
+    ['Tuesday, June 10, 2031', 'Jun 10, 2031', null]
+  ]);
+});
+
 it('dates and groups a past trip in the phone’s current time zone after the zone changes', async () => {
   const { state, open } = withoutLocation();
   const book = await open();
@@ -2679,15 +2781,49 @@ it('dates and groups a past trip in the phone’s current time zone after the zo
   const last = await placeAt(book, state, '2031-06-11T08:00:00-04:00');
   const ended = await run(book.endTrip(last.trip.id));
   const datesOf = () => pastTripSummaries([ended]).map(({ dates }) => dates);
+  const pastDays = () => {
+    const { multiDay, rows } = pastGear(ended, 'all');
+    return { multiDay, days: rows.map(({ day }) => day?.text ?? null) };
+  };
+  const activeDays = () => {
+    const { multiDay, inWater } = activeGear(last.trip, null, state.now, 'all');
+    return {
+      multiDay,
+      days: inWater
+        .map(({ name, day }) => [name, day?.text ?? null])
+        .sort(([a], [b]) => String(a).localeCompare(String(b)))
+    };
+  };
   expect(datesOf()).toEqual(['Wednesday, June 11, 2031']);
+  expect(pastDays()).toEqual({ multiDay: false, days: [null, null] });
+  expect(activeDays()).toEqual({
+    multiDay: false,
+    days: [
+      ['Pot 1', null],
+      ['Pot 2', null]
+    ]
+  });
 
   vi.stubEnv('TZ', 'America/Los_Angeles');
 
   expect(datesOf()).toEqual(['Tuesday, June 10 to Wednesday, June 11, 2031']);
+  expect(pastDays()).toEqual({ multiDay: true, days: ['Day 1', 'Day 2'] });
+  expect(activeDays()).toEqual({
+    multiDay: true,
+    days: [
+      ['Pot 1', 'Day 1'],
+      ['Pot 2', 'Day 2']
+    ]
+  });
   expect(statusByDay(ended)).toEqual([
     ['Day 1', [['Pot 1', 'Uncollected']]],
     ['Day 2', [['Pot 2', 'Uncollected']]]
   ]);
+
+  vi.stubEnv('TZ', 'America/New_York');
+
+  expect(pastDays()).toEqual({ multiDay: false, days: [null, null] });
+  expect(activeDays().multiDay).toBe(false);
 });
 
 it('adds start times only to past trips that share a date text, with singular and plural drop counts', async () => {
@@ -2764,7 +2900,8 @@ it('upgrades a version 1 database with its stored trips kept, and starts its syn
   expect(await run(book.sync.readSyncState())).toEqual({
     owner: null,
     cursor: 0,
-    outbox: []
+    outbox: [],
+    missing: 0
   });
 });
 
@@ -2900,7 +3037,263 @@ it('applies remote trips, a tombstone and the cursor in one write and shows only
   expect(merge.mock.calls).toEqual([[trip, ended]]);
   expect(await run(book.sync.readSyncState())).toMatchObject({
     cursor: 4,
-    outbox: []
+    outbox: [],
+    missing: 0
   });
   expect(await run(book.trips())).toEqual(committed);
+});
+
+const idsOf = (trip: Trip | null | undefined) =>
+  trip?.drops.map(({ id, collectedAt }) => [id, collectedAt !== null]);
+
+it('starts one shared trip when two tabs place their first drops at the same time', async () => {
+  const { open } = withoutLocation();
+  const tabA = await open();
+  const tabB = await open();
+
+  const [a, b] = await Promise.all([place(tabA, 'pot'), place(tabB, 'net')]);
+  const trips = await run((await open()).trips());
+
+  expect(b.trip.id).toBe(a.trip.id);
+  expect(trips.past).toEqual([]);
+  expect(idsOf(trips.active)).toEqual([
+    [a.drop.id, false],
+    [b.drop.id, false]
+  ]);
+});
+
+it('keeps a drop another tab added between two changes this tab makes to the active trip', async () => {
+  const { open } = withoutLocation();
+  const tabA = await open();
+  const first = await place(tabA, 'pot');
+  const second = await place(tabA, 'pot');
+  const tabB = await open();
+
+  await run(tabA.collect(first.drop.id));
+  const foreign = await place(tabB, 'net');
+  await run(tabA.collect(second.drop.id));
+
+  expect(idsOf(await run(activeIn(await open())))).toEqual([
+    [first.drop.id, true],
+    [second.drop.id, true],
+    [foreign.drop.id, false]
+  ]);
+});
+
+it('never brings back a past trip another tab deleted when this tab saves next, and then shows it gone', async () => {
+  const shown: Trips[] = [];
+  const { open, advance } = withoutLocation();
+  const tabA = await open({ stored: (trips) => shown.push(trips) });
+  const past = await place(tabA, 'pot');
+  await run(tabA.endTrip(past.trip.id));
+  advance(86_400_000);
+  const active = await place(tabA, 'net');
+  const tabB = await open();
+
+  await run(tabB.deleteTrip(past.trip.id));
+  await run(tabA.collect(active.drop.id));
+
+  expect(await run(pastIn(await open()))).toEqual([]);
+  await vi.waitFor(() => {
+    expect(shown.at(-1)?.past).toEqual([]);
+  });
+  expect(idsOf(shown.at(-1)?.active)).toEqual([[active.drop.id, true]]);
+});
+
+it('read cost: acknowledging a sync batch and resetting sync scan no trips and show nothing', async () => {
+  let shown = 0;
+  const { open } = harness(() => {
+    shown += 1;
+  });
+  const book = await open();
+  await place(book, 'pot');
+  const [sent] = (await run(book.sync.readSyncState())).outbox;
+  assert(sent);
+  const before = shown;
+  const getAll = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+
+  const left = await run(
+    book.sync.ackSyncBatch([
+      { tripId: sent.tripId, generation: sent.generation, serverRevision: 3 }
+    ])
+  );
+  await run(book.sync.resetSyncState('ana'));
+
+  expect(getAll).not.toHaveBeenCalled();
+  expect(shown).toBe(before);
+  expect(left).toBe(0);
+  expect(await run(book.sync.readSyncState())).toEqual({
+    owner: 'ana',
+    cursor: 0,
+    outbox: [],
+    missing: 0
+  });
+});
+
+it('read cost: a change scans every trip before trips are shown or once another tab ended the active trip, and only the active trip once it is shown', async () => {
+  const { open, attach, advance } = withoutLocation();
+  vi.stubGlobal('BroadcastChannel', undefined);
+  const tabA = await open();
+  const first = await place(tabA, 'pot');
+  const getAll = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+  const reads = async <A, E>(effect: Effect.Effect<A, E>) => {
+    const before = getAll.mock.calls.length;
+    const result = await run(effect);
+    return { result, reads: getAll.mock.calls.length - before };
+  };
+
+  const cold = attach();
+  const unshown = await reads(cold.collect(first.drop.id));
+  const shown = await reads(tabA.undoCollect(first.drop.id));
+  await run(cold.endTrip(first.trip.id));
+  advance(60_000);
+  const started = await place(cold, 'net');
+  const ended = await reads(tabA.placeDrop({ kind: 'pot' }).result);
+  const trips = await run((await open()).trips());
+
+  expect([unshown.reads, shown.reads, ended.reads]).toEqual([1, 0, 1]);
+  expect(shown.result.changed).toBe(true);
+  expect(ended.result.trip.id).toBe(started.trip.id);
+  expect(trips.past.map(({ id }) => id)).toEqual([first.trip.id]);
+  expect(idsOf(trips.active)).toEqual([
+    [started.drop.id, false],
+    [ended.result.drop.id, false]
+  ]);
+});
+
+const HOUR_MS = 3_600_000;
+
+type RecordState = 'wet' | 'lifted' | 'collected';
+
+const recorded = (
+  id: string,
+  gearId: string,
+  hour: number,
+  state: RecordState,
+  moved = false
+): Drop => {
+  const placedAt = T0 + hour * HOUR_MS;
+  const base = {
+    id,
+    gearId,
+    placedAt,
+    position: null,
+    noPosition: 'skipped' as const,
+    label: '',
+    bait: '',
+    depthFt: null,
+    notes: '',
+    ...(moved && {
+      moves: [
+        {
+          placedAt: placedAt - HOUR_MS,
+          position: null,
+          noPosition: 'skipped' as const
+        }
+      ]
+    })
+  };
+  if (state === 'lifted')
+    return {
+      ...base,
+      liftId: `lift-${id}`,
+      liftedAt: placedAt + HOUR_MS,
+      collectedAt: null,
+      catch: null
+    };
+  if (state === 'collected')
+    return { ...base, collectedAt: placedAt + HOUR_MS, catch: null };
+  return { ...base, collectedAt: null, catch: null };
+};
+
+const mixedHistory: Trip = {
+  id: 'mixed',
+  startedAt: T0,
+  endedAt: null,
+  next: { pot: 6, net: 2 },
+  gear: [
+    { id: 'alder-pot', kind: 'pot', number: 1, code: 'Alder' },
+    { id: 'alder-net', kind: 'net', number: 1, code: 'alder ' },
+    { id: 'plain', kind: 'pot', number: 3 },
+    { id: 'birch', kind: 'pot', number: 4, code: 'Birch' },
+    { id: 'cedar', kind: 'pot', number: 5, code: 'Cedar' }
+  ],
+  drops: [
+    recorded('alder-lifted', 'alder-pot', 0, 'lifted'),
+    recorded('alder-collected', 'alder-net', 3, 'collected'),
+    recorded('plain-first', 'plain', 4, 'lifted'),
+    recorded('plain-again', 'plain', 6, 'lifted'),
+    recorded('birch-lifted', 'birch', 7, 'lifted'),
+    recorded('birch-wet', 'birch', 9, 'wet'),
+    recorded('missing-gear', 'gone', 10, 'lifted'),
+    recorded('cedar-moved', 'cedar', 30, 'lifted', true)
+  ]
+};
+
+it.each([
+  ['alder-lifted', false, false],
+  ['alder-collected', true, false],
+  ['plain-first', false, false],
+  ['plain-again', true, true],
+  ['birch-lifted', false, false],
+  ['birch-wet', false, false],
+  ['missing-gear', true, true],
+  ['cedar-moved', true, true]
+])(
+  'in a mixed history, %s can drop again: %s, and can undo its lift: %s',
+  (id, again, undoLift) => {
+    const drop = mixedHistory.drops.find((item) => item.id === id);
+    assert(drop);
+    expect(canDropAgain(mixedHistory, drop)).toBe(again);
+    expect(canUndoLift(mixedHistory, drop)).toBe(undoLift);
+    const ended = { ...mixedHistory, endedAt: T0 + 40 * HOUR_MS };
+    expect([canDropAgain(ended, drop), canUndoLift(ended, drop)]).toEqual([
+      false,
+      false
+    ]);
+  }
+);
+
+it('lists only the latest lifted drop of each named or unnamed gear aboard, by day, and follows a changed trip', () => {
+  const at = T0 + 40 * HOUR_MS;
+  const aboard = (trip: Trip) =>
+    activeGear(trip, SEA, at, 'all').aboard.map(({ drop, name, day }) => [
+      drop.id,
+      name,
+      day?.text ?? null
+    ]);
+  expect(aboard(mixedHistory)).toEqual([
+    ['plain-again', 'Pot 3', 'Day 1'],
+    ['cedar-moved', 'Cedar', 'Day 2']
+  ]);
+  const later = mixedHistory.drops.find((drop) => drop.id === 'plain-again');
+  assert(later);
+  expect(canDropAgain(mixedHistory, later, later.placedAt)).toBe(false);
+
+  const birchOut = {
+    ...mixedHistory,
+    drops: mixedHistory.drops.filter((drop) => drop.id !== 'birch-wet')
+  };
+  expect(aboard(birchOut)).toEqual([
+    ['plain-again', 'Pot 3', 'Day 1'],
+    ['birch-lifted', 'Birch', 'Day 1'],
+    ['cedar-moved', 'Cedar', 'Day 2']
+  ]);
+  expect(aboard({ ...birchOut, endedAt: at })).toEqual([]);
+  expect(activeGear(mixedHistory, SEA, at, 'today')).toMatchObject({
+    multiDay: true,
+    collectedCount: 1,
+    counts: { inWater: '1 in the water', collected: '1 collected' }
+  });
+});
+
+it('dates and lists a trip with 200,000 drops', () => {
+  const drops = Array.from({ length: 200_000 }, (_, index) =>
+    recorded(`drop-${String(index)}`, 'plain', index / 1000, 'collected')
+  );
+  const huge = { ...mixedHistory, drops, endedAt: T0 + 300 * HOUR_MS };
+  expect(pastTripSummaries([huge])[0]?.dropCount).toBe('200000 drops');
+  expect(
+    activeGear({ ...huge, endedAt: null }, SEA, T0, 'all').collectedCount
+  ).toBe(200_000);
 });

@@ -19,7 +19,6 @@
     idPrefix,
     onescape,
     hideLabel = false,
-    setupOnly = false,
     gear
   }: {
     draft?: DetailsDraft;
@@ -28,7 +27,6 @@
     onescape: () => void;
     gear?: Snippet;
     hideLabel?: boolean;
-    setupOnly?: boolean;
   } = $props();
 
   let addingNotes = $state(false);
@@ -102,7 +100,7 @@
     {/if}
   </div>
 
-  {#if !setupOnly && (gear || !hideLabel)}
+  {#if gear || !hideLabel}
     <div
       class={[
         'grid items-start gap-3',
@@ -130,7 +128,7 @@
     {idPrefix}
     {onescape}
   />
-  {#if !setupOnly && (addingNotes || draft.notes)}
+  {#if addingNotes || draft.notes}
     <div class="grid min-w-0 gap-1.5">
       <label class={label} for="{idPrefix}-notes">Notes</label>
       <UiTextarea
@@ -143,7 +141,7 @@
         }}
       />
     </div>
-  {:else if !setupOnly}
+  {:else}
     <Button
       class="flex min-h-11 touch-manipulation items-center gap-2 justify-self-start rounded-control pr-3 text-control font-semibold text-primary-ink {FOCUS} {PRESS}"
       onclick={() => {
