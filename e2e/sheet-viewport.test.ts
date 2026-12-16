@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, test } from './fixtures';
+import { expect, test, toastOf } from './fixtures';
 
 const aboveKeyboard = (sheet: Element) => {
   const viewport = window.visualViewport;
@@ -132,4 +132,36 @@ test('Gear keeps multiline entry steady and inline Save reachable above the keyb
   const renamed = page.getByRole('button', { name: 'Edit gear North' });
   await expect(renamed).toBeFocused();
   await expect(renamed).toBeInViewport({ ratio: 1 });
+});
+
+test('Map filter, End trip and Account move focus inside on their first open while their code loads', async ({
+  page
+}) => {
+  await expect(page.getByText('Finding position')).toBeHidden();
+  await page.getByRole('button', { name: 'Drop pot' }).tap();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+
+  const filter = page.getByRole('dialog', { name: 'Map filter' });
+  await page
+    .getByRole('region', { name: 'Map', exact: true })
+    .getByRole('button', { name: /^Filter/ })
+    .click();
+  await expect(filter.getByRole('button', { name: 'Close' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(filter).toBeHidden();
+
+  const ask = page.getByRole('alertdialog', { name: 'End trip?' });
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'End trip' }).click();
+  const keep = ask.getByRole('button', { name: 'Keep trip going' });
+  await expect(keep).toBeFocused();
+  await keep.click();
+  await expect(ask).toBeHidden();
+
+  const account = page.getByRole('dialog', { name: 'Account' });
+  await page
+    .getByRole('banner')
+    .getByRole('button', { name: /^Account/ })
+    .click();
+  await expect(account.getByRole('button', { name: 'Close' })).toBeFocused();
 });

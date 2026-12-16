@@ -997,6 +997,7 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   keep('show-on-map-selection.json', selection);
 
   await map.getByRole('button', { name: /^Filter/ }).click();
+  await expect(sheet.getByRole('button', { name: 'Close' })).toBeFocused();
   const focusedName = () => page.evaluate(nameOfFocused);
   const tabOrder = [await focusedName()];
   for (let press = 0; press < 12; press += 1) {
@@ -1008,7 +1009,6 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   const shiftTabFromClose = await focusedName();
   keep('filter-sheet-tab-order.json', { tabOrder, shiftTabFromClose });
   await capture('filter-sheet');
-  expect(tabOrder[0]).toBe('Close');
   expect(tabOrder.at(-1)).toBe('Close');
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);

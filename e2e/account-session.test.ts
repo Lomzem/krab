@@ -459,22 +459,31 @@ const syncState = (page: Page) =>
       })
   );
 
+const WORKER_SCRIPT = '**/service-worker.js';
+const refuse = (route: Route) => route.abort();
+const ACCOUNT_SERVICES_UNREACHABLE = {
+  server: 'http://127.0.0.1:9',
+  bypass: '127.0.0.1'
+};
+
 test.describe('offline relaunch', () => {
-  test.use({ serviceWorkers: 'allow' });
+  test.use({
+    serviceWorkers: 'allow',
+    proxy: ACCOUNT_SERVICES_UNREACHABLE
+  });
 
   test('a signed-in phone relaunched offline keeps working on its local trip and keeps its sync state', async ({
     page,
     context
   }) => {
+    await context.route(WORKER_SCRIPT, refuse);
     await signInByEmail(page);
     await close(page);
     await page.getByRole('button', { name: 'Turn on location' }).click();
     await expect(page.getByText('Finding position')).toBeHidden();
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
-    await workerReady(page);
     await page.reload();
-    await page.waitForFunction(hasController);
     await expect(
       page.getByRole('banner').getByRole('button', { name: 'Account, synced' })
     ).toBeVisible();
@@ -483,6 +492,10 @@ test.describe('offline relaunch', () => {
     expect(before.pending).toEqual({});
     const trips = Object.keys(before.revisions);
     expect(trips).toHaveLength(1);
+    await context.unroute(WORKER_SCRIPT);
+    await page.reload();
+    await page.waitForFunction(hasController);
+    await workerReady(page);
     await page.close();
     await context.setOffline(true);
     const relaunched = await context.newPage();
