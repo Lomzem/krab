@@ -437,19 +437,14 @@ export const tripBook = ({
   stored,
   queued,
   clock = browserClock,
-  idb = indexedDB,
-  channel = 'krab-trips'
+  idb = indexedDB
 }: TripOptions): TripBook =>
   bookFor(
     { positions, clock },
-    tripStorage(
-      idb,
-      {
-        stored: (trips) => {
-          stored(tripsOf(trips));
-        },
-        queued
+    tripStorage(idb, {
+      stored: (trips) => {
+        stored(tripsOf(trips));
       },
-      channel
-    )
+      queued
+    })
   );

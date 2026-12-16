@@ -54,7 +54,21 @@ type Timer = { at: number; wake: () => void };
 
 type TripOptions = Parameters<typeof tripBook>[0];
 
+const ownTabs = () => {
+  const scope = crypto.randomUUID();
+  const Tabs = BroadcastChannel;
+  vi.stubGlobal(
+    'BroadcastChannel',
+    class extends Tabs {
+      constructor(name: string) {
+        super(`${scope}:${name}`);
+      }
+    }
+  );
+};
+
 const harness = (stored: TripOptions['stored'] = () => undefined) => {
+  ownTabs();
   const state: { now: number; fix: Fix | null; denied: boolean } = {
     now: T0,
     fix: { ...SEA, accuracyM: 5, at: T0 },
@@ -89,7 +103,6 @@ const harness = (stored: TripOptions['stored'] = () => undefined) => {
       }
     },
     idb,
-    channel: crypto.randomUUID(),
     stored
   };
   const tell = () => {
@@ -3052,8 +3065,8 @@ it('acknowledges a sync batch and resets sync without reading or showing trips',
 
 it('reads only the active trip for a change once trips are shown, and every trip before that or once another tab ended it', async () => {
   const { open, attach, advance } = withoutLocation();
-  const alone = { channel: null };
-  const tabA = await open(alone);
+  vi.stubGlobal('BroadcastChannel', undefined);
+  const tabA = await open();
   const first = await place(tabA, 'pot');
   const getAll = vi.spyOn(IDBObjectStore.prototype, 'getAll');
   const reads = async <A, E>(effect: Effect.Effect<A, E>) => {
@@ -3062,14 +3075,14 @@ it('reads only the active trip for a change once trips are shown, and every trip
     return { result, reads: getAll.mock.calls.length - before };
   };
 
-  const cold = attach(alone);
+  const cold = attach();
   const unshown = await reads(cold.collect(first.drop.id));
   const shown = await reads(tabA.undoCollect(first.drop.id));
   await run(cold.endTrip(first.trip.id));
   advance(60_000);
   const started = await place(cold, 'net');
   const ended = await reads(tabA.placeDrop({ kind: 'pot' }).result);
-  const trips = await run((await open(alone)).trips());
+  const trips = await run((await open()).trips());
 
   expect([unshown.reads, shown.reads, ended.reads]).toEqual([1, 0, 1]);
   expect(shown.result.changed).toBe(true);

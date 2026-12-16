@@ -414,7 +414,7 @@ it.each(['prepared drop', 'unprepared drop', 'Drop again'])(
 );
 
 it('saves added gear once in order across reload, handling special names while preserving other drafts', () => {
-  phoneStorage();
+  const kept = phoneStorage();
   const next = new NextDrop();
   const roster = new GearRoster(next);
   next.save(squid);
@@ -433,6 +433,11 @@ it('saves added gear once in order across reload, handling special names while p
     { code: '南,  A', kind: 'pot' },
     { code: 'constructor', kind: 'pot' }
   ];
+  expect(JSON.parse(kept.get(ROSTER_KEY) ?? 'null')).toEqual({
+    items,
+    selected: '🐙 6',
+    drafts: { '🐙 6': squid }
+  });
   const reloaded = new NextDrop();
   expect(new GearRoster(reloaded).items).toEqual(items);
   expect(reloaded.detailsFor('🐙 6')).toEqual(squid);

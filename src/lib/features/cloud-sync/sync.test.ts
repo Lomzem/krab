@@ -266,7 +266,6 @@ const device = (
       subscribe: () => () => undefined
     },
     idb,
-    channel: null,
     stored: (trips) => {
       shown.push(trips);
     },
@@ -328,6 +327,7 @@ beforeEach(() => {
   server = fakeServer();
   timers = fakeTimers();
   vi.stubGlobal('fetch', server.fetch);
+  vi.stubGlobal('BroadcastChannel', undefined);
 });
 
 afterEach(() => {

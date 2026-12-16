@@ -20,6 +20,9 @@ export const contrastRatio = (foreground: string, background: string) => {
 };
 
 export const expectAccessibleInBothThemes = async (page: Page) => {
+  const callerScheme = await page.evaluate(() =>
+    matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+  );
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
     await animationsSettled(page);
@@ -28,6 +31,8 @@ export const expectAccessibleInBothThemes = async (page: Page) => {
       .analyze();
     expect(violations, `${colorScheme} theme`).toEqual([]);
   }
+  await page.emulateMedia({ colorScheme: callerScheme });
+  await animationsSettled(page);
 };
 
 type FocusStop = 'dialog' | 'outside the page' | 'page behind';

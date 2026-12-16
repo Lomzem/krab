@@ -395,8 +395,7 @@ const askToPersist = async () => {
 
 export const tripStorage = (
   idb: IDBFactory,
-  observers: StorageObservers,
-  channel: string | null
+  observers: StorageObservers
 ): TripStorage => {
   const tell = isolated(observers.stored);
   const queued = isolated(observers.queued ?? (() => undefined));
@@ -410,8 +409,8 @@ export const tripStorage = (
   let shown = 0;
   let mirror: readonly Trip[] | null = null;
   const tabs =
-    channel !== null && typeof BroadcastChannel === 'function'
-      ? new BroadcastChannel(channel)
+    typeof BroadcastChannel === 'function'
+      ? new BroadcastChannel('krab-trips')
       : null;
   const committed = (order: number, written: Written<unknown>) => {
     if (written.queued !== null) queued(written.queued);

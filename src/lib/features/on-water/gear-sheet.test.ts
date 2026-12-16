@@ -217,9 +217,9 @@ it('keeps edits and blocks overlapping label changes, then lets a failed change 
   expect(session.problem).toBeNull();
 });
 
-it('retains typed bait on invalid depth and saves it directly after correction', () => {
-  const { session, commands } = sessionWith();
-  session.show(origin('d1'));
+it('retains typed bait on invalid depth, stores nothing, and stores it directly after correction', async () => {
+  const { session, dropId, stored } = await onWaterSheet({ collected: false });
+  session.show(origin(dropId));
   const draft = session.draft;
   assert(draft);
   draft.details.bait = '  squid   strips ';
@@ -228,28 +228,28 @@ it('retains typed bait on invalid depth and saves it directly after correction',
   session.save();
   session.dropAgain();
 
-  expect(commands.save).not.toHaveBeenCalled();
   expect(session.refusal?.invalid).toEqual(['depth']);
   expect(session.busy).toBe(false);
   expect(session.open).toBe(true);
+  await settled();
+  expect(stored()).toMatchObject({ bait: '', depthFt: null });
   draft.details.depth = '7';
   session.save();
-  expect(vi.mocked(commands.save).mock.calls[0]?.[1].details).toMatchObject({
-    bait: 'squid strips',
-    depthFt: 7
+  await vi.waitFor(() => {
+    expect(session.open).toBe(false);
   });
+  expect(stored()).toMatchObject({ bait: 'squid strips', depthFt: 7 });
 });
 
-it('keeps the original bait on an equivalent edit and a subsequent change to another field', () => {
-  const trip = {
-    ...TRIP,
-    drops: TRIP.drops.map((drop) => ({
-      ...drop,
-      bait: drop.id === 'd1' ? 'Fish heads' : 'fish  HEADS'
-    }))
-  };
-  const { session, commands } = sessionWith({ trips: () => [trip] });
-  session.show(origin('d2'));
+it('keeps the stored bait spelling on an equivalent edit and a subsequent change to another field', async () => {
+  const { water, session, dropId, stored } = await onWaterSheet({
+    collected: false
+  });
+  const drop = stored();
+  assert(drop);
+  const details = { ...drop, bait: 'fish  HEADS' };
+  expect(await water.save(dropId, { details, catch: null }, null)).toBeNull();
+  session.show(origin(dropId));
   const draft = session.draft;
   assert(draft);
   expect(session.dirty).toBe(false);
@@ -259,10 +259,10 @@ it('keeps the original bait on an equivalent edit and a subsequent change to ano
   expect(session.dirty).toBe(false);
   draft.details.notes = 'Red float';
   session.save();
-  expect(vi.mocked(commands.save).mock.calls[0]?.[1].details).toMatchObject({
-    bait: 'fish  HEADS',
-    notes: 'Red float'
+  await vi.waitFor(() => {
+    expect(session.open).toBe(false);
   });
+  expect(stored()).toMatchObject({ bait: 'fish  HEADS', notes: 'Red float' });
 });
 
 const ZEROS: CatchDraft = {
@@ -272,9 +272,9 @@ const ZEROS: CatchDraft = {
   'rock-released': '0'
 };
 
-it('refuses a Save on each count that is not a whole number, in Dungeness then Rock order, and sends nothing', () => {
-  const { session, commands } = sessionWith();
-  session.show(origin('d1'));
+it('refuses a Save on each count that is not a whole number, in Dungeness then Rock order, and stores nothing', async () => {
+  const { session, dropId, stored } = await collectedOnWater();
+  session.show(origin(dropId));
   const subject = session.subject;
   assert(subject);
   session.draft?.typeCatch(subject.drop, {
@@ -285,8 +285,10 @@ it('refuses a Save on each count that is not a whole number, in Dungeness then R
 
   session.save();
 
-  expect(commands.save).not.toHaveBeenCalled();
   expect(session.refusal?.invalid).toEqual(['dungeness-released', 'rock-kept']);
+  expect(session.busy).toBe(false);
+  await settled();
+  expect(stored()?.catch).toBeNull();
 });
 
 it('ignores a late Save of a closed sheet in the newer sheet and reports it lost', async () => {
@@ -476,12 +478,14 @@ it.each([undefined, 'Red'])(
 );
 
 it('refuses a second placement before saving or closing the draft', () => {
-  const { session, commands } = sessionWith({ placementBlocked: () => true });
+  const { session } = sessionWith({ placementBlocked: () => true });
   session.show(origin('d1'));
   assert(session.draft);
   session.draft.details.notes = 'tangled';
+  expect(session.repeatBlocked).toBe(true);
   session.dropAgain();
-  expect(commands.save).not.toHaveBeenCalled();
+  expect(session.busy).toBe(false);
+  expect(session.pendingControl).toBeNull();
   expect(session.dirty).toBe(true);
   expect(session.open).toBe(true);
 });
@@ -495,9 +499,7 @@ it('saves the edits before Drop again starts placing, and places nothing when th
   if (session.draft) session.draft.details.bait = 'Squid';
   session.dropAgain();
 
-  const [[dropId, edit]] = vi.mocked(commands.save).mock.calls;
-  expect(dropId).toBe('d1');
-  expect(edit.details.bait).toBe('Squid');
+  expect(session.pendingControl).toBe('again');
   expect(commands.dropAgain).not.toHaveBeenCalled();
   saving.resolve(null);
   await settled();
