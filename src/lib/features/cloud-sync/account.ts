@@ -13,6 +13,13 @@ export const rememberedEmail = () => readSetting(EMAIL) ?? '';
 export const accountMarker = () =>
   readSetting(ACCOUNT) ?? (rememberedEmail() ? 'legacy' : '');
 
+export const rememberedUserId = (): string | null => {
+  const marker = accountMarker();
+  if (!marker.startsWith('active:')) return null;
+  const userId = marker.split(':').slice(2).join(':');
+  return userId.length > 0 ? userId : null;
+};
+
 export const remember = (marker: string, email = '') => {
   const stored = writeSetting(ACCOUNT, marker);
   writeSetting(EMAIL, email);
