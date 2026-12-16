@@ -4,6 +4,7 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
 
+const ONLINE_ONLY = 'virtual:online-only';
 const CLOUD = [
   { name: 'cloud-clerk', test: /node_modules[\\/]@clerk[\\/]/ },
   { name: 'cloud-convex', test: /node_modules[\\/]convex[\\/]/ }
@@ -14,6 +15,7 @@ const VIEWS =
 const chunks = () => {
   const boot = new Set<string>();
   const views = new Set<string>();
+  let cloudFiles: string[] = [];
 
   const plugin: Plugin = {
     name: 'krab-chunks',
@@ -36,6 +38,23 @@ const chunks = () => {
         ids.filter((id) => VIEWS.test(id)),
         views
       );
+    },
+    generateBundle(_, bundle) {
+      if (this.environment.name !== 'client') return;
+      cloudFiles = Object.values(bundle).flatMap((output) =>
+        output.type === 'chunk' &&
+        CLOUD.some(({ name }) => name === output.name)
+          ? [`/${output.fileName}`]
+          : []
+      );
+    },
+    resolveId(id) {
+      return id === ONLINE_ONLY ? `\0${ONLINE_ONLY}` : null;
+    },
+    load(id) {
+      return id === `\0${ONLINE_ONLY}`
+        ? `export const onlineOnly = ${JSON.stringify(cloudFiles)};`
+        : null;
     }
   };
 

@@ -126,4 +126,37 @@ assert(
   sizes.has('192x192') && sizes.has('512x512'),
   'Installation needs 192px and 512px icons'
 );
+const chunks = record(
+  JSON.parse(
+    readFileSync('.svelte-kit/output/client/.vite/manifest.json', 'utf8')
+  ) as unknown
+);
+const cloudNames = new Set(['cloud-clerk', 'cloud-convex']);
+const cloud = new Set(
+  Object.entries(chunks)
+    .filter(([, chunk]) => cloudNames.has(String(record(chunk).name)))
+    .map(([key]) => key)
+);
+assert.deepEqual(
+  new Set([...cloud].map((key) => String(record(chunks[key]).name))),
+  cloudNames,
+  'Build must emit the cloud-clerk and cloud-convex chunks'
+);
+for (const [key, chunk] of Object.entries(chunks)) {
+  if (cloud.has(key)) continue;
+  const imports = record(chunk).imports ?? [];
+  assert(Array.isArray(imports));
+  const online = imports.filter((target) => cloud.has(String(target)));
+  assert.deepEqual(online, [], `${key} must load cloud chunks only on demand`);
+}
+const worker = readFileSync(resolve(output, 'service-worker.js'), 'utf8');
+for (const key of cloud) {
+  const file = text(record(chunks[key]).file);
+  assert(
+    [`"/${file}"`, `'/${file}'`, `\`/${file}\``].some((quoted) =>
+      worker.includes(quoted)
+    ),
+    `Worker must know online-only ${file}`
+  );
+}
 console.log('Built installation assets resolve correctly.');
