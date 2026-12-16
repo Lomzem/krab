@@ -400,6 +400,50 @@ it('keeps the original drop across failed saves even if the open sheet refreshes
   expect(stored()?.notes).toBe('mended');
 });
 
+it('refuses a draft begun before another tab saved the same drop, so that saved edit stays', async () => {
+  const { water, session, dropId, stored } = await collectedOnWater();
+  session.show(origin(dropId));
+  const drop = stored();
+  assert(drop && session.draft);
+  session.draft.details.label = 'red';
+
+  const details = { ...drop, label: 'blue' };
+  expect(await water.save(dropId, { details, catch: null }, null)).toBeNull();
+  await water.reload();
+  expect(session.dirty).toBe(true);
+  session.save();
+  await vi.waitFor(() => {
+    expect(session.busy).toBe(false);
+  });
+
+  expect(session.problem).toBe('changed');
+  expect(session.open).toBe(true);
+  expect(session.draft.details.label).toBe('blue');
+  await water.reload();
+  expect(stored()?.label).toBe('blue');
+});
+
+it('saves a draft begun after another tab’s save reached the open sheet', async () => {
+  const { water, session, dropId, stored } = await collectedOnWater();
+  session.show(origin(dropId));
+  const drop = stored();
+  assert(drop && session.draft);
+  const details = { ...drop, label: 'blue' };
+  expect(await water.save(dropId, { details, catch: null }, null)).toBeNull();
+  await water.reload();
+
+  session.draft.details.notes = 'tangled';
+  session.save();
+  await vi.waitFor(() => {
+    expect(session.busy).toBe(false);
+  });
+
+  expect(session.problem).toBeNull();
+  expect(session.open).toBe(false);
+  await water.reload();
+  expect(stored()).toMatchObject({ label: 'blue', notes: 'tangled' });
+});
+
 it('retries details after collecting in the same sheet without losing the catch', async () => {
   const { water, session, dropId, stored } = await onWaterSheet({
     collected: false

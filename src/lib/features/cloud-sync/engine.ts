@@ -3,6 +3,7 @@ import type {
   OutboxEntry,
   StorageFailed,
   SyncAck,
+  SyncSnapshot,
   TripSync
 } from '#lib/features/trip/index.js';
 import { mergeTrips } from './merge';
@@ -48,7 +49,7 @@ type Failure = SyncFailed | StorageFailed;
 const reasonOf = (failure: Failure): FailureReason =>
   failure._tag === 'SyncFailed' ? failure.reason : 'failed';
 
-export const PUSH_BYTES = 4_000_000;
+const PUSH_BYTES = 4_000_000;
 
 const encoder = new TextEncoder();
 
@@ -103,6 +104,13 @@ const acksOf = (sent: Sent, results: readonly PushResult[]): SyncAck[] =>
         ]
       : [];
   });
+
+const phaseAfter = (more: boolean, missing: number): SyncPhase => {
+  if (missing > 0) return 'error';
+  return more ? 'syncing' : 'idle';
+};
+
+const unsent = (state: SyncSnapshot) => state.outbox.length + state.missing;
 
 export class SyncEngine {
   readonly #deps: EngineDeps;
@@ -239,9 +247,9 @@ export class SyncEngine {
     if (Result.isSuccess(outcome)) {
       this.#failures = 0;
       this.#rateLimited = false;
-      const { pending, more } = outcome.success;
+      const { pending, more, missing } = outcome.success;
       if (more) this.#wanted ??= { pull: false };
-      this.#set({ phase: more ? 'syncing' : 'idle', pending });
+      this.#set({ phase: phaseAfter(more, missing), pending });
       return;
     }
     this.#fail(outcome.failure, pull);
@@ -303,7 +311,12 @@ export class SyncEngine {
       const initial = state.outbox.length;
       for (let round = 0; round < PUSH_ROUNDS; round += 1) {
         const sent = outstanding.sent ?? sentOf(state.outbox, deps.batchId);
-        if (!sent) return { pending: 0, more: false };
+        if (!sent)
+          return {
+            pending: unsent(state),
+            more: false,
+            missing: state.missing
+          };
         outstanding.sent = sent;
         const results = yield* transport.push(token, sent.batch);
         outstanding.sent = null;
@@ -321,11 +334,19 @@ export class SyncEngine {
         const sentAll = state.outbox.length <= sent.batch.items.length;
         state = yield* trips.readSyncState();
         if (conflicts.length === 0 && sentAll) {
-          return { pending: state.outbox.length, more: false };
+          return {
+            pending: unsent(state),
+            more: false,
+            missing: state.missing
+          };
         }
       }
-      const pending = state.outbox.length;
-      return { pending, more: pending > 0 && pending < initial };
+      const queued = state.outbox.length;
+      return {
+        pending: unsent(state),
+        more: queued > 0 && queued < initial,
+        missing: state.missing
+      };
     });
   }
 }

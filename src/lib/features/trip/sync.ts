@@ -21,6 +21,7 @@ export type SyncSnapshot = {
   owner: string | null;
   cursor: number;
   outbox: readonly OutboxEntry[];
+  missing: number;
 };
 
 export type SyncAck = {
@@ -78,12 +79,16 @@ const pendingCount = (sync: SyncState) => Object.keys(sync.pending).length;
 const snapshotOf = (trips: readonly Trip[], sync: SyncState): SyncSnapshot => {
   const byId = new Map(trips.map((trip) => [trip.id, trip]));
   const outbox: OutboxEntry[] = [];
+  let missing = 0;
   const pending = Object.entries(sync.pending).sort(
     ([, a], [, b]) => a.generation - b.generation
   );
   for (const [tripId, { generation, deleted }] of pending) {
     const trip = deleted ? null : (byId.get(tripId) ?? null);
-    if (!deleted && !trip) continue;
+    if (!deleted && !trip) {
+      missing += 1;
+      continue;
+    }
     outbox.push({
       tripId,
       generation,
@@ -91,7 +96,7 @@ const snapshotOf = (trips: readonly Trip[], sync: SyncState): SyncSnapshot => {
       trip
     });
   }
-  return { owner: sync.owner, cursor: sync.cursor, outbox };
+  return { owner: sync.owner, cursor: sync.cursor, outbox, missing };
 };
 
 const entry = <V>(

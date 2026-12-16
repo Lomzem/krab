@@ -73,7 +73,8 @@ const settledAt = (positions: PositionSource, tapAt: number, now: number) => {
 const store = (
   storage: TripStorage,
   command: DropCommand,
-  where: Located
+  where: Located,
+  retrying = false
 ): Effect.Effect<PlacedDrop, DropNotSaved | CannotDropAgain> =>
   storage
     .readModifyWrite(
@@ -88,7 +89,7 @@ const store = (
             rough: roughness(placed.drop.position)
           }
         })),
-      isActive
+      retrying ? undefined : isActive
     )
     .pipe(
       Effect.tap(() => storage.requestPersistence),
@@ -98,7 +99,7 @@ const store = (
             cause,
             tapAt: command.tapAt,
             hasPosition: where.position !== null,
-            retry: Effect.suspend(() => store(storage, command, where))
+            retry: Effect.suspend(() => store(storage, command, where, true))
           })
         )
       )

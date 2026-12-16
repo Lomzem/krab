@@ -496,7 +496,10 @@ export const tripStorage = (
   const refresh = () => {
     if (mirror) Effect.runFork(Effect.ignore(read(() => undefined)));
   };
-  if (tabs) tabs.onmessage = refresh;
+  if (tabs)
+    tabs.onmessage = () => {
+      if (typeof document === 'undefined' || !document.hidden) refresh();
+    };
   if (typeof document !== 'undefined')
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') refresh();

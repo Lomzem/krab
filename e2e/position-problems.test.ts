@@ -170,6 +170,69 @@ const resume = () => {
   document.dispatchEvent(new Event('visibilitychange'));
 };
 
+type KeptWindow = { kept?: boolean };
+
+const answerSettles = (page: Page) =>
+  page.evaluate(async () => {
+    await navigator.permissions.query({ name: 'geolocation' });
+    await new Promise((settled) => {
+      setTimeout(settled, 100);
+    });
+  });
+
+test('when Settings already allow location, a denied Try again keeps the page while a gear edit is unsaved, and starts a fresh page once nothing is unsaved', async ({
+  page
+}) => {
+  const sheet = page.getByRole('dialog', { name: 'Pot 1' });
+  const steps = page.getByRole('dialog', { name: 'Turn on location' });
+  const guidance = page.getByRole('region', { name: 'Location is off' });
+  const label = sheet.getByLabel('Label');
+  let loads = 0;
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, MADE_UP_SEA);
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await denyLocation(page);
+  await page.evaluate(() => {
+    (window as KeptWindow).kept = true;
+  });
+  page.on('load', () => {
+    loads += 1;
+  });
+
+  await guidance.getByRole('button', { name: 'Show steps' }).click();
+  await steps.getByRole('button', { name: 'Try again' }).click();
+  await expect(steps).toBeHidden();
+  await page
+    .getByRole('main')
+    .getByRole('button')
+    .filter({ hasText: 'Pot 1' })
+    .click();
+  await label.fill('red float');
+  await denyLocation(page);
+  await answerSettles(page);
+
+  await expect(label).toHaveValue('red float');
+  expect(await page.evaluate(() => (window as KeptWindow).kept)).toBe(true);
+  expect(loads).toBe(0);
+
+  await page.keyboard.press('Escape');
+  await sheet.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(sheet).toBeHidden();
+  await guidance.getByRole('button', { name: 'Show steps' }).click();
+  const reloaded = page.waitForEvent('load');
+  await steps.getByRole('button', { name: 'Try again' }).click();
+  await denyLocation(page);
+  await reloaded;
+  expect(loads).toBe(1);
+  expect(await page.evaluate(() => (window as KeptWindow).kept)).toBe(
+    undefined
+  );
+});
+
 const findingDropPositionShown = async (page: Page) => {
   await page.clock.runFor(0);
   return page.getByRole('heading', { name: 'Finding drop position' }).count();

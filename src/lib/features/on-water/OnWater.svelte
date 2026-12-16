@@ -500,6 +500,12 @@
     return prepareButton?.isConnected ? prepareButton : restingFocus();
   };
 
+  const reloadSafe = () =>
+    water.unsaved.length === 0 &&
+    !water.placementBlocked() &&
+    !gearSheet.dirty &&
+    !gearSheet.busy;
+
   const endReturnFocus = () =>
     endButton?.isConnected ? endButton : restingFocus();
 
@@ -879,7 +885,7 @@
   onretry={() => {
     stepsOpen = false;
     void watch.retry().then((outcome) => {
-      if (outcome === 'needs-fresh-page') location.reload();
+      if (outcome === 'needs-fresh-page' && reloadSafe()) location.reload();
     });
   }}
   returnFocus={() => (stepsOpener?.isConnected ? stepsOpener : restingFocus())}

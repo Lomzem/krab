@@ -1952,20 +1952,31 @@ const removeStoredTrip = (phone: Device, tripId: string) =>
     };
   });
 
-it('never sends a pending trip whose stored body is missing as a deletion, and keeps it queued', async () => {
+it('reports a sync error for a pending trip whose stored body is missing, keeps it queued, and never sends it as a deletion', async () => {
   const phone = device(timers, 'ana');
   const first = await drop(phone, 'pot');
   await phone.engine.start('ana');
   expect(server.rows('ana')).toHaveLength(1);
+  expect(phone.engine.state).toEqual({ phase: 'idle', pending: 0 });
   await drop(phone, 'net');
   await removeStoredTrip(phone, first.trip.id);
 
   await phone.engine.syncNow();
 
+  expect(phone.engine.state).toEqual({ phase: 'error', pending: 1 });
   expect(server.pushes()).toHaveLength(1);
+  expect(
+    server
+      .pushes()
+      .flatMap(({ args }) => args.items as { trip: unknown }[])
+      .filter(({ trip }) => trip === null)
+  ).toEqual([]);
   expect(server.rows('ana')).toHaveLength(1);
   expect(server.rows('ana')[0]?.deleted).not.toBe(true);
-  expect(await pending(phone)).toBe(0);
+  expect(await run(phone.book.sync.readSyncState())).toMatchObject({
+    outbox: [],
+    missing: 1
+  });
   expect(await run(phone.book.sync.enqueueAllTripsForSync())).toBe(1);
 });
 

@@ -2595,6 +2595,30 @@ test('a map whose graphics context is lost and restored keeps drawing gear that 
   expect(errors).toEqual([]);
 });
 
+test('a map whose graphics context is lost and never restored falls back to the gear list after five seconds', async ({
+  page
+}) => {
+  await dropPotAndOpenMap(page);
+  await expect(potOnMap(page)).toBeVisible();
+  const lost = await page.locator('.maplibregl-canvas').evaluate((canvas) => {
+    if (!(canvas instanceof HTMLCanvasElement)) return false;
+    const context = canvas.getContext('webgl2') ?? canvas.getContext('webgl');
+    const lose = context?.getExtension('WEBGL_lose_context');
+    if (!lose) return false;
+    lose.loseContext();
+    return true;
+  });
+  expect(lost).toBe(true);
+  const fallback = mapArea(page).getByText("This phone can't show maps");
+  await expect(fallback).toBeHidden();
+
+  await expect(fallback).toBeVisible({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Show gear list' }).click();
+  await expect(
+    page.getByRole('tab', { name: 'Gear', exact: true })
+  ).toHaveAttribute('aria-selected', 'true');
+});
+
 test('with the map kept behind Gear and Past trips, every screen passes the accessibility checks and the hidden map stays out of reach', async ({
   page
 }) => {

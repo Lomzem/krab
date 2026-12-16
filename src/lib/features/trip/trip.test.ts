@@ -514,6 +514,36 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   expect(next.name).toBe('Pot 3');
 });
 
+const tripDrops = (trip: Trip | null) => [
+  trip?.id,
+  trip?.drops.map(({ id }) => id)
+];
+
+it('replaying a saved drop’s Retry after its trip ended and another began keeps that drop only in its first trip', async () => {
+  const { open } = harness();
+  const book = await open();
+  abortNextTransaction();
+  const failure = await run(
+    Effect.flip(book.placeDrop({ kind: 'pot' }).result)
+  );
+  assert(failure._tag === 'DropNotSaved');
+  const first = await run(failure.retry);
+  await run(book.endTrip(first.trip.id));
+  const second = await place(book, 'net');
+
+  const replay = await run(failure.retry);
+  const { active, past } = await run((await open()).trips());
+
+  expect([replay.trip.id, replay.drop.id]).toEqual([
+    first.trip.id,
+    first.drop.id
+  ]);
+  expect([...past, active].map(tripDrops)).toEqual([
+    [first.trip.id, [first.drop.id]],
+    [second.trip.id, [second.drop.id]]
+  ]);
+});
+
 const prepared = (details: Parameters<typeof checkedDetails>[0]) => {
   const checked = checkedDetails(details);
   assert(Result.isSuccess(checked));
@@ -2751,15 +2781,49 @@ it('dates and groups a past trip in the phone’s current time zone after the zo
   const last = await placeAt(book, state, '2031-06-11T08:00:00-04:00');
   const ended = await run(book.endTrip(last.trip.id));
   const datesOf = () => pastTripSummaries([ended]).map(({ dates }) => dates);
+  const pastDays = () => {
+    const { multiDay, rows } = pastGear(ended, 'all');
+    return { multiDay, days: rows.map(({ day }) => day?.text ?? null) };
+  };
+  const activeDays = () => {
+    const { multiDay, inWater } = activeGear(last.trip, null, state.now, 'all');
+    return {
+      multiDay,
+      days: inWater
+        .map(({ name, day }) => [name, day?.text ?? null])
+        .sort(([a], [b]) => String(a).localeCompare(String(b)))
+    };
+  };
   expect(datesOf()).toEqual(['Wednesday, June 11, 2031']);
+  expect(pastDays()).toEqual({ multiDay: false, days: [null, null] });
+  expect(activeDays()).toEqual({
+    multiDay: false,
+    days: [
+      ['Pot 1', null],
+      ['Pot 2', null]
+    ]
+  });
 
   vi.stubEnv('TZ', 'America/Los_Angeles');
 
   expect(datesOf()).toEqual(['Tuesday, June 10 to Wednesday, June 11, 2031']);
+  expect(pastDays()).toEqual({ multiDay: true, days: ['Day 1', 'Day 2'] });
+  expect(activeDays()).toEqual({
+    multiDay: true,
+    days: [
+      ['Pot 1', 'Day 1'],
+      ['Pot 2', 'Day 2']
+    ]
+  });
   expect(statusByDay(ended)).toEqual([
     ['Day 1', [['Pot 1', 'Uncollected']]],
     ['Day 2', [['Pot 2', 'Uncollected']]]
   ]);
+
+  vi.stubEnv('TZ', 'America/New_York');
+
+  expect(pastDays()).toEqual({ multiDay: false, days: [null, null] });
+  expect(activeDays().multiDay).toBe(false);
 });
 
 it('adds start times only to past trips that share a date text, with singular and plural drop counts', async () => {
@@ -2836,7 +2900,8 @@ it('upgrades a version 1 database with its stored trips kept, and starts its syn
   expect(await run(book.sync.readSyncState())).toEqual({
     owner: null,
     cursor: 0,
-    outbox: []
+    outbox: [],
+    missing: 0
   });
 });
 
@@ -2972,7 +3037,8 @@ it('applies remote trips, a tombstone and the cursor in one write and shows only
   expect(merge.mock.calls).toEqual([[trip, ended]]);
   expect(await run(book.sync.readSyncState())).toMatchObject({
     cursor: 4,
-    outbox: []
+    outbox: [],
+    missing: 0
   });
   expect(await run(book.trips())).toEqual(committed);
 });
@@ -3034,7 +3100,7 @@ it('never brings back a past trip another tab deleted when this tab saves next, 
   expect(idsOf(shown.at(-1)?.active)).toEqual([[active.drop.id, true]]);
 });
 
-it('acknowledges a sync batch and resets sync without reading or showing trips', async () => {
+it('read cost: acknowledging a sync batch and resetting sync scan no trips and show nothing', async () => {
   let shown = 0;
   const { open } = harness(() => {
     shown += 1;
@@ -3059,11 +3125,12 @@ it('acknowledges a sync batch and resets sync without reading or showing trips',
   expect(await run(book.sync.readSyncState())).toEqual({
     owner: 'ana',
     cursor: 0,
-    outbox: []
+    outbox: [],
+    missing: 0
   });
 });
 
-it('reads only the active trip for a change once trips are shown, and every trip before that or once another tab ended it', async () => {
+it('read cost: a change scans every trip before trips are shown or once another tab ended the active trip, and only the active trip once it is shown', async () => {
   const { open, attach, advance } = withoutLocation();
   vi.stubGlobal('BroadcastChannel', undefined);
   const tabA = await open();

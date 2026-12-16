@@ -31,15 +31,9 @@ type DraftWrite = {
   roster: Roster;
   saved: boolean;
 };
-export type SetupReceipt = {
-  readonly tripCommitted: true;
-  readonly setupSaved: boolean;
-};
+export type SetupReceipt = { readonly setupSaved: boolean };
 
-const committed = (setupSaved: boolean): SetupReceipt => ({
-  tripCommitted: true,
-  setupSaved
-});
+const committed = (setupSaved: boolean): SetupReceipt => ({ setupSaved });
 
 const DetailsSchema = Schema.Struct({
   label: Schema.String,

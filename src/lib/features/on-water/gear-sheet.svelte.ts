@@ -157,6 +157,7 @@ export class SheetDraft {
         enumerable: true,
         get: () => this.#edits[field] ?? draftOf(this.#base().drop)[field],
         set: (value: string) => {
+          this.#begin();
           this.#edits = { ...this.#edits, [field]: value };
         }
       });
@@ -172,6 +173,7 @@ export class SheetDraft {
   }
 
   set kind(kind: Kind) {
+    this.#begin();
     this.#kind = kind;
   }
 
@@ -185,7 +187,13 @@ export class SheetDraft {
 
   typeCatch(drop: Drop, value: CatchDraft | null) {
     if (drop.collectedAt === null) return;
+    this.#begin();
     this.#typedCatch = { collectedAt: drop.collectedAt, value };
+  }
+
+  #begin() {
+    const { drop, gear } = this.#base();
+    this.expected ??= { drop, gear };
   }
 
   of(drop: Drop): GearDraft {
@@ -434,7 +442,10 @@ export class GearSheetSession {
         return null;
       },
       (outcome) => {
-        if (outcome?.result === null) return;
+        if (outcome?.result === null) {
+          this.#rebase(edit.expected);
+          return;
+        }
         this.#commands.saveLost(subject.name);
         if (outcome && outcome.result !== 'storage') return;
         if (!draftChanged(drop, gear.kind, value)) return;
@@ -526,6 +537,15 @@ export class GearSheetSession {
       this.#commands.showOnMap(subject);
       this.close();
     });
+  }
+
+  #rebase(replaced: NonNullable<DropEdit['expected']>) {
+    const subject = this.#subject;
+    const draft = this.#draft;
+    const expected = draft?.expected;
+    if (!subject || !expected || subject.drop.id !== replaced.drop.id) return;
+    if (!sameDrop({ trip: subject.trip, ...expected }, replaced)) return;
+    draft.expected = { drop: subject.drop, gear: subject.gear };
   }
 
   #restart() {

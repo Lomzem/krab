@@ -51,6 +51,7 @@
   const FOCUS_REACH = 11;
   const ICON_BUTTON = `flex h-11 w-full touch-manipulation landscape-map:w-11 items-center justify-center ${FOCUS_INSET} ${PRESS} active:bg-muted`;
   const CREDITS_HOLD_MS = 5000;
+  const CONTEXT_RESTORE_MS = 5000;
   const CREDIT_LINK = `flex min-h-11 items-center px-3 text-base underline underline-offset-3 ${FOCUS_INSET}`;
   const SAFE_EDGE_SLACK = 1 + 1e-6;
   const MOUNT_REACH = 2;
@@ -743,14 +744,21 @@
       return;
     }
     let contextLost = false;
+    let restoreWait: ReturnType<typeof setTimeout> | undefined;
+    const giveUpOnContext = () => {
+      failed = true;
+    };
     map = created;
     created.touchZoomRotate.disableRotation();
     created.keyboard.disableRotation();
     created.on('webglcontextlost', () => {
       contextLost = true;
+      clearTimeout(restoreWait);
+      restoreWait = setTimeout(giveUpOnContext, CONTEXT_RESTORE_MS);
     });
     created.on('webglcontextrestored', () => {
       contextLost = false;
+      clearTimeout(restoreWait);
       fitCanvas();
       if (overview) void frameSoon();
       else hideOffscreen();
@@ -842,6 +850,7 @@
     void apply();
     return () => {
       clearTimeout(creditsHold);
+      clearTimeout(restoreWait);
       root?.removeEventListener('pointerdown', touched);
       startGeneration();
       refit.disconnect();

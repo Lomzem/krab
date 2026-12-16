@@ -544,7 +544,7 @@ test('deleting a drop already deleted in another tab closes the sheet without an
 });
 
 for (const target of ['Pot 2', 'Pot 1']) {
-  test(`a Save of ${target} in another tab refreshes this tab but keeps the open sheet's typed catch and label`, async ({
+  test(`a Save of ${target} in another tab refreshes this tab but keeps the open sheet's typed catch and label, and Save here never overwrites that tab's edit`, async ({
     page,
     context
   }) => {
@@ -593,6 +593,26 @@ for (const target of ['Pot 2', 'Pot 1']) {
     await expect(
       sheet.getByRole('button', { name: 'Discard changes' })
     ).toBeVisible();
+    await sheet.getByRole('button', { name: 'Keep editing' }).click();
+
+    await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+    if (target === 'Pot 1') {
+      await expect(sheet.getByRole('alert')).toHaveText(
+        "Couldn't save, drop changed"
+      );
+      await expect(
+        sheet.getByRole('button', { name: 'Details blue buoy' })
+      ).toBeVisible();
+      await expect(kept).not.toHaveValue('3');
+    } else {
+      await expect(sheet).toBeHidden();
+    }
+    await page.reload();
+    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await expect(gearRow(page, target)).toContainText('blue buoy');
+    await expect(gearRow(page, 'Pot 1')).toContainText(
+      target === 'Pot 1' ? 'blue buoy' : 'red float'
+    );
   });
 }
 

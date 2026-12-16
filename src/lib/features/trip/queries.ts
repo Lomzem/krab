@@ -98,14 +98,22 @@ const dayFilter = (
 
 type Projected = { drop: Drop; gear: Gear; name: string; day: Day | null };
 
+const zoneKey = (trip: Trip) => {
+  const year = new Date(trip.startedAt).getFullYear();
+  return [new Date(trip.startedAt), new Date(year, 0, 1), new Date(year, 6, 1)]
+    .map((at) => String(at.getTimezoneOffset()))
+    .join(' ');
+};
+
 const projections = new WeakMap<
   Trip,
-  { rows: Projected[]; multiDay: boolean }
+  { rows: Projected[]; multiDay: boolean; zone: string }
 >();
 
 const projection = (trip: Trip) => {
+  const zone = zoneKey(trip);
   const cached = projections.get(trip);
-  if (cached) return cached;
+  if (cached?.zone === zone) return cached;
   const gearById = new Map<string, Gear>();
   for (const gear of trip.gear) {
     if (!gearById.has(gear.id)) gearById.set(gear.id, gear);
@@ -118,7 +126,7 @@ const projection = (trip: Trip) => {
       ? [{ drop, gear, name: gearName(gear), day: dayFor(drop) }]
       : [];
   });
-  const projected = { rows, multiDay };
+  const projected = { rows, multiDay, zone };
   projections.set(trip, projected);
   return projected;
 };
@@ -228,12 +236,12 @@ type Standing = Pick<
   'aboard' | 'collected' | 'counts' | 'collectedCount' | 'multiDay'
 > & { wet: Projected[] };
 
-const standings = new WeakMap<Trip, Standing>();
+const standings = new WeakMap<Trip, { standing: Standing; zone: string }>();
 
 const standingOf = (trip: Trip): Standing => {
   const cached = standings.get(trip);
-  if (cached) return cached;
-  const { rows, multiDay } = projection(trip);
+  const { rows, multiDay, zone } = projection(trip);
+  if (cached?.zone === zone) return cached.standing;
   const collected = rows
     .flatMap(({ drop, ...row }): CollectedRow[] =>
       drop.collectedAt === null
@@ -260,7 +268,7 @@ const standingOf = (trip: Trip): Standing => {
     ...gearCounts(trip),
     multiDay
   };
-  standings.set(trip, standing);
+  standings.set(trip, { standing, zone });
   return standing;
 };
 

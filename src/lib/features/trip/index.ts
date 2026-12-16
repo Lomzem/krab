@@ -81,7 +81,13 @@ export type {
 } from './types';
 export type { StorageFailed };
 export type { DropAttempt, DropNotSaved, DropPhase, PlacedDrop };
-export type { OutboxEntry, RemoteTrip, SyncAck, TripSync } from './sync';
+export type {
+  OutboxEntry,
+  RemoteTrip,
+  SyncAck,
+  SyncSnapshot,
+  TripSync
+} from './sync';
 
 export {
   canDropAgain,
