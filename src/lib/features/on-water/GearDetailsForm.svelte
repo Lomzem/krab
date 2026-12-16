@@ -22,7 +22,6 @@
     type InvalidField
   } from './details-draft';
   import type { GearSheetSession, SheetDraft } from './gear-sheet.svelte';
-  import { setupSummary } from './next-drop-prep';
   import type { GearRoster } from './roster.svelte';
   import KindField from './KindField.svelte';
 
@@ -55,14 +54,11 @@
   const idPrefix = $derived(`gear-${drop.id}`);
   const inWater = $derived(isInWater(drop));
   const repeat = $derived(
-    canDropAgain(subject.trip, drop) ? roster.repeatFor(subject.gear) : null
+    canDropAgain(subject.trip, drop)
+      ? roster.repeatFor(subject.gear, checkDetails(draft.of(drop).details))
+      : null
   );
-  const repeatSummary = $derived.by(() => {
-    if (!repeat) return '';
-    if (repeat.summary) return repeat.summary;
-    const details = checkDetails(draft.of(drop).details);
-    return details ? setupSummary(details) : '';
-  });
+  const repeatSummary = $derived(repeat?.summary ?? '');
   const retrievalStatus = $derived.by(() => {
     if (drop.liftedAt === undefined) return 'Collected';
     return subject.trip.endedAt === null ? 'Aboard' : 'Brought aboard';
@@ -283,7 +279,7 @@
         }}
       >
         <span class="text-base font-semibold text-muted-foreground"
-          >{repeat?.summary ? 'Last soak' : 'Details'}</span
+          >{repeat?.details ? 'Last soak' : 'Details'}</span
         >
         <span class="min-w-0 flex-1 truncate text-base text-muted-foreground"
           >{detailsShown ? '' : detailsCue}</span

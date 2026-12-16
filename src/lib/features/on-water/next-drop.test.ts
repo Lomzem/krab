@@ -325,3 +325,39 @@ it('leaves the next drop alone when a stale Undo finds the gear already collecte
   expect(water.next.isReadyFor('North')).toBe(false);
   expect(water.roster.board(null).selected?.code).toBe('South');
 });
+
+it('stores exactly the Drop again setup it previews for a moved drop with zero depth, a blank preparation and a zero-depth preparation', async () => {
+  phoneStorage();
+  const water = await onWater();
+  water.roster.addMany('Red\nBlue', 'pot', null);
+  water.next.saveFor('Red', { ...NOTHING, bait: ' Clam ', depthFt: 0 });
+  await water.drop('pot', 'Red');
+  const placed = water.trip?.drops[0];
+  assert(placed);
+  expect(await water.move(placed.id)).toBe(true);
+  const againAfterLift = async () => {
+    const drop = water.trip?.drops.at(-1);
+    assert(drop);
+    expect(await water.lift(drop.id)).toBe(true);
+    const lifted = water.trip?.drops.at(-1);
+    const gear = water.trip?.gear.find(({ id }) => id === lifted?.gearId);
+    assert(lifted && gear);
+    const preview = water.roster.repeatFor(gear, lifted);
+    assert(preview?.setup);
+    await water.dropAgain(lifted.id);
+    const stored = water.trip?.drops.at(-1);
+    assert(stored && stored.id !== lifted.id);
+    expect({ bait: stored.bait, depthFt: stored.depthFt }).toEqual({
+      bait: preview.setup.bait,
+      depthFt: preview.setup.depthFt
+    });
+    return [preview.summary, stored.bait, stored.depthFt];
+  };
+
+  expect(water.trip.drops.at(0)?.moves).toHaveLength(1);
+  expect(await againAfterLift()).toEqual(['Clam · 0 ft', 'Clam', 0]);
+  water.next.saveFor('Red', NOTHING);
+  expect(await againAfterLift()).toEqual(['No bait or depth', '', null]);
+  water.next.saveFor('Red', { ...NOTHING, depthFt: 0 });
+  expect(await againAfterLift()).toEqual(['0 ft', '', 0]);
+});

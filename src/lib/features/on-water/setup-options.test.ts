@@ -1,9 +1,13 @@
 import { expect, it } from 'vitest';
+import { validDepth, type Drop } from '#lib/features/trip/index.js';
 import {
   setupChoices,
   baitMatches,
+  baitKey,
+  baitLabel,
   savedBait,
-  type BaitChoice
+  type BaitChoice,
+  type SetupChoices
 } from './setup-options';
 
 const trip = (id: string, drops: [string, number, string][]) => ({
@@ -185,4 +189,140 @@ it('takes two distinct saved depths, preferring preparations and the edited trip
       .depths
   ).toEqual([113.5, 97]);
   expect(setupChoices([previous], 'here').depths).toEqual([185]);
+});
+
+type History = {
+  id: string;
+  drops: Pick<Drop, 'id' | 'placedAt' | 'bait' | 'depthFt' | 'moves'>[];
+};
+
+const exhaustiveChoices = (
+  trips: readonly History[],
+  editedTripId: string,
+  prepared: readonly Pick<Drop, 'bait' | 'depthFt'>[],
+  editedDropId?: string
+): SetupChoices => {
+  const baits = new Map<string, BaitChoice>();
+  const depths = new Set<number>();
+  const add = (bait: string, depth: number | null) => {
+    const key = baitKey(bait);
+    if (key !== '' && !baits.has(key)) {
+      baits.set(key, { key, label: baitLabel(bait) });
+    }
+    if (depths.size < 2 && depth !== null && validDepth(depth))
+      depths.add(depth);
+  };
+  for (const { bait, depthFt } of prepared) add(bait, depthFt);
+  const placements = [];
+  for (const one of trips) {
+    const edited = one.id === editedTripId;
+    for (const { id, placedAt, bait, depthFt, moves } of one.drops) {
+      placements.push({
+        id,
+        edited,
+        placedAt,
+        bait,
+        depthFt: edited && id === editedDropId ? null : depthFt
+      });
+      for (const move of moves ?? [])
+        placements.push({
+          id,
+          edited,
+          placedAt: move.placedAt,
+          bait: move.bait ?? '',
+          depthFt: move.depthFt ?? null
+        });
+    }
+  }
+  placements.sort(
+    (a, b) =>
+      Number(b.edited) - Number(a.edited) ||
+      b.placedAt - a.placedAt ||
+      (a.id < b.id ? -1 : Number(a.id > b.id))
+  );
+  for (const { bait, depthFt } of placements) add(bait, depthFt);
+  return { baits: [...baits.values()], depths: [...depths] };
+};
+
+it('matches an exhaustive ranking of every placement across 2000 random histories, reused and changed', () => {
+  let seed = 41;
+  const next = () => {
+    seed = (seed * 16_807) % 2_147_483_647;
+    return seed / 2_147_483_647;
+  };
+  const pick = <T>(items: readonly T[]) =>
+    items[Math.floor(next() * items.length)] ?? items[0];
+  const baits = [
+    'Squid',
+    'squid ',
+    'Herring',
+    ' HERRING',
+    'Clam',
+    '',
+    'Fish  heads'
+  ];
+  const depths = [null, 0, 40, 40, 70, -3, 1234.5];
+  const ids = ['a', 'b', 'c', 'd', 'e'];
+  const randomDrop = () => ({
+    id: pick(ids),
+    placedAt: pick([100, 200, 300]),
+    bait: pick(baits),
+    depthFt: pick(depths),
+    ...(next() < 0.3 && {
+      moves: [
+        {
+          placedAt: pick([50, 100, 200]),
+          position: null,
+          noPosition: 'skipped' as const,
+          ...(next() < 0.5 && { bait: pick(baits) }),
+          ...(next() < 0.5 && { depthFt: pick(depths) })
+        }
+      ]
+    })
+  });
+  const histories = Array.from({ length: 6 }, (_, index) => ({
+    id: pick(['t1', 't2', 't3', `t${String(index + 4)}`]),
+    drops: Array.from({ length: Math.floor(next() * 6) }, randomDrop)
+  }));
+  for (let round = 0; round < 2000; round += 1) {
+    const trips = histories.filter(() => next() < 0.7);
+    if (next() < 0.2) {
+      const index = Math.floor(next() * histories.length);
+      const changed = histories.at(index);
+      if (changed)
+        histories[index] = { ...changed, drops: changed.drops.slice(1) };
+    }
+    const prepared = Array.from({ length: Math.floor(next() * 3) }, () => ({
+      bait: pick(baits),
+      depthFt: pick(depths)
+    }));
+    const edited = pick(['t1', 't2', 't3', 'none']);
+    const dropId = next() < 0.5 ? pick(ids) : undefined;
+    expect(setupChoices(trips, edited, prepared, dropId)).toEqual(
+      exhaustiveChoices(trips, edited, prepared, dropId)
+    );
+  }
+});
+
+it('shows at most 50 bait suggestions, and typing still finds a rare older bait', () => {
+  const many = Array.from({ length: 80 }, (_, index) =>
+    choice(`Bait ${String(index + 1)}`)
+  );
+  expect(labels(baitMatches(many, '', false))).toEqual(
+    many.slice(0, 50).map(({ label }) => label)
+  );
+  expect(labels(baitMatches(many, 'bait 7', true))).toEqual([
+    'Bait 7',
+    'Bait 70',
+    'Bait 71',
+    'Bait 72',
+    'Bait 73',
+    'Bait 74',
+    'Bait 75',
+    'Bait 76',
+    'Bait 77',
+    'Bait 78',
+    'Bait 79'
+  ]);
+  expect(labels(baitMatches(many, 'BAIT 80', true))).toEqual(['Bait 80']);
 });

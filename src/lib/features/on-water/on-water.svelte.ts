@@ -215,15 +215,15 @@ export class OnWater {
   dropAgain(dropId: string) {
     const found = this.trip && findDrop([this.trip], dropId);
     if (!found) return Promise.resolve(false);
-    const repeat = this.roster.repeatFor(found.gear);
+    const repeat = this.roster.repeatFor(found.gear, found.drop);
     if (!repeat) return Promise.resolve(false);
     const { code, kind } = found.gear;
-    const { details } = repeat;
+    const { details, setup } = repeat;
     return this.#place(
       { again: dropId, code, details },
       kind,
       gearName(found.gear),
-      details ?? found.drop
+      setup ?? undefined
     );
   }
 

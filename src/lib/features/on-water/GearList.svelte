@@ -584,12 +584,12 @@
           <h2 id="aboard-title" class={groupClass}>Aboard</h2>
           <ul class={listClass}>
             {#each aboard as row (row.drop.id)}
-              {@const repeat = roster.repeatFor(row.gear)}
+              {@const repeat = roster.repeatFor(row.gear, row.drop)}
               <GearListRow
                 name={row.name}
                 kind={row.gear.kind}
                 drop={row.drop}
-                prepared={repeat?.summary}
+                prepared={repeat?.details && repeat.summary}
                 state="aboard"
                 onopen={(opener) => {
                   onopen(row.drop.id, opener);
