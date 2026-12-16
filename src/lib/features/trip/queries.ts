@@ -307,13 +307,17 @@ const tripSpan = (trip: Trip) => ({
   last: latestDrop(trip)
 });
 
-export const tripDates = (trip: Trip) => {
-  const { first, last } = tripSpan(trip);
+const datesOf = (first: number, last: number) => {
   if (localDate(first) === localDate(last)) return fullDate(first);
   if (new Date(first).getFullYear() === new Date(last).getFullYear()) {
     return `${dateInYear(first)} to ${fullDate(last)}`;
   }
   return `${fullDate(first)} to ${fullDate(last)}`;
+};
+
+export const tripDates = (trip: Trip) => {
+  const { first, last } = tripSpan(trip);
+  return datesOf(first, last);
 };
 
 const dropCount = (trip: Trip) => {
@@ -353,18 +357,36 @@ const tripCatch = (trip: Trip) => {
     : `${coverage}: ${catchText(total)}`;
 };
 
+type Archive = Pick<PastTripSummary, 'counts' | 'dropCount' | 'catchTotal'> & {
+  first: number;
+  last: number;
+};
+
+const archives = new WeakMap<Trip, Archive>();
+
+const archiveOf = (trip: Trip): Archive => {
+  const cached = archives.get(trip);
+  if (cached) return cached;
+  const archive = {
+    ...tripSpan(trip),
+    counts: pastTripCounts(trip),
+    dropCount: dropCount(trip),
+    catchTotal: tripCatch(trip)
+  };
+  archives.set(trip, archive);
+  return archive;
+};
+
 export const pastTripSummaries = (
   trips: readonly Trip[]
 ): PastTripSummary[] => {
   const rows = trips.map((trip) => {
-    const span = tripSpan(trip);
+    const { first, last, ...counted } = archiveOf(trip);
     return {
       trip,
-      dates: tripDates(trip),
-      shortDates: shortDateRange(span.first, span.last),
-      counts: pastTripCounts(trip),
-      dropCount: dropCount(trip),
-      catchTotal: tripCatch(trip)
+      dates: datesOf(first, last),
+      shortDates: shortDateRange(first, last),
+      ...counted
     };
   });
   const byDate = new Map<string, number>();

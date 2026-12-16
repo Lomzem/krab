@@ -37,8 +37,10 @@ import {
 export const KINDS: readonly Kind[] = ['pot', 'net'];
 export const KIND_NAMES: Record<Kind, string> = { pot: 'Pot', net: 'Net' };
 
+export const isActive = (trip: Trip) => trip.endedAt === null;
+
 export const activeOf = (trips: readonly Trip[]) =>
-  trips.find((trip) => trip.endedAt === null) ?? null;
+  trips.find(isActive) ?? null;
 
 export const pastOf = (trips: readonly Trip[]) =>
   trips

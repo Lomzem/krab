@@ -138,6 +138,7 @@ export type TripOptions = {
   positions: PositionSource;
   clock?: Clock;
   idb?: IDBFactory;
+  channel?: string | null;
   stored: (trips: Trips) => void;
   queued?: (pending: number) => void;
 };

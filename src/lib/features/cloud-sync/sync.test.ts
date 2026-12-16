@@ -266,6 +266,7 @@ const device = (
       subscribe: () => () => undefined
     },
     idb,
+    channel: null,
     stored: (trips) => {
       shown.push(trips);
     },

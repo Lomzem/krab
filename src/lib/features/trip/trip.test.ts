@@ -27,7 +27,8 @@ import {
   type DropEdit,
   type Fix,
   type Trip,
-  type TripBook
+  type TripBook,
+  type Trips
 } from './index';
 
 const T0 = Date.UTC(2026, 5, 1, 13, 0, 0);
@@ -51,9 +52,9 @@ const crabs = (
 
 type Timer = { at: number; wake: () => void };
 
-const harness = (
-  stored: Parameters<typeof tripBook>[0]['stored'] = () => undefined
-) => {
+type TripOptions = Parameters<typeof tripBook>[0];
+
+const harness = (stored: TripOptions['stored'] = () => undefined) => {
   const state: { now: number; fix: Fix | null; denied: boolean } = {
     now: T0,
     fix: { ...SEA, accuracyM: 5, at: T0 },
@@ -88,6 +89,7 @@ const harness = (
       }
     },
     idb,
+    channel: crypto.randomUUID(),
     stored
   };
   const tell = () => {
@@ -110,13 +112,15 @@ const harness = (
     state.denied = true;
     tell();
   };
-  const open = async () => {
-    const book = tripBook(deps);
+  const attach = (options: Partial<TripOptions> = {}) =>
+    tripBook({ ...deps, ...options });
+  const open = async (options: Partial<TripOptions> = {}) => {
+    const book = attach(options);
     await Effect.runPromise(activeIn(book));
     return book;
   };
   const listening = () => listeners.size;
-  return { state, idb, open, advance, report, deny, listening };
+  return { state, idb, attach, open, advance, report, deny, listening };
 };
 
 type Harness = ReturnType<typeof harness>;
@@ -2958,6 +2962,123 @@ it('applies remote trips, a tombstone and the cursor in one write and shows only
     outbox: []
   });
   expect(await run(book.trips())).toEqual(committed);
+});
+
+const idsOf = (trip: Trip | null | undefined) =>
+  trip?.drops.map(({ id, collectedAt }) => [id, collectedAt !== null]);
+
+it('starts one shared trip when two tabs place their first drops at the same time', async () => {
+  const { open } = withoutLocation();
+  const tabA = await open();
+  const tabB = await open();
+
+  const [a, b] = await Promise.all([place(tabA, 'pot'), place(tabB, 'net')]);
+  const trips = await run((await open()).trips());
+
+  expect(b.trip.id).toBe(a.trip.id);
+  expect(trips.past).toEqual([]);
+  expect(idsOf(trips.active)).toEqual([
+    [a.drop.id, false],
+    [b.drop.id, false]
+  ]);
+});
+
+it('keeps a drop another tab added between two changes this tab makes to the active trip', async () => {
+  const { open } = withoutLocation();
+  const tabA = await open();
+  const first = await place(tabA, 'pot');
+  const second = await place(tabA, 'pot');
+  const tabB = await open();
+
+  await run(tabA.collect(first.drop.id));
+  const foreign = await place(tabB, 'net');
+  await run(tabA.collect(second.drop.id));
+
+  expect(idsOf(await run(activeIn(await open())))).toEqual([
+    [first.drop.id, true],
+    [second.drop.id, true],
+    [foreign.drop.id, false]
+  ]);
+});
+
+it('never brings back a past trip another tab deleted when this tab saves next, and then shows it gone', async () => {
+  const shown: Trips[] = [];
+  const { open, advance } = withoutLocation();
+  const tabA = await open({ stored: (trips) => shown.push(trips) });
+  const past = await place(tabA, 'pot');
+  await run(tabA.endTrip(past.trip.id));
+  advance(86_400_000);
+  const active = await place(tabA, 'net');
+  const tabB = await open();
+
+  await run(tabB.deleteTrip(past.trip.id));
+  await run(tabA.collect(active.drop.id));
+
+  expect(await run(pastIn(await open()))).toEqual([]);
+  await vi.waitFor(() => {
+    expect(shown.at(-1)?.past).toEqual([]);
+  });
+  expect(idsOf(shown.at(-1)?.active)).toEqual([[active.drop.id, true]]);
+});
+
+it('acknowledges a sync batch and resets sync without reading or showing trips', async () => {
+  let shown = 0;
+  const { open } = harness(() => {
+    shown += 1;
+  });
+  const book = await open();
+  await place(book, 'pot');
+  const [sent] = (await run(book.sync.readSyncState())).outbox;
+  assert(sent);
+  const before = shown;
+  const getAll = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+
+  const left = await run(
+    book.sync.ackSyncBatch([
+      { tripId: sent.tripId, generation: sent.generation, serverRevision: 3 }
+    ])
+  );
+  await run(book.sync.resetSyncState('ana'));
+
+  expect(getAll).not.toHaveBeenCalled();
+  expect(shown).toBe(before);
+  expect(left).toBe(0);
+  expect(await run(book.sync.readSyncState())).toEqual({
+    owner: 'ana',
+    cursor: 0,
+    outbox: []
+  });
+});
+
+it('reads only the active trip for a change once trips are shown, and every trip before that or once another tab ended it', async () => {
+  const { open, attach, advance } = withoutLocation();
+  const alone = { channel: null };
+  const tabA = await open(alone);
+  const first = await place(tabA, 'pot');
+  const getAll = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+  const reads = async <A, E>(effect: Effect.Effect<A, E>) => {
+    const before = getAll.mock.calls.length;
+    const result = await run(effect);
+    return { result, reads: getAll.mock.calls.length - before };
+  };
+
+  const cold = attach(alone);
+  const unshown = await reads(cold.collect(first.drop.id));
+  const shown = await reads(tabA.undoCollect(first.drop.id));
+  await run(cold.endTrip(first.trip.id));
+  advance(60_000);
+  const started = await place(cold, 'net');
+  const ended = await reads(tabA.placeDrop({ kind: 'pot' }).result);
+  const trips = await run((await open(alone)).trips());
+
+  expect([unshown.reads, shown.reads, ended.reads]).toEqual([1, 0, 1]);
+  expect(shown.result.changed).toBe(true);
+  expect(ended.result.trip.id).toBe(started.trip.id);
+  expect(trips.past.map(({ id }) => id)).toEqual([first.trip.id]);
+  expect(idsOf(trips.active)).toEqual([
+    [started.drop.id, false],
+    [ended.result.drop.id, false]
+  ]);
 });
 
 const HOUR_MS = 3_600_000;

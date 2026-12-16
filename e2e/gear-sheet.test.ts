@@ -9,7 +9,8 @@ import {
   storedCollections,
   storedDrops,
   test,
-  toastOf
+  toastOf,
+  withoutTabUpdates
 } from './fixtures';
 import {
   expectAccessibleInBothThemes,
@@ -510,6 +511,7 @@ test('deleting a drop already deleted in another tab closes the sheet without an
 }) => {
   const sheet = page.getByRole('dialog');
 
+  await withoutTabUpdates(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await expect(page.getByText('Finding position')).toBeHidden();

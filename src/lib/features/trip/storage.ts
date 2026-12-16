@@ -36,6 +36,7 @@ export const NO_SYNC: SyncState = {
 };
 
 const parseTrips = Schema.decodeUnknownResult(Schema.Array(Trip));
+const parseTrip = Schema.decodeUnknownResult(Trip);
 const parseSync = Schema.decodeUnknownResult(SyncState);
 
 const failed = (cause: unknown) => new StorageFailed({ cause });
@@ -120,67 +121,29 @@ export type Plan<A, E> = (
   sync: SyncState
 ) => Result.Result<Change<A>, E>;
 
-type Started = {
-  tx: IDBTransaction;
-  order: number;
-  trips: IDBObjectStore;
-  sync: IDBObjectStore;
-  readTrips: IDBRequest;
-  readSync: IDBRequest;
+export type SyncPlan<A> = (sync: SyncState) => {
+  sync: SyncState;
+  result: A;
 };
 
-type Created = Pick<Started, 'tx' | 'order'>;
-
-type Committed = (order: number, written: Written<unknown>) => void;
+type Loaded = { trips: readonly Trip[]; sync: SyncState; all: boolean };
 
 type Written<A> = {
   result: A;
-  trips: readonly Trip[];
+  all: readonly Trip[] | null;
+  put: readonly Trip[];
+  remove: readonly string[];
   queued: number | null;
 };
 
-const readAll = ({ tx, order }: Created) =>
-  Effect.try({
-    try: (): Started => {
-      const trips = tx.objectStore(TRIPS);
-      const sync = tx.objectStore(SYNC);
-      return {
-        tx,
-        order,
-        trips,
-        sync,
-        readTrips: trips.getAll(),
-        readSync: sync.get(SYNC_KEY)
-      };
-    },
-    catch: (cause) => {
-      abortQuietly(tx);
-      return failed(cause);
-    }
-  });
+type Settle<A, E> = (outcome: Result.Result<A, E | StorageFailed>) => void;
 
-const begin = (
-  db: IDBDatabase,
-  mode: IDBTransactionMode,
-  number: () => number
-) =>
-  Effect.flatMap(
-    Effect.try({
-      try: (): Created => ({
-        tx: db.transaction([TRIPS, SYNC], mode),
-        order: number()
-      }),
-      catch: failed
-    }),
-    readAll
-  );
-
-const changed = <A>(trips: readonly Trip[], change: Change<A>) => {
-  const replaced = new Set([
-    ...change.remove,
-    ...change.put.map((trip) => trip.id)
-  ]);
-  return [...trips.filter((trip) => !replaced.has(trip.id)), ...change.put];
+const changed = (
+  trips: readonly Trip[],
+  { put, remove }: Pick<Written<unknown>, 'put' | 'remove'>
+) => {
+  const replaced = new Set([...remove, ...put.map((trip) => trip.id)]);
+  return [...trips.filter((trip) => !replaced.has(trip.id)), ...put];
 };
 
 export const queue = (
@@ -212,68 +175,106 @@ const isLocal = <A>(change: Change<A>) =>
   change.sync === undefined &&
   (change.put.length > 0 || change.remove.length > 0);
 
-const apply = <A>(
-  started: Started,
-  trips: readonly Trip[],
-  sync: SyncState,
-  change: Change<A>
-) =>
+const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
   Result.try({
     try: (): Written<A> => {
       const local = isLocal(change);
-      const next = local ? queuedLocally(sync, change) : change.sync;
-      for (const trip of change.put) started.trips.put(trip);
-      for (const id of change.remove) started.trips.delete(id);
-      if (next) started.sync.put(next, SYNC_KEY);
+      const next = local ? queuedLocally(loaded.sync, change) : change.sync;
+      const trips = tx.objectStore(TRIPS);
+      for (const trip of change.put) trips.put(trip);
+      for (const id of change.remove) trips.delete(id);
+      if (next) tx.objectStore(SYNC).put(next, SYNC_KEY);
       return {
         result: change.result,
-        trips: changed(trips, change),
+        all: loaded.all ? loaded.trips : null,
+        put: change.put,
+        remove: change.remove,
         queued: local && next ? Object.keys(next.pending).length : null
       };
     },
     catch: failed
   });
 
-const decide = <A, E>(
-  plan: Plan<A, E>,
-  trips: readonly Trip[],
-  sync: SyncState
-) =>
+const decide = <A, E>(plan: Plan<A, E>, loaded: Loaded) =>
   Result.flatMap(
-    Result.try({ try: () => plan(trips, sync), catch: failed }),
+    Result.try({ try: () => plan(loaded.trips, loaded.sync), catch: failed }),
     (planned: Result.Result<Change<A>, E>) => planned
   );
 
 const storedSync = (row: unknown) =>
-  row === undefined ? Result.succeed(NO_SYNC) : parseSync(row);
-
-const decoded = (started: Started) =>
   Result.mapError(
-    Result.all([
-      parseTrips(started.readTrips.result),
-      storedSync(started.readSync.result)
-    ]),
+    row === undefined ? Result.succeed(NO_SYNC) : parseSync(row),
     failed
   );
 
-const writeChange = <A, E>(
-  started: Started,
-  plan: Plan<A, E>
-): Result.Result<Written<A>, E | StorageFailed> =>
-  Result.flatMap(decoded(started), ([trips, sync]) =>
-    Result.flatMap(decide(plan, trips, sync), (change) =>
-      apply(started, trips, sync, change)
-    )
+const loadedAll = (trips: unknown, sync: unknown) =>
+  Result.map(
+    Result.all([Result.mapError(parseTrips(trips), failed), storedSync(sync)]),
+    ([all, state]): Loaded => ({ trips: all, sync: state, all: true })
   );
 
-const finish = <A, E>(
-  started: Started,
-  plan: Plan<A, E>,
-  committed: Committed
+const loadAll = (
+  tx: IDBTransaction,
+  then: (loaded: Result.Result<Loaded, StorageFailed>) => void
+) => {
+  const trips = tx.objectStore(TRIPS).getAll();
+  const sync = tx.objectStore(SYNC).get(SYNC_KEY);
+  sync.onsuccess = () => {
+    then(loadedAll(trips.result, sync.result));
+  };
+};
+
+const loadKeyed = (
+  tx: IDBTransaction,
+  key: string,
+  holds: (trip: Trip) => boolean,
+  then: (loaded: Result.Result<Loaded, StorageFailed>) => void
+) => {
+  const store = tx.objectStore(TRIPS);
+  const row = store.get(key);
+  const sync = tx.objectStore(SYNC).get(SYNC_KEY);
+  sync.onsuccess = () => {
+    const trip: unknown = row.result;
+    const found = trip === undefined ? null : parseTrip(trip);
+    if (found && Result.isSuccess(found) && holds(found.success)) {
+      then(
+        Result.map(storedSync(sync.result), (state) => ({
+          trips: [found.success],
+          sync: state,
+          all: false
+        }))
+      );
+      return;
+    }
+    const all = store.getAll();
+    all.onsuccess = () => {
+      then(loadedAll(all.result, sync.result));
+    };
+  };
+};
+
+const transaction = <A, E>(
+  db: IDBDatabase,
+  stores: readonly string[],
+  mode: IDBTransactionMode,
+  step: (tx: IDBTransaction, settle: Settle<A, E>) => void,
+  committed: (value: A) => void
 ) =>
   Effect.callback<A, E | StorageFailed>((resume) => {
-    const { tx, order, readSync } = started;
-    let outcome: Result.Result<Written<A>, E | StorageFailed> | null = null;
+    const opened = Result.try({
+      try: () => db.transaction([...stores], mode),
+      catch: failed
+    });
+    if (Result.isFailure(opened)) {
+      resume(Effect.fail(opened.failure));
+      return;
+    }
+    const tx = opened.success;
+    let outcome: Result.Result<A, E | StorageFailed> | null = null;
+    const settle: Settle<A, E> = (settled) => {
+      outcome = settled;
+      if (Result.isFailure(settled)) abortQuietly(tx);
+    };
     const watched = Result.try({
       try: () => {
         tx.oncomplete = () => {
@@ -281,8 +282,8 @@ const finish = <A, E>(
             resume(Effect.fail(outcome?.failure ?? failed(tx.error)));
             return;
           }
-          committed(order, outcome.success);
-          resume(Effect.succeed(outcome.success.result));
+          committed(outcome.success);
+          resume(Effect.succeed(outcome.success));
         };
         tx.onabort = () => {
           resume(
@@ -293,15 +294,67 @@ const finish = <A, E>(
             )
           );
         };
-        readSync.onsuccess = () => {
-          outcome = writeChange(started, plan);
-          if (Result.isFailure(outcome)) abortQuietly(tx);
-        };
       },
       catch: failed
     });
-    if (Result.isFailure(watched)) resume(Effect.fail(watched.failure));
+    if (Result.isFailure(watched)) {
+      resume(Effect.fail(watched.failure));
+      return;
+    }
+    const stepped = Result.try({
+      try: () => {
+        step(tx, settle);
+      },
+      catch: failed
+    });
+    if (Result.isFailure(stepped)) settle(Result.fail(stepped.failure));
   });
+
+const writeChange = <A, E>(
+  tx: IDBTransaction,
+  plan: Plan<A, E>,
+  loaded: Result.Result<Loaded, StorageFailed>
+) =>
+  Result.flatMap(loaded, (found) =>
+    Result.flatMap(decide(plan, found), (change) => apply(tx, found, change))
+  );
+
+const writeStep =
+  <A, E>(
+    plan: Plan<A, E>,
+    keyed: { key: string; holds: (trip: Trip) => boolean } | null
+  ) =>
+  (tx: IDBTransaction, settle: Settle<Written<A>, E>) => {
+    const write = (loaded: Result.Result<Loaded, StorageFailed>) => {
+      settle(writeChange(tx, plan, loaded));
+    };
+    if (keyed) loadKeyed(tx, keyed.key, keyed.holds, write);
+    else loadAll(tx, write);
+  };
+
+const resultOf = <A>(written: Written<A>) => written.result;
+
+const rewriteSync =
+  <A>(store: IDBObjectStore, plan: SyncPlan<A>) =>
+  (sync: SyncState) =>
+    Result.try({
+      try: () => {
+        const next = plan(sync);
+        store.put(next.sync, SYNC_KEY);
+        return next.result;
+      },
+      catch: failed
+    });
+
+const syncStep =
+  <A>(plan: SyncPlan<A>) =>
+  (tx: IDBTransaction, settle: Settle<A, never>) => {
+    const store = tx.objectStore(SYNC);
+    const row = store.get(SYNC_KEY);
+    row.onsuccess = () => {
+      settle(Result.flatMap(storedSync(row.result), rewriteSync(store, plan)));
+    };
+  };
 
 const isClosed = (failure: unknown) =>
   failure instanceof StorageFailed &&
@@ -311,8 +364,10 @@ const isClosed = (failure: unknown) =>
 export type TripStorage = {
   requestPersistence: Effect.Effect<void>;
   readModifyWrite: <A, E = never>(
-    plan: Plan<A, E>
+    plan: Plan<A, E>,
+    holds?: (trip: Trip) => boolean
   ) => Effect.Effect<A, E | StorageFailed>;
+  updateSync: <A>(plan: SyncPlan<A>) => Effect.Effect<A, StorageFailed>;
   read: <A>(
     view: (trips: readonly Trip[], sync: SyncState) => A
   ) => Effect.Effect<A, StorageFailed>;
@@ -340,7 +395,8 @@ const askToPersist = async () => {
 
 export const tripStorage = (
   idb: IDBFactory,
-  observers: StorageObservers
+  observers: StorageObservers,
+  channel: string | null
 ): TripStorage => {
   const tell = isolated(observers.stored);
   const queued = isolated(observers.queued ?? (() => undefined));
@@ -352,11 +408,20 @@ export const tripStorage = (
   });
   let created = 0;
   let shown = 0;
-  const committed: Committed = (order, written) => {
+  let mirror: readonly Trip[] | null = null;
+  const tabs =
+    channel !== null && typeof BroadcastChannel === 'function'
+      ? new BroadcastChannel(channel)
+      : null;
+  const committed = (order: number, written: Written<unknown>) => {
     if (written.queued !== null) queued(written.queued);
-    if (order <= shown) return;
-    shown = order;
-    tell(written.trips);
+    if (written.put.length > 0 || written.remove.length > 0)
+      tabs?.postMessage(null);
+    const base = written.all ?? mirror;
+    if (!base || (written.all && order <= shown)) return;
+    shown = Math.max(shown, order);
+    mirror = changed(base, written);
+    tell(mirror);
   };
   const number = () => {
     created += 1;
@@ -388,20 +453,59 @@ export const tripStorage = (
     Effect.sync(() => {
       if (isClosed(failure)) forget(db);
     });
-  const transact = <A, E>(mode: IDBTransactionMode, plan: Plan<A, E>) =>
+  const opened = <A, E>(
+    stores: readonly string[],
+    mode: IDBTransactionMode,
+    step: (tx: IDBTransaction, settle: Settle<A, E>) => void,
+    done: (value: A) => void
+  ) =>
     Effect.flatMap(connection, (db) =>
-      begin(db, mode, number).pipe(
-        Effect.flatMap((started) => finish(started, plan, committed)),
+      transaction(db, stores, mode, step, done).pipe(
         Effect.tapError(forgetIfClosed(db))
       )
     );
+  const transact = <A, E>(
+    mode: IDBTransactionMode,
+    plan: Plan<A, E>,
+    holds?: (trip: Trip) => boolean
+  ) =>
+    Effect.suspend(() => {
+      const key = holds && mirror?.find(holds)?.id;
+      const step = writeStep(plan, key ? { key, holds } : null);
+      let order = 0;
+      return Effect.map(
+        opened<Written<A>, E>(
+          [TRIPS, SYNC],
+          mode,
+          (tx, settle) => {
+            order = number();
+            step(tx, settle);
+          },
+          (written) => {
+            committed(order, written);
+          }
+        ),
+        resultOf
+      );
+    });
+  const updateSync = <A>(plan: SyncPlan<A>) =>
+    opened<A, never>([SYNC], 'readwrite', syncStep(plan), () => undefined);
   const read = <A>(view: (trips: readonly Trip[], sync: SyncState) => A) =>
     transact('readonly', (trips, sync) =>
       Result.succeed({ put: [], remove: [], result: view(trips, sync) })
     );
+  const refresh = () => {
+    if (mirror) Effect.runFork(Effect.ignore(read(() => undefined)));
+  };
+  if (tabs) tabs.onmessage = refresh;
+  if (typeof document !== 'undefined')
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') refresh();
+    });
   return {
     requestPersistence,
-    readModifyWrite: (plan) => transact('readwrite', plan),
+    readModifyWrite: (plan, holds) => transact('readwrite', plan, holds),
+    updateSync,
     read,
     readTrips: () => read((trips) => trips)
   };

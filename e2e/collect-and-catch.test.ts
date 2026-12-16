@@ -9,7 +9,8 @@ import {
   storedCollections,
   tapsDuring,
   test,
-  toastOf
+  toastOf,
+  withoutTabUpdates
 } from './fixtures';
 import { expectAccessibleInBothThemes } from './accessibility';
 import { failStorage, injectStorageFaults } from './storage-faults';
@@ -691,6 +692,7 @@ test('a whole-number catch refused because another tab put its gear back in the 
   context
 }) => {
   const sheet = page.getByRole('dialog');
+  await withoutTabUpdates(page);
   await collectPot(page);
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
   await sheet.getByRole('button', { name: 'Released', exact: true }).click();

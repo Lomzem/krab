@@ -4,6 +4,7 @@ import {
   queue,
   type Change,
   type StorageFailed,
+  type SyncPlan,
   type SyncState,
   type TripStorage
 } from './storage';
@@ -237,8 +238,8 @@ const enqueueUnknown = (
 };
 
 const ackPlan =
-  (acks: readonly SyncAck[]) =>
-  (_: readonly Trip[], sync: SyncState): Result.Result<Change<number>> => {
+  (acks: readonly SyncAck[]): SyncPlan<number> =>
+  (sync) => {
     const draft = draftOf(sync);
     for (const ack of acks) {
       const known = draft.revisions.get(ack.tripId) ?? 0;
@@ -246,28 +247,20 @@ const ackPlan =
       if (draft.pending.get(ack.tripId)?.generation === ack.generation)
         draft.pending.delete(ack.tripId);
     }
-    return Result.succeed({
-      put: [],
-      remove: [],
-      result: draft.pending.size,
-      sync: syncOf(draft)
-    });
+    return { sync: syncOf(draft), result: draft.pending.size };
   };
 
 const resetPlan =
-  (owner: string | null) =>
-  (_: readonly Trip[], sync: SyncState): Result.Result<Change<undefined>> =>
-    Result.succeed({
-      put: [],
-      remove: [],
-      result: undefined,
-      sync: { ...sync, owner, cursor: 0, revisions: {} }
-    });
+  (owner: string | null): SyncPlan<undefined> =>
+  (sync) => ({
+    sync: { ...sync, owner, cursor: 0, revisions: {} },
+    result: undefined
+  });
 
 export const tripSync = (storage: TripStorage): TripSync => ({
   readSyncState: () => storage.read(snapshotOf),
   enqueueAllTripsForSync: () => storage.readModifyWrite(enqueueUnknown),
-  ackSyncBatch: (acks) => storage.readModifyWrite(ackPlan(acks)),
+  ackSyncBatch: (acks) => storage.updateSync(ackPlan(acks)),
   applyRemoteSync: (remote) => storage.readModifyWrite(remotePlan(remote)),
-  resetSyncState: (owner) => storage.readModifyWrite(resetPlan(owner))
+  resetSyncState: (owner) => storage.updateSync(resetPlan(owner))
 });

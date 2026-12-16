@@ -29,6 +29,7 @@ import {
   endTrip,
   gearName,
   findDrop,
+  isActive,
   moveDrop,
   restoreDrop,
   retrieveDrop,
@@ -223,6 +224,9 @@ export type TripBook = {
   ) => Effect.Effect<void, TripNotEnded | StorageFailed>;
 };
 
+const holding = (dropId: string) => (trip: Trip) =>
+  trip.drops.some((drop) => drop.id === dropId);
+
 const tripIn = (trips: readonly Trip[], tripId: string) =>
   trips.find((trip) => trip.id === tripId) ?? null;
 
@@ -248,7 +252,7 @@ const retrieve =
             changed: changed !== null
           }
         });
-      });
+      }, isActive);
     });
 
 const undo = (storage: TripStorage, action: Retrieval) => (dropId: string) =>
@@ -271,7 +275,7 @@ const undo = (storage: TripStorage, action: Retrieval) => (dropId: string) =>
           : { trip: found.trip, name, changed: false }
       })
     );
-  });
+  }, isActive);
 
 const moving =
   (dropId: string, at: number, { lat, lon, accuracyM }: Fix) =>
@@ -303,7 +307,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
         remove: [],
         result: { trip, name: gearName(gear) }
       }));
-    }),
+    }, isActive),
   undoDrop: (dropId) =>
     storage.readModifyWrite((trips) => {
       const active = activeOf(trips);
@@ -318,7 +322,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
           ? { put: [trip], remove: [], result: trip }
           : { put: [], remove: [active.id], result: null }
       );
-    }),
+    }, isActive),
   saveDrop: (dropId, edit, kind) =>
     storage.readModifyWrite<Saved, SaveError>((trips) => {
       const found = findDrop(trips, dropId);
@@ -345,7 +349,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
           catchRecorded: edit.catch !== null
         }
       }));
-    }),
+    }, holding(dropId)),
   collect: retrieve(storage, deps.clock, 'collect'),
   lift: retrieve(storage, deps.clock, 'lift'),
   undoCollect: undo(storage, 'collect'),
@@ -358,7 +362,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
         at
       );
       return where.kind === 'ready'
-        ? storage.readModifyWrite(moving(dropId, at, where.fix))
+        ? storage.readModifyWrite(moving(dropId, at, where.fix), isActive)
         : Effect.fail(new NoFreshFix({ reason: where.kind }));
     }),
   undoMove: (move) =>
@@ -370,7 +374,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
         remove: [],
         result: { trip, name: gearName(found.gear) }
       }));
-    }),
+    }, isActive),
   deleteDrop: (dropId) =>
     storage.readModifyWrite<DeletedDrop, DropNotFound>((trips) => {
       const found = findDrop(trips, dropId);
@@ -383,7 +387,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
           ? { put: [trip], remove: [], result }
           : { put: [], remove: [found.trip.id], result }
       );
-    }),
+    }, holding(dropId)),
   restoreDrop: (deletion) =>
     storage.readModifyWrite<NamedTrip, AnotherTripActive | DroppedAgain>(
       (trips) =>
@@ -432,14 +436,19 @@ export const tripBook = ({
   stored,
   queued,
   clock = browserClock,
-  idb = indexedDB
+  idb = indexedDB,
+  channel = 'krab-trips'
 }: TripOptions): TripBook =>
   bookFor(
     { positions, clock },
-    tripStorage(idb, {
-      stored: (trips) => {
-        stored(tripsOf(trips));
+    tripStorage(
+      idb,
+      {
+        stored: (trips) => {
+          stored(tripsOf(trips));
+        },
+        queued
       },
-      queued
-    })
+      channel
+    )
   );

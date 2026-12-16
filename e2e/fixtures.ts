@@ -102,6 +102,11 @@ export const test = base.extend<{ providers: Providers }>({
   ]
 });
 
+export const withoutTabUpdates = (page: Page) =>
+  page.addInitScript(() => {
+    Reflect.deleteProperty(window, 'BroadcastChannel');
+  });
+
 export const toastOf = (page: Page) =>
   page.getByRole('region', { name: 'Messages' }).getByRole('listitem');
 
