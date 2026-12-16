@@ -255,3 +255,269 @@ it('keeps a nearby drop clear of a group whose count gains a digit, by joining i
   expect(group.ids).toEqual([...stack(101), nearby].map(({ id }) => id));
   expect(group.box).toEqual(leading(101));
 });
+
+const ORACLE_TILE_PX = 512;
+const ORACLE_GAP_PX = 4;
+const ORACLE_MAX_LAT = 85.051129;
+
+const oracleScreen = (where: MapPlace['at'], zoom: number) => {
+  const world = ORACLE_TILE_PX * 2 ** zoom;
+  const clamped = Math.max(
+    -ORACLE_MAX_LAT,
+    Math.min(ORACLE_MAX_LAT, where.lat)
+  );
+  const phi = (clamped * Math.PI) / 180;
+  return {
+    world,
+    x: ((where.lon + 180) / 360) * world,
+    y: ((1 - Math.log(Math.tan(Math.PI / 4 + phi / 2)) / Math.PI) / 2) * world
+  };
+};
+
+type Footprint = { at: MapPlace['at']; box: Box };
+
+const oracleOverlap = (a: Footprint, b: Footprint, zoom: number) => {
+  const from = oracleScreen(a.at, zoom);
+  const to = oracleScreen(b.at, zoom);
+  const across = to.x - from.x;
+  const dx = across - from.world * Math.round(across / from.world);
+  const dy = to.y - from.y;
+  return (
+    dx - b.box.left < a.box.right + ORACLE_GAP_PX &&
+    -a.box.left < dx + b.box.right + ORACLE_GAP_PX &&
+    dy - b.box.up < a.box.down + ORACLE_GAP_PX &&
+    -a.box.up < dy + b.box.down + ORACLE_GAP_PX
+  );
+};
+
+type OracleGroup = {
+  seed: MapPlace;
+  crowded: boolean;
+  box: Box;
+  members: MapPlace[];
+};
+
+const oracleBox = (seed: MapPlace, crowded: boolean, members: MapPlace[]) =>
+  crowded ? seed.leading(members.length - 1) : seed.alone;
+
+const oracleAlone = (place: MapPlace) => ({ at: place.at, box: place.alone });
+
+const oracleReaches = (seed: MapPlace, zoom: number) => (place: MapPlace) =>
+  [seed.alone, seed.leading(1)].some((box) =>
+    oracleOverlap({ at: seed.at, box }, oracleAlone(place), zoom)
+  );
+
+const oracleIds = (places: readonly MapPlace[]) => places.map(({ id }) => id);
+
+const oracleGreedy = (
+  ordered: readonly MapPlace[],
+  zoom: number,
+  stackOf: (place: MapPlace) => readonly MapPlace[]
+): OracleGroup[] => {
+  const taken = new Set<string>();
+  return ordered.flatMap((seed) => {
+    if (taken.has(seed.id)) return [];
+    const others = ordered.filter(
+      (place) => place.id !== seed.id && !taken.has(place.id)
+    );
+    const crowded =
+      stackOf(seed).length > 1 ||
+      others.some((place) =>
+        oracleOverlap(oracleAlone(seed), oracleAlone(place), zoom)
+      );
+    const near = new Set(
+      crowded
+        ? [seed, ...others]
+            .filter(oracleReaches(seed, zoom))
+            .flatMap((place) => oracleIds(stackOf(place)))
+        : [seed.id]
+    );
+    const members = ordered.filter(
+      (place) => !taken.has(place.id) && near.has(place.id)
+    );
+    for (const member of members) taken.add(member.id);
+    return [{ seed, crowded, box: oracleBox(seed, crowded, members), members }];
+  });
+};
+
+const oracleFootprint = ({ seed, box }: OracleGroup) => ({ at: seed.at, box });
+
+const oracleClear = (
+  grouped: readonly OracleGroup[],
+  ordered: readonly MapPlace[],
+  zoom: number
+): OracleGroup[] => {
+  for (const [later, spot] of grouped.entries()) {
+    const earlier = grouped
+      .slice(0, later)
+      .find((other) =>
+        oracleOverlap(oracleFootprint(other), oracleFootprint(spot), zoom)
+      );
+    if (!earlier) continue;
+    const joining = new Set([...earlier.members, ...spot.members]);
+    const members = ordered.filter((place) => joining.has(place));
+    const joined = {
+      seed: earlier.seed,
+      crowded: true,
+      box: oracleBox(earlier.seed, true, members),
+      members
+    };
+    return oracleClear(
+      grouped
+        .filter((other) => other !== spot)
+        .map((other) => (other === earlier ? joined : other)),
+      ordered,
+      zoom
+    );
+  }
+  return [...grouped];
+};
+
+const oracleSpots = (
+  places: readonly MapPlace[],
+  zoom: number,
+  first: readonly string[]
+) => {
+  const featured = (place: MapPlace) => {
+    const index = first.indexOf(place.id);
+    return index === -1 ? first.length : index;
+  };
+  const ordered = places.toSorted(
+    (a, b) => featured(a) - featured(b) || b.priority - a.priority
+  );
+  const stacks = new Map<string, readonly MapPlace[]>();
+  for (const { members } of oracleClear(
+    oracleGreedy(ordered, 19, (place) => [place]),
+    ordered,
+    19
+  )) {
+    for (const member of members) stacks.set(member.id, members);
+  }
+  const stackOf = (place: MapPlace) => stacks.get(place.id) ?? [place];
+  return oracleClear(oracleGreedy(ordered, zoom, stackOf), ordered, zoom).map(
+    ({ seed, crowded, box, members }) => ({
+      key: crowded ? `group:${seed.id}` : seed.id,
+      at: seed.at,
+      priority: seed.priority,
+      lead: seed.id,
+      ids: members.map(({ id }) => id),
+      box,
+      apart: members.some((member) => !stackOf(seed).includes(member))
+    })
+  );
+};
+
+const seeded = (seed: number) => {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
+};
+
+type Scatter = {
+  name: string;
+  count: number;
+  where: (random: () => number) => MapPlace['at'];
+};
+
+const wrapLon = (lon: number) => ((((lon + 180) % 360) + 360) % 360) - 180;
+
+const ANTIMERIDIAN: Scatter = {
+  name: 'antimeridian',
+  count: 40,
+  where: (random) => ({
+    lat: SEA.lat + (random() - 0.5) * 0.02,
+    lon: wrapLon(179.99 + (random() - 0.5) * 0.04)
+  })
+};
+
+const SCATTERS: Scatter[] = [
+  {
+    name: 'dense',
+    count: 48,
+    where: (random) => ({
+      lat: SEA.lat + (random() - 0.5) * 0.01,
+      lon: SEA.lon + (random() - 0.5) * 0.01
+    })
+  },
+  {
+    name: 'sparse',
+    count: 40,
+    where: (random) => ({
+      lat: SEA.lat + (random() - 0.5) * 6,
+      lon: SEA.lon + (random() - 0.5) * 6
+    })
+  },
+  ANTIMERIDIAN
+];
+
+const randomBox = (random: () => number): Box => ({
+  left: 14 + Math.floor(random() * 30),
+  right: 14 + Math.floor(random() * 30),
+  up: 10 + Math.floor(random() * 20),
+  down: 10 + Math.floor(random() * 24)
+});
+
+const scattered = (scatter: Scatter, seed: number): MapPlace[] => {
+  const random = seeded(seed);
+  const places: MapPlace[] = [];
+  for (let index = 0; places.length < scatter.count; index += 1) {
+    const alone = randomBox(random);
+    const digitPx = 6 + Math.floor(random() * 4);
+    const stack = random() < 0.2 ? 2 + Math.floor(random() * 3) : 1;
+    const where = scatter.where(random);
+    for (let layer = 0; layer < stack; layer += 1) {
+      places.push({
+        id: `${scatter.name}-${String(index)}-${String(layer)}`,
+        at: layer % 2 === 0 ? where : { ...where },
+        priority: [PAST, COLLECTED, IN_WATER][Math.floor(random() * 3)] ?? 0,
+        alone,
+        leading: (more) => ({
+          ...alone,
+          right: alone.right + 12 + digitPx * String(more).length
+        })
+      });
+    }
+  }
+  return places;
+};
+
+const featuredOf = (places: readonly MapPlace[], seed: number) => {
+  const random = seeded(seed * 7 + 1);
+  return places.filter(() => random() < 0.08).map(({ id }) => id);
+};
+
+it.each(
+  SCATTERS.flatMap((scatter) =>
+    [11, 23, 37].map((seed) => ({ scatter, seed, name: scatter.name }))
+  )
+)(
+  'matches the plain pairwise grouping for $name scatter $seed at every zoom from 0 to 19, with and without featured drops',
+  ({ scatter, seed }) => {
+    const places = scattered(scatter, seed);
+    const featured = featuredOf(places, seed);
+    for (let zoom = 0; zoom <= 19; zoom += 1) {
+      for (const first of [[], featured]) {
+        expect(spotsAt(places, zoom, first), `zoom ${String(zoom)}`).toEqual(
+          oracleSpots(places, zoom, first)
+        );
+      }
+    }
+  }
+);
+
+it('compares across the 180th meridian in the antimeridian scatter, so wrapped neighbours share a spot', () => {
+  const places = scattered(ANTIMERIDIAN, 11);
+  const east = places.filter(({ at }) => at.lon > 0);
+  const west = places.filter(({ at }) => at.lon < 0);
+  expect(east.length).toBeGreaterThan(0);
+  expect(west.length).toBeGreaterThan(0);
+  const isEast = (id: string) => east.some((place) => place.id === id);
+  const mixed = spotsAt(places, 10).filter(
+    ({ ids }) => new Set(ids.map(isEast)).size === 2
+  );
+  expect(mixed.length).toBeGreaterThan(0);
+});
