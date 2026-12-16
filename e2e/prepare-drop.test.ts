@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { MADE_UP_SEA } from '../playwright.config';
 import { expectAccessibleInBothThemes } from './accessibility';
 import { expect, tapsDuring, test, toastOf } from './fixtures';
@@ -33,6 +33,8 @@ const dockRow = (region: Element) =>
     return { top: box.top, height: box.height, right: box.right };
   });
 
+const LONG_TRAP = 'North channel by the old ferry landing red';
+
 const FOURTEEN_TRAPS = [
   'Alder',
   'Birch',
@@ -40,7 +42,7 @@ const FOURTEEN_TRAPS = [
   'Drift',
   'Eddy',
   'Fjord',
-  'Gull',
+  LONG_TRAP,
   'Harbor',
   'Inlet',
   'Jetty',
@@ -49,6 +51,21 @@ const FOURTEEN_TRAPS = [
   'Moor',
   'Narrows'
 ] as const;
+
+const expectSingleSave = async (sheet: Locator, bait: Locator) => {
+  await expect(sheet.getByRole('button', { name: /^Save\b/ })).toHaveCount(1);
+  const bounds = (element: Element) => {
+    const { height, left, right } = element.getBoundingClientRect();
+    return { height, left, right };
+  };
+  const saveBox = await sheet
+    .getByRole('button', { name: 'Save', exact: true })
+    .evaluate(bounds);
+  const fieldBox = await bait.evaluate(bounds);
+  expect(saveBox.height).toBeGreaterThanOrEqual(44);
+  expect(Math.abs(saveBox.left - fieldBox.left)).toBeLessThanOrEqual(1);
+  expect(Math.abs(saveBox.right - fieldBox.right)).toBeLessThanOrEqual(1);
+};
 
 const prepare = async (page: Page, label: string) => {
   await nextDrop(page).click();
@@ -263,6 +280,8 @@ test('preparing individual gear reuses the prior setup, keeps the first ready se
 
   await board.getByRole('button', { name: /^Narrows / }).click();
   await expect(sheet.getByRole('heading', { name: 'Narrows' })).toBeVisible();
+  await expectSingleSave(sheet, bait);
+  await expect(sheet.getByText(LONG_TRAP, { exact: true })).toHaveCount(0);
   await expect(bait).toHaveAttribute('autocorrect', 'off');
   await expect(bait).toHaveAttribute('spellcheck', 'false');
   await bait.fill('  Fresh   herring ');
@@ -285,7 +304,7 @@ test('preparing individual gear reuses the prior setup, keeps the first ready se
   await expect(repeat).toBeVisible();
   await expectAccessibleInBothThemes(page);
 
-  const batchTaps = await tapsDuring(page, async () => {
+  const repeatTaps = await tapsDuring(page, async () => {
     await repeat.tap();
     await save.tap();
     await expect(sheet).toBeHidden();
@@ -296,12 +315,34 @@ test('preparing individual gear reuses the prior setup, keeps the first ready se
     await expect(sheet).toBeHidden();
   });
   expect(
-    batchTaps,
+    repeatTaps,
     'taps to repeat and save two traps from the first sheet'
   ).toBe(5);
   await expect(board.getByRole('button', { name: /^Birch / })).toBeFocused();
 
+  await board
+    .getByRole('button', { name: new RegExp(`^${LONG_TRAP} `) })
+    .click();
+  await expect(sheet.getByRole('heading', { name: LONG_TRAP })).toBeVisible();
+  await sheet.getByLabel('Depth').fill('140');
+  await bait.fill('Mackerel');
+  await sheet.getByRole('button', { name: 'Add notes' }).click();
+  await sheet.getByLabel('Notes').fill('Extra line');
+  await save.tap();
+  await expect(sheet).toBeHidden();
+
   await board.getByRole('button', { name: /^Cedar / }).click();
+  await expect(sheet.getByRole('button', { name: /^\d.* ft$/ })).toHaveText([
+    '140 ft',
+    '70 ft'
+  ]);
+  await expect(sheet.getByRole('option')).toHaveText([
+    'Mackerel',
+    'Fresh herring'
+  ]);
+  await expect(
+    sheet.getByRole('button', { name: 'Repeat setup Mackerel · 140 ft' })
+  ).toBeVisible();
   await bait.fill('Discarded bait');
   await page.keyboard.press('Escape');
   await page
@@ -326,6 +367,19 @@ test('preparing individual gear reuses the prior setup, keeps the first ready se
   await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
 
   await gearTab.click();
+  const longRow = board.getByRole('button', {
+    name: new RegExp(`^${LONG_TRAP} `)
+  });
+  await expect(longRow).toContainText('Mackerel · 140 ft');
+  await longRow.click();
+  await expect(sheet.getByRole('heading', { name: LONG_TRAP })).toBeVisible();
+  await expect(sheet.getByLabel('Notes')).toHaveValue('Extra line');
+  await expect(
+    sheet.getByRole('button', { name: 'Clear preparation', exact: true })
+  ).toBeVisible();
+  await expectSingleSave(sheet, bait);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
   await board.getByRole('button', { name: /^Moor / }).click();
   await expect(
     sheet.getByRole('option', { name: 'Fresh herring' })
@@ -433,6 +487,9 @@ test('generic kind is staged until save while dock selection stays immediate, an
   await expect(sheet.getByRole('alert')).toHaveText(
     "Couldn't save preparation"
   );
+  await expect(
+    sheet.getByRole('button', { name: /^Repeat setup/ })
+  ).toHaveCount(0);
   await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
     'Sardine'
   );
@@ -462,6 +519,9 @@ test('generic kind is staged until save while dock selection stays immediate, an
   await board.getByRole('button', { name: /^Blue net / }).click();
   await expect(sheet.getByRole('heading', { name: 'Blue net' })).toBeVisible();
   await expect(sheet.getByRole('alert')).toHaveCount(0);
+  await expect(
+    sheet.getByRole('button', { name: 'Repeat setup Sardine · 86.5 ft' })
+  ).toBeVisible();
   await expect(sheet.getByRole('button', { name: /^\d.* ft$/ })).toHaveText([
     '86.5 ft'
   ]);

@@ -43,10 +43,11 @@ export const latestDropSetup = (
 };
 
 export const priorSetup = (
-  batch: TimedSetup | null,
+  prepared: TimedSetup | null,
   dropped: TimedSetup | null
 ): PrepSetup | null => {
-  if (batch?.setup && (!dropped || batch.at >= dropped.at)) return batch.setup;
+  if (prepared?.setup && (!dropped || prepared.at >= dropped.at))
+    return prepared.setup;
   return dropped?.setup ?? null;
 };
 

@@ -10,7 +10,7 @@ import {
   type DropDetails
 } from '#lib/features/trip/index.js';
 import { readSetting, writeSetting } from '#lib/shared/local-setting.js';
-import { setupSummary, type PrepSetup } from './next-drop-prep';
+import { setupSummary } from './next-drop-prep';
 import type { RosterGear } from './roster-board';
 
 const KEY = 'krab.next-drop';
@@ -152,25 +152,6 @@ export class NextDrop {
 
   saveFor(code: string, details: DropDetails, selected?: string) {
     return this.#save(gearCodeKey(code), { details, selected });
-  }
-
-  saveManyFor(
-    targets: readonly RosterGear[],
-    { bait, depthFt }: PrepSetup,
-    selected: string
-  ) {
-    const details = { label: '', bait, depthFt, notes: '' };
-    const keys = targets.map(({ code }) => gearCodeKey(code));
-    const drafts = new SvelteMap(this.#drafts);
-    for (const key of keys) {
-      if (!prepare(drafts, key, details)) return false;
-    }
-    const roster = { ...this.#roster, selected: gearCodeKey(selected) };
-    if (!this.#writeRoster(roster, drafts)) return false;
-    this.#roster = roster;
-    this.#drafts = drafts;
-    for (const key of keys) this.#taken.delete(key);
-    return true;
   }
 
   clear() {

@@ -593,11 +593,8 @@
           compass={$compass}
           onopen={opensFrom('list')}
           onprepare={openPrepare}
-          onprepared={rememberSetup}
           active={tab === 'gear'}
           {roster}
-          {suggestions}
-          prior={nextPrior}
           canEnd={!busy}
           onend={() => {
             endOpen = true;

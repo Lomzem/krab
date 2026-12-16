@@ -7,13 +7,8 @@ import {
   type Kind
 } from '#lib/features/trip/index.js';
 import type { NextDrop } from './next-drop.svelte';
-import { setupSummary, type PrepSetup } from './next-drop-prep';
-import {
-  batchSelection,
-  buildGearBoard,
-  gearEntry,
-  type RosterGear
-} from './roster-board';
+import { setupSummary } from './next-drop-prep';
+import { buildGearBoard, gearEntry, type RosterGear } from './roster-board';
 
 export { gearEntry };
 export type { BoardSlot, GearBoard, RosterGear } from './roster-board';
@@ -106,18 +101,6 @@ export class GearRoster {
       else items.set(gearCodeKey(entry.code), entry);
     }
     return this.#next.saveRoster(items, previous, key) ? 'renamed' : 'failed';
-  }
-
-  prepareMany(
-    targets: readonly RosterGear[],
-    setup: PrepSetup,
-    gear: ActiveGear | null
-  ): 'saved' | 'stale' | 'failed' {
-    const selected = batchSelection(this.board(gear), targets);
-    if (!selected) return 'stale';
-    return this.#next.saveManyFor(targets, setup, selected.code)
-      ? 'saved'
-      : 'failed';
   }
 
   prepare(target: RosterGear | null, current?: RosterGear | null) {

@@ -371,7 +371,6 @@ it('previews and rejects the whole paste on repeated, saved or deployed names', 
   expect(roster.items).toEqual([{ code: 'Big red', kind: 'pot' }]);
 });
 
-const setup = { bait: ' Crab ', depthFt: 0 };
 const prepared = { label: '', bait: 'Crab', depthFt: 0, notes: '' };
 
 it.each(['prepared drop', 'unprepared drop', 'Drop again'])(
@@ -390,7 +389,9 @@ it.each(['prepared drop', 'unprepared drop', 'Drop again'])(
       await water.collect(previous);
     }
     const targets = action === 'prepared drop' ? [alpha, beta] : [alpha];
-    expect(roster.prepareMany(targets, setup, null)).toBe('saved');
+    for (const target of targets) {
+      expect(roster.prepare(target).onsave(prepared)).toBe(true);
+    }
     roster.select('Beta');
     expect(roster.board(null).selected).toEqual(beta);
 
@@ -412,13 +413,14 @@ it.each(['prepared drop', 'unprepared drop', 'Drop again'])(
   }
 );
 
-it('saves each batch once, keeps request order for selection, and preserves other drafts across reload', () => {
+it('saves added gear once in order across reload, handling special names while preserving other drafts', () => {
   phoneStorage();
   const next = new NextDrop();
   const roster = new GearRoster(next);
   next.save(squid);
   roster.add('🐙 6', 'net');
   roster.add('Other', 'net');
+  roster.prepare(roster.items[0]).onsave(squid);
   const writes = vi.spyOn(localStorage, 'setItem');
   expect(
     roster.addMany(' __proto__ \r\n 南,  A \n\n constructor ', 'pot', null)
@@ -431,70 +433,23 @@ it('saves each batch once, keeps request order for selection, and preserves othe
     { code: '南,  A', kind: 'pot' },
     { code: 'constructor', kind: 'pot' }
   ];
-  expect(new GearRoster(new NextDrop()).items).toEqual(items);
-  const [net, other, proto, south, last] = roster.items;
-  writes.mockClear();
-  expect(roster.prepareMany([south, net, proto], squid, null)).toBe('saved');
-  expect(writes).toHaveBeenCalledTimes(1);
-  expect(new GearRoster(new NextDrop()).board(null).selected).toEqual(items[3]);
-  expect(roster.prepareMany([last], setup, null)).toBe('saved');
   const reloaded = new NextDrop();
-  expect(new GearRoster(reloaded).board(null).selected).toEqual(items[3]);
-  for (const code of ['南,  A', '🐙 6', '__proto__']) {
-    expect(reloaded.detailsFor(code)).toEqual({ ...squid, notes: '' });
-  }
-  expect(reloaded.isReadyFor(other.code)).toBe(false);
-  expect(reloaded.detailsFor('constructor')).toEqual(prepared);
+  expect(new GearRoster(reloaded).items).toEqual(items);
+  expect(reloaded.detailsFor('🐙 6')).toEqual(squid);
+  expect(reloaded.isReadyFor('Other')).toBe(false);
   expect(reloaded.details).toEqual(squid);
 });
 
-it('refuses a whole preparation if a target is repeated, changed, missing, deployed or already ready', async () => {
-  phoneStorage();
-  const water = await onWater();
-  const roster = water.roster;
-  roster.addMany('Free\nRemoved\nEdited\nWet\nReady', 'net', null);
-  const [free, removed, edited, wet, ready] = roster.items;
-  const slot = roster.board(null).slots[2];
-  assert(slot.state === 'available');
-  slot.rename('Edited', 'pot');
-  roster.remove(removed.code);
-  roster.prepare(ready).onsave(squid);
-  await water.drop('net', wet.code);
-  assert(water.trip);
-  const gear = activeGear(water.trip, null, Date.now(), 'all');
-  const writes = vi.spyOn(localStorage, 'setItem');
-  expect(roster.prepareMany([], setup, gear)).toBe('stale');
-  for (const target of [
-    free,
-    removed,
-    edited,
-    wet,
-    ready,
-    { ...free, kind: 'pot' } as const
-  ]) {
-    expect(roster.prepareMany([free, target], setup, gear)).toBe('stale');
-  }
-  expect(roster.prepareMany([free], { ...setup, depthFt: -1 }, gear)).toBe(
-    'failed'
-  );
-  expect(writes).not.toHaveBeenCalled();
-  expect(roster.prepare(free).prepared).toBe(false);
-  expect(roster.prepare(ready).details).toEqual(squid);
-  expect(roster.board(gear).selected).toEqual(ready);
-});
-
-it('keeps the roster, drafts, selection and Undo intact after refused batches, then lets a newer batch replace Undo', () => {
+it('keeps the roster, drafts, selection and Undo intact after a refused addMany write', () => {
   phoneStorage();
   const next = new NextDrop();
   const roster = new GearRoster(next);
   roster.addMany('First\nSecond\nThird', 'pot', null);
-  const [first, second] = roster.items;
   next.saveFor('First', squid);
   next.placed(next.detailsFor('First'), 'drop', 'First');
   roster.select('Third');
   const writes = refuseWrites();
   expect(roster.addMany('Fourth\nFifth', 'net', null)).toBe('failed');
-  expect(roster.prepareMany([first, second], setup, null)).toBe('failed');
   for (const current of [roster, new GearRoster(new NextDrop())]) {
     const board = current.board(null);
     expect(board.slots.map(({ item, state }) => [item.code, state])).toEqual([
@@ -507,8 +462,4 @@ it('keeps the roster, drafts, selection and Undo intact after refused batches, t
   writes.mockRestore();
   next.undone('drop');
   expect(new NextDrop().detailsFor('First')).toEqual(squid);
-  next.placed(next.detailsFor('First'), 'again', 'First');
-  expect(roster.prepareMany([first, second], setup, null)).toBe('saved');
-  next.undone('again');
-  expect(new NextDrop().detailsFor('First')).toEqual(prepared);
 });

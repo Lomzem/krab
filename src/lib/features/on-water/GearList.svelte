@@ -20,12 +20,9 @@
     type GearRow
   } from '#lib/features/trip/index.js';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
-  import type { SetupChoices } from './setup-options';
-  import BatchPrepare from './BatchPrepare.svelte';
   import Confirm from './Confirm.svelte';
   import { PROBLEM } from './controls';
   import GearForm from './GearForm.svelte';
-  import type { PrepSetup } from './next-drop-prep';
   import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
   import ListTotal from './ListTotal.svelte';
@@ -43,11 +40,8 @@
     compass,
     onopen,
     onprepare,
-    onprepared,
     active,
     roster,
-    suggestions,
-    prior,
     canEnd,
     onend,
     endedUncollected,
@@ -60,11 +54,8 @@
     compass: CompassState;
     onopen: (dropId: string, opener: HTMLElement) => void;
     onprepare: (item: RosterGear, opener: HTMLElement) => void;
-    onprepared: (setup: PrepSetup) => void;
     active: boolean;
     roster: GearRoster;
-    suggestions: SetupChoices;
-    prior: PrepSetup | null;
     canEnd: boolean;
     onend: () => void;
     endedUncollected: number | null;
@@ -479,18 +470,8 @@
       </div>
     {/if}
     {#if !empty}
-      <div class="my-2 flex flex-wrap items-center gap-2">
-        {#if available >= 2}
-          <BatchPrepare
-            {roster}
-            {board}
-            {gear}
-            {suggestions}
-            {prior}
-            {onprepared}
-          />
-        {/if}
-        {#if gear}
+      {#if gear}
+        <div class="my-2 flex flex-wrap items-center gap-2">
           {#if !board.configured}
             <ListTotal
               count={gear.inWater.length}
@@ -514,12 +495,13 @@
               if (canEnd) onend();
             }}>End trip</UiButton
           >
-        {/if}
-      </div>
+        </div>
+      {/if}
       {#if board.configured}
         {#if search !== null}
           <UiInput
             id="gear-search"
+            class="mt-2 block"
             aria-label="Search gear"
             placeholder="Search gear"
             bind:value={search}

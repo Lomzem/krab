@@ -98,20 +98,3 @@ export const buildGearBoard = (
 };
 
 export type GearBoard = ReturnType<typeof buildGearBoard>;
-
-export const batchSelection = (
-  board: GearBoard,
-  targets: readonly RosterGear[]
-) => {
-  const available = new Set(
-    board.slots
-      .filter((slot) => slot.state === 'available')
-      .map((slot) => slot.item)
-  );
-  for (const item of targets) {
-    if (!available.delete(item)) return null;
-  }
-  const first = targets.at(0);
-  if (!first) return null;
-  return board.prepared ? board.selected : first;
-};
