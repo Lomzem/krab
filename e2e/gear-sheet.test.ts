@@ -120,8 +120,11 @@ test('a gear sheet with unsaved changes ignores a backdrop tap and asks before C
   await gearRow(page, 'Pot 2').click();
   await label.fill('spare');
   await holdStorage(page);
-  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+  const collect = sheet.getByRole('button', { name: 'Collect', exact: true });
+  await collect.click();
   await expect(save).toHaveAttribute('aria-disabled', 'true');
+  await expect(collect).toHaveAttribute('aria-busy', 'true');
+  await expect(save).not.toHaveAttribute('aria-busy');
   await page.keyboard.press('Escape');
   await settle();
   await expect(sheet).toBeVisible();
@@ -662,6 +665,8 @@ for (const { back, repeat, conflict } of [
     await page.keyboard.press('Enter');
     await expect(save).toBeDisabled();
     await expect(attempt).toBeFocused();
+    await expect(attempt).toHaveAttribute('aria-busy', 'true');
+    await expect(pot).toContainText('1 Dungeness kept');
     await expect(kept).toBeDisabled();
     for (const name of [
       'One more Dungeness kept',
@@ -682,6 +687,7 @@ for (const { back, repeat, conflict } of [
     await releaseStorage(page);
     if (back) await expect(toastOf(page)).toContainText("Couldn't save Pot 1");
     else await expect(sheet.getByRole('alert')).toHaveText("Couldn't save");
+    if (!back) await expect(attempt).not.toHaveAttribute('aria-busy');
     expect(await storedCollections(page)).toEqual([
       { collected: true, catch: crabs(1, 0) }
     ]);

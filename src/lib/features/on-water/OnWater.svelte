@@ -736,6 +736,7 @@
               finding={(water.notice !== null || water.unsaved.length > 0) &&
                 readiness.status.kind === 'finding'}
               busy={water.placementBlocked(board.selected?.code)}
+              pending={water.pending !== null}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
                 prepareButton = element;
               })}

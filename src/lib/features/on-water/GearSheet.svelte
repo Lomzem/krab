@@ -151,6 +151,7 @@
     if (canUndoCollect(trip, drop))
       return {
         label: 'Undo collect',
+        control: 'undo-collect',
         run: () => {
           session.undoCollect();
         }
@@ -159,6 +160,7 @@
       return {
         label: 'Undo',
         description: 'Mark as back in water',
+        control: 'undo-lift',
         run: () => {
           session.undoLift();
         }
@@ -258,6 +260,7 @@
         size="compact"
         class="mt-6 -ml-3"
         aria-disabled={busy || session.saving}
+        pending={session.pendingControl === 'delete'}
         onclick={() => {
           session.deleteDrop();
         }}>Delete drop</UiButton
@@ -288,6 +291,7 @@
         class="min-w-0 flex-[1_1_8rem] px-2"
         aria-description={undoAction.description}
         aria-disabled={busy || session.saving}
+        pending={session.pendingControl === undoAction.control}
         onclick={undoAction.run}>{undoAction.label}</UiButton
       >
     {/if}
@@ -295,9 +299,9 @@
       type="submit"
       form={FORM_ID}
       variant={saveAction.variant}
-      aria-busy={session.writing}
+      pending={session.writing}
       aria-disabled={busy || session.saving}
-      class="min-w-0 flex-[1_1_8rem] px-2 aria-busy:opacity-100"
+      class="min-w-0 flex-[1_1_8rem] px-2"
     >
       <span class:sr-only={session.writing}>{saveLabel}</span>
       {#if session.writing}<span aria-hidden="true">Saving…</span>{/if}

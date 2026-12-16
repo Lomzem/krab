@@ -156,6 +156,7 @@
         })}
         class="min-h-14 w-full text-title"
         aria-disabled={busy}
+        pending={session.pendingControl === 'collect'}
         onclick={() => {
           session.collect();
         }}>Collect</UiButton
@@ -167,6 +168,7 @@
           size="compact"
           aria-describedby="{idPrefix}-lift"
           aria-disabled={busy || session.saving}
+          pending={session.pendingControl === 'lift'}
           onclick={() => {
             session.lift();
           }}>Bring aboard</UiButton
@@ -175,6 +177,7 @@
           size="compact"
           aria-describedby="{idPrefix}-move"
           aria-disabled={busy || session.saving}
+          pending={session.pendingControl === 'move'}
           onclick={() => {
             session.move();
           }}>Move here</UiButton
@@ -235,6 +238,7 @@
           class="w-full flex-col gap-0.5 [overflow-wrap:anywhere]"
           aria-describedby={repeatSummary ? `${idPrefix}-repeat` : undefined}
           aria-disabled={session.repeatBlocked}
+          pending={session.pendingControl === 'again'}
           onclick={() => {
             session.dropAgain();
           }}

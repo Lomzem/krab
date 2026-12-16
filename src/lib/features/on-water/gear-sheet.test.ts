@@ -350,6 +350,24 @@ it('drops a failed correction if the stored drop changed before reopening', asyn
   expect(session.dirty).toBe(false);
 });
 
+it('closes an unchanged sheet on Save at once and writes nothing, even after an edit is undone by hand', async () => {
+  const { water, session, dropId } = await collectedOnWater();
+  const trip = water.trip;
+  session.show(origin(dropId));
+  session.save();
+  expect(session.open).toBe(false);
+
+  session.show(origin(dropId));
+  assert(session.draft);
+  session.draft.details.notes = 'tangled';
+  session.draft.details.notes = '';
+  session.save();
+  expect(session.open).toBe(false);
+  expect(session.pendingControl).toBeNull();
+  await settled();
+  expect(water.trip).toBe(trip);
+});
+
 it('keeps the original drop across failed saves even if the open sheet refreshes before a retry', async () => {
   const { water, session, dropId, stored } = await collectedOnWater();
   session.show(origin(dropId));

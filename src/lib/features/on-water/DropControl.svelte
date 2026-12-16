@@ -21,6 +21,7 @@
     denied,
     finding = false,
     busy = false,
+    pending = false,
     ondrop,
     onprepare,
     onselect,
@@ -33,6 +34,7 @@
     denied: boolean;
     finding?: boolean;
     busy?: boolean;
+    pending?: boolean;
     ondrop: () => void;
     onprepare: () => void;
     onselect: (code: string) => boolean;
@@ -204,9 +206,11 @@
       <Button
         {@attach attachButton}
         aria-disabled={busy || undefined}
+        aria-busy={pending || undefined}
+        data-pending={pending || undefined}
         aria-describedby={summary ? 'drop-summary' : undefined}
         class={[
-          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-xl bg-action px-3 py-1.5 text-title leading-tight font-bold text-action-foreground shadow-xs active:brightness-95 aria-disabled:opacity-60 @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
+          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-xl bg-action px-3 py-1.5 text-title leading-tight font-bold text-action-foreground shadow-xs active:brightness-95 aria-disabled:opacity-60 data-pending:cursor-progress data-pending:opacity-100 motion-safe:data-pending:animate-pulse @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
           FOCUS,
           PRESS,
           selected

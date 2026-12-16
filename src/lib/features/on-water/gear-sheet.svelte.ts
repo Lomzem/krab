@@ -78,9 +78,20 @@ export type Leaving = 'left' | 'asked' | 'waiting' | 'kept';
 
 export type Refusal = { invalid: readonly InvalidField[] };
 
+export type SheetControl =
+  | 'save'
+  | 'again'
+  | 'collect'
+  | 'lift'
+  | 'undo-lift'
+  | 'move'
+  | 'delete'
+  | 'undo-collect';
+
 type Operation = {
   origin: SheetOrigin;
   action: 'save' | 'close' | 'other' | LabelChoice;
+  control: SheetControl | null;
   pending: boolean;
   problem: SaveProblem | null;
 };
@@ -245,6 +256,11 @@ export class GearSheetSession {
     return this.#current?.pending ?? false;
   }
 
+  get pendingControl() {
+    const operation = this.#current;
+    return operation?.pending ? operation.control : null;
+  }
+
   get problem() {
     return this.#current?.problem ?? null;
   }
@@ -372,6 +388,7 @@ export class GearSheetSession {
     if (!subject?.gear.code || this.labelLocked(swapId)) return;
     void this.#operate(
       choice,
+      null,
       () => this.#commands.reassign(subject.drop.id, code, swapId),
       (problem) => problem,
       (outcome) => {
@@ -392,6 +409,10 @@ export class GearSheetSession {
     const subject = this.#subject;
     const draft = this.#draft;
     if (!subject || !draft || this.busy || this.saving) return;
+    if (!repeat && !this.dirty && !draft.recovered) {
+      this.close();
+      return;
+    }
     const { drop, gear } = subject;
     const value = draft.of(drop);
     const checked = checkDraft(value, gear.kind);
@@ -403,6 +424,7 @@ export class GearSheetSession {
     const edit = { ...checked.edit, expected: draft.expected };
     void this.#operate(
       'save',
+      repeat ? 'again' : 'save',
       () => this.#commands.save(drop.id, edit, checked.kind),
       (problem) => {
         if (problem === 'changed') this.#startDraft();
@@ -429,6 +451,7 @@ export class GearSheetSession {
     if (!subject) return;
     void this.#operate(
       'other',
+      'collect',
       () => this.#commands.collect(subject.drop.id),
       () => {
         const expected = this.#draft?.expected;
@@ -445,27 +468,31 @@ export class GearSheetSession {
   }
 
   move() {
-    this.#closeAfter(this.#commands.move);
+    this.#closeAfter('move', this.#commands.move);
   }
 
   lift() {
-    this.#closeAfter(this.#commands.lift);
+    this.#closeAfter('lift', this.#commands.lift);
   }
 
   undoLift() {
-    this.#closeAfter(this.#commands.undoLift);
+    this.#closeAfter('undo-lift', this.#commands.undoLift);
   }
 
   deleteDrop() {
-    this.#closeAfter(this.#commands.remove);
+    this.#closeAfter('delete', this.#commands.remove);
   }
 
-  #closeAfter(action: (dropId: string, name: string) => Promise<boolean>) {
+  #closeAfter(
+    control: SheetControl,
+    action: (dropId: string, name: string) => Promise<boolean>
+  ) {
     const subject = this.#subject;
     if (!subject || this.busy || this.saving) return;
     this.leave(() => {
       void this.#operate(
         'close',
+        control,
         () => action(subject.drop.id, subject.name),
         (done) => {
           if (done) this.close();
@@ -481,6 +508,7 @@ export class GearSheetSession {
     const putBack = () => {
       void this.#operate(
         'other',
+        'undo-collect',
         () => this.#commands.undoCollect(subject.drop.id, subject.name),
         () => null
       );
@@ -523,6 +551,7 @@ export class GearSheetSession {
 
   async #operate<A>(
     action: Operation['action'],
+    control: SheetControl | null,
     work: () => Promise<A>,
     settle: (result: A) => SaveProblem | null,
     closed: (outcome: { result: A } | null) => void = () => {}
@@ -532,6 +561,7 @@ export class GearSheetSession {
     const operation: Operation = {
       origin,
       action,
+      control,
       pending: true,
       problem: null
     };
