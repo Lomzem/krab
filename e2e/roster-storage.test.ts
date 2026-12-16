@@ -119,3 +119,62 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   await gear.click();
   await expect(name).toBeVisible();
 });
+
+test('offline, gear prepared one at a time and by Repeat setup stays ready after an offline reload', async ({
+  page,
+  context,
+  providers
+}) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await expect(page.getByText('Finding position')).toBeHidden();
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  const gear = page.getByRole('tab', { name: 'Gear', exact: true });
+  const board = page.getByRole('list', { name: 'My gear' });
+  const sheet = page.getByRole('dialog');
+  const bait = sheet.getByRole('combobox', { name: 'Bait' });
+  const save = sheet.getByRole('button', { name: 'Save', exact: true });
+  const row = (name: string) =>
+    board.getByRole('button', { name: new RegExp(`^${name} `) });
+  await gear.click();
+  await page.getByRole('button', { name: 'Add several' }).tap();
+  await page.getByLabel('Gear names').fill('Alder\nBirch\nCedar');
+  await page.getByRole('button', { name: 'Add 3 pots' }).tap();
+  await expect(board.getByRole('listitem')).toHaveCount(3);
+
+  providers.cutOff();
+  await context.setOffline(true);
+  await row('Alder').tap();
+  await expect(sheet.getByRole('heading', { name: 'Alder' })).toBeVisible();
+  await bait.fill('Squid');
+  await sheet.getByLabel('Depth').fill('40');
+  await expect(sheet.getByRole('button', { name: /^Save\b/ })).toHaveCount(1);
+  await save.tap();
+  await expect(sheet).toBeHidden();
+
+  await row('Birch').tap();
+  await expect(sheet.getByRole('heading', { name: 'Birch' })).toBeVisible();
+  await expect(bait).toHaveValue('');
+  await sheet
+    .getByRole('button', { name: 'Repeat setup Squid · 40 ft', exact: true })
+    .tap();
+  await expect(bait).toHaveValue('Squid');
+  await expect(sheet.getByLabel('Depth')).toHaveValue('40');
+  await save.tap();
+  await expect(sheet).toBeHidden();
+
+  await page.reload();
+  await gear.click();
+  await expect(row('Alder')).toContainText('Squid · 40 ft');
+  await expect(row('Birch')).toContainText('Squid · 40 ft');
+  await expect(row('Cedar')).toContainText('Available');
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  const bar = page.getByRole('region', { name: 'Drop gear' });
+  await expect(bar.getByRole('button', { name: 'Drop Alder' })).toBeVisible();
+  await expect(
+    bar.getByRole('button', { name: 'Drop Alder' })
+  ).toHaveAccessibleDescription('Squid · 40 ft');
+  await expect(bar.getByRole('radio', { name: 'Birch, ready' })).toBeVisible();
+});
