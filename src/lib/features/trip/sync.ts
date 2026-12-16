@@ -74,34 +74,66 @@ export const sameValue = (a: unknown, b: unknown): boolean => {
 
 const pendingCount = (sync: SyncState) => Object.keys(sync.pending).length;
 
-const snapshotOf = (trips: readonly Trip[], sync: SyncState): SyncSnapshot => ({
-  owner: sync.owner,
-  cursor: sync.cursor,
-  outbox: Object.entries(sync.pending)
-    .sort(([, a], [, b]) => a.generation - b.generation)
-    .map(([tripId, pending]) => ({
+const snapshotOf = (trips: readonly Trip[], sync: SyncState): SyncSnapshot => {
+  const byId = new Map(trips.map((trip) => [trip.id, trip]));
+  const outbox: OutboxEntry[] = [];
+  const pending = Object.entries(sync.pending).sort(
+    ([, a], [, b]) => a.generation - b.generation
+  );
+  for (const [tripId, { generation, deleted }] of pending) {
+    const trip = deleted ? null : (byId.get(tripId) ?? null);
+    if (!deleted && !trip) continue;
+    outbox.push({
       tripId,
-      generation: pending.generation,
+      generation,
       expectedRevision: entry(sync.revisions, tripId) ?? null,
-      trip: pending.deleted
-        ? null
-        : (trips.find((trip) => trip.id === tripId) ?? null)
-    }))
-});
+      trip
+    });
+  }
+  return { owner: sync.owner, cursor: sync.cursor, outbox };
+};
 
 const entry = <V>(
   record: Readonly<Record<string, V>>,
   key: string
 ): V | undefined => record[key];
 
-const without = <V>(record: Readonly<Record<string, V>>, key: string) =>
-  Object.fromEntries(Object.entries(record).filter(([id]) => id !== key));
+type Pending = SyncState['pending'][string];
 
-const lastActivity = (trip: Trip) =>
-  Math.max(
-    trip.startedAt,
-    ...trip.drops.map((drop) => Math.max(drop.placedAt, soakEndedAt(drop) ?? 0))
-  );
+type Draft = {
+  base: SyncState;
+  generation: number;
+  revisions: Map<string, number>;
+  pending: Map<string, Pending>;
+};
+
+const draftOf = (sync: SyncState): Draft => ({
+  base: sync,
+  generation: sync.generation,
+  revisions: new Map(Object.entries(sync.revisions)),
+  pending: new Map(Object.entries(sync.pending))
+});
+
+const enqueue = (draft: Draft, tripIds: readonly string[]) => {
+  for (const tripId of tripIds) {
+    draft.generation += 1;
+    draft.pending.set(tripId, { generation: draft.generation, deleted: false });
+  }
+};
+
+const syncOf = (draft: Draft): SyncState => ({
+  ...draft.base,
+  generation: draft.generation,
+  revisions: Object.fromEntries(draft.revisions),
+  pending: Object.fromEntries(draft.pending)
+});
+
+const lastActivity = (trip: Trip) => {
+  let last = trip.startedAt;
+  for (const drop of trip.drops)
+    last = Math.max(last, drop.placedAt, soakEndedAt(drop) ?? 0);
+  return last;
+};
 
 const laterStart = (a: Trip, b: Trip) =>
   a.startedAt === b.startedAt ? a.id > b.id : a.startedAt > b.startedAt;
@@ -117,52 +149,41 @@ const endedExtras = (trips: readonly Trip[]): Trip[] => {
     .map((trip) => ({ ...trip, endedAt: lastActivity(trip) }));
 };
 
-type Working = { trips: Map<string, Trip>; sync: SyncState };
+type Working = { trips: Map<string, Trip>; sync: Draft };
 
 const setTrip = (work: Working, tripId: string, trip: Trip | null) => {
   if (trip) work.trips.set(tripId, trip);
   else work.trips.delete(tripId);
 };
 
-const settle = (work: Working, tripId: string) => {
-  work.sync = { ...work.sync, pending: without(work.sync.pending, tripId) };
-};
-
 const resolveDirty = (work: Working, change: RemoteTrip, merge: MergeTrips) => {
   const { tripId, trip: remote } = change;
   const local = work.trips.get(tripId) ?? null;
-  const deletedHere = entry(work.sync.pending, tripId)?.deleted ?? true;
+  const deletedHere = work.sync.pending.get(tripId)?.deleted ?? true;
   if (!remote) {
     setTrip(work, tripId, null);
-    settle(work, tripId);
+    work.sync.pending.delete(tripId);
     return;
   }
   if (deletedHere || !local) return;
   const merged = merge(local, remote);
   setTrip(work, tripId, merged);
-  if (sameValue(merged, remote)) settle(work, tripId);
+  if (sameValue(merged, remote)) work.sync.pending.delete(tripId);
 };
 
 const applyChange = (work: Working, change: RemoteTrip, merge: MergeTrips) => {
   const { tripId, serverRevision } = change;
-  const known = entry(work.sync.revisions, tripId);
+  const { revisions, pending } = work.sync;
+  const known = revisions.get(tripId);
   if (serverRevision === null) {
-    const local = work.trips.get(tripId) ?? null;
-    work.sync = {
-      ...work.sync,
-      revisions: without(work.sync.revisions, tripId)
-    };
-    if (!(tripId in work.sync.pending) && local) {
-      work.sync = queue(work.sync, [tripId], false);
-    }
+    revisions.delete(tripId);
+    if (!pending.has(tripId) && work.trips.has(tripId))
+      enqueue(work.sync, [tripId]);
     return;
   }
   if (known !== undefined && known >= serverRevision) return;
-  work.sync = {
-    ...work.sync,
-    revisions: { ...work.sync.revisions, [tripId]: serverRevision }
-  };
-  if (tripId in work.sync.pending) resolveDirty(work, change, merge);
+  revisions.set(tripId, serverRevision);
+  if (pending.has(tripId)) resolveDirty(work, change, merge);
   else setTrip(work, tripId, change.trip);
 };
 
@@ -171,18 +192,18 @@ const remotePlan =
   (trips: readonly Trip[], sync: SyncState): Result.Result<Change<number>> => {
     const work: Working = {
       trips: new Map(trips.map((trip) => [trip.id, trip])),
-      sync:
+      sync: draftOf(
         cursor === null
           ? sync
           : { ...sync, cursor: Math.max(sync.cursor, cursor) }
+      )
     };
     for (const change of changes) applyChange(work, change, merge);
     const extras = endedExtras([...work.trips.values()]);
     for (const trip of extras) work.trips.set(trip.id, trip);
-    work.sync = queue(
+    enqueue(
       work.sync,
-      extras.map((trip) => trip.id),
-      false
+      extras.map((trip) => trip.id)
     );
     const before = new Map(trips.map((trip) => [trip.id, trip]));
     const put = [...work.trips.values()].filter(
@@ -194,8 +215,8 @@ const remotePlan =
     return Result.succeed({
       put,
       remove,
-      result: pendingCount(work.sync),
-      sync: work.sync
+      result: work.sync.pending.size,
+      sync: syncOf(work.sync)
     });
   };
 
@@ -218,25 +239,18 @@ const enqueueUnknown = (
 const ackPlan =
   (acks: readonly SyncAck[]) =>
   (_: readonly Trip[], sync: SyncState): Result.Result<Change<number>> => {
-    let next = sync;
+    const draft = draftOf(sync);
     for (const ack of acks) {
-      const known = entry(next.revisions, ack.tripId) ?? 0;
-      next = {
-        ...next,
-        revisions: {
-          ...next.revisions,
-          [ack.tripId]: Math.max(known, ack.serverRevision)
-        }
-      };
-      if (entry(next.pending, ack.tripId)?.generation === ack.generation) {
-        next = { ...next, pending: without(next.pending, ack.tripId) };
-      }
+      const known = draft.revisions.get(ack.tripId) ?? 0;
+      draft.revisions.set(ack.tripId, Math.max(known, ack.serverRevision));
+      if (draft.pending.get(ack.tripId)?.generation === ack.generation)
+        draft.pending.delete(ack.tripId);
     }
     return Result.succeed({
       put: [],
       remove: [],
-      result: pendingCount(next),
-      sync: next
+      result: draft.pending.size,
+      sync: syncOf(draft)
     });
   };
 

@@ -103,15 +103,31 @@ const mergeGear = (local: Gear, remote: Gear): Gear =>
     ? { ...local, code: remote.code }
     : local;
 
-const insertBefore = <T>(
-  items: readonly T[],
-  item: T,
-  isLater: (other: T) => boolean
+const laterThan =
+  <T extends { id: string }>(time: (item: T) => number) =>
+  (a: T, b: T) =>
+    time(a) > time(b) || (time(a) === time(b) && a.id > b.id);
+
+const mergeOrdered = <T extends { id: string }>(
+  merged: readonly T[],
+  extra: readonly T[],
+  later: (a: T, b: T) => boolean
 ) => {
-  const index = items.findIndex(isLater);
-  return index < 0
-    ? [...items, item]
-    : [...items.slice(0, index), item, ...items.slice(index)];
+  const sorted = extra.toSorted((a, b) => {
+    if (later(a, b)) return 1;
+    return later(b, a) ? -1 : 0;
+  });
+  const result: T[] = [];
+  let next = 0;
+  for (const item of merged) {
+    for (; next < sorted.length; next += 1) {
+      const local = sorted.at(next);
+      if (!local || !later(item, local)) break;
+      result.push(local);
+    }
+    result.push(item);
+  }
+  return [...result, ...sorted.slice(next)];
 };
 
 const unionById = <T extends { id: string }>(
@@ -121,21 +137,13 @@ const unionById = <T extends { id: string }>(
   time: (item: T) => number
 ) => {
   const mine = new Map(local.map((item) => [item.id, item]));
-  let merged = remote.map((item) => {
+  const merged = remote.map((item) => {
     const own = mine.get(item.id);
     return own ? pick(own, item) : item;
   });
   const known = new Set(remote.map((item) => item.id));
-  for (const item of local) {
-    if (known.has(item.id)) continue;
-    const at = time(item);
-    merged = insertBefore(
-      merged,
-      item,
-      (other) => time(other) > at || (time(other) === at && other.id > item.id)
-    );
-  }
-  return merged;
+  const extra = local.filter((item) => !known.has(item.id));
+  return mergeOrdered(merged, extra, laterThan(time));
 };
 
 const firstDrops = (drops: readonly Drop[]) => {
@@ -150,13 +158,12 @@ const renumbered = (
   gear: readonly Gear[],
   next: Record<Kind, number>
 ): { gear: Gear[]; next: Record<Kind, number> } => {
-  const highest = (kind: Kind) =>
-    Math.max(
-      next[kind],
-      ...gear
-        .filter((item) => item.kind === kind)
-        .map((item) => item.number + 1)
-    );
+  const highest = (kind: Kind) => {
+    let top = next[kind];
+    for (const item of gear)
+      if (item.kind === kind) top = Math.max(top, item.number + 1);
+    return top;
+  };
   const counters: Record<Kind, number> = {
     pot: highest('pot'),
     net: highest('net')

@@ -3,6 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { pull, pushBatch } from '../../../../convex/trips';
 import {
+  firstPlacedAt,
   tripBook,
   type Catch,
   type Drop,
@@ -256,6 +257,7 @@ const device = (
   const states: EngineState[] = [];
   let batches = 0;
   const relay = { wrote: (pending: number) => pending };
+  const idb = new IDBFactory();
   const book: TripBook = tripBook({
     clock: { now: timers.now, sleepUntil: () => Effect.void },
     positions: {
@@ -263,7 +265,7 @@ const device = (
       denied: () => false,
       subscribe: () => () => undefined
     },
-    idb: new IDBFactory(),
+    idb,
     stored: (trips) => {
       shown.push(trips);
     },
@@ -292,7 +294,7 @@ const device = (
     const { active, past } = await trips();
     return active ? [active, ...past] : [...past];
   };
-  return { book, engine, shown, states, trips, all };
+  return { book, engine, shown, states, trips, all, idb };
 };
 
 type Device = ReturnType<typeof device>;
@@ -1791,4 +1793,207 @@ it('keeps both moves that two phones made concurrently, in either merge order', 
   expect(mergeTrips(left, right).drops).toEqual([
     { ...start, ...later, moves: [at(48, T0), earlier] }
   ]);
+});
+
+const collectedDrop = (id: string, placedAt: number, firstAt = placedAt) => ({
+  ...start,
+  id,
+  gearId: `g-${id}`,
+  ...at(48, placedAt),
+  ...(firstAt !== placedAt && { moves: [at(47, firstAt)] }),
+  collectedAt: placedAt + 1,
+  catch: null
+});
+
+const tripOf = (drops: Drop[]): Trip => ({
+  ...withDrop(start),
+  gear: drops.map((drop) => ({ id: drop.gearId, kind: 'pot', number: 1 })),
+  drops
+});
+
+const insertedOrder = (local: readonly Drop[], remote: readonly Drop[]) => {
+  const known = new Set(remote.map(({ id }) => id));
+  let merged = remote.map(({ id }) => ({
+    id,
+    at: firstPlacedAt(remote.find((drop) => drop.id === id) ?? start)
+  }));
+  for (const drop of local) {
+    if (known.has(drop.id)) continue;
+    const item = { id: drop.id, at: firstPlacedAt(drop) };
+    const index = merged.findIndex(
+      (other) =>
+        other.at > item.at || (other.at === item.at && other.id > item.id)
+    );
+    merged =
+      index < 0
+        ? [...merged, item]
+        : [...merged.slice(0, index), item, ...merged.slice(index)];
+  }
+  return merged.map(({ id }) => id);
+};
+
+it('orders merged drops like inserting each local drop by first placement, for canonical and unsorted remote order', () => {
+  let seed = 9;
+  const next = () => {
+    seed = (seed * 16_807) % 2_147_483_647;
+    return seed / 2_147_483_647;
+  };
+  const shapes = { canonical: 0, unsorted: 0 };
+  for (let round = 0; round < 400; round += 1) {
+    const pool = Array.from(
+      { length: 2 + Math.floor(next() * 10) },
+      (_, index) => {
+        const placedAt = T0 + Math.floor(next() * 5) * 1000;
+        return collectedDrop(
+          `d${String(index)}`,
+          placedAt,
+          next() < 0.3 ? placedAt - 1000 * Math.floor(next() * 3) : placedAt
+        );
+      }
+    );
+    const remote = pool.filter(() => next() < 0.6);
+    const shared = new Set(
+      remote.filter(() => next() < 0.5).map(({ id }) => id)
+    );
+    const remoteIds = new Set(remote.map(({ id }) => id));
+    const local = pool
+      .filter(({ id }) => shared.has(id) || !remoteIds.has(id))
+      .sort(() => next() - 0.5);
+    const canonical = next() < 0.5;
+    const ordered = canonical
+      ? remote.toSorted(
+          (a, b) =>
+            firstPlacedAt(a) - firstPlacedAt(b) ||
+            (a.id < b.id ? -1 : Number(a.id > b.id))
+        )
+      : remote.toSorted(() => next() - 0.5);
+    shapes[canonical ? 'canonical' : 'unsorted'] += 1;
+    expect(
+      mergeTrips(tripOf(local), tripOf(ordered)).drops.map(({ id }) => id)
+    ).toEqual(insertedOrder(local, ordered));
+  }
+  expect(shapes.canonical).toBeGreaterThan(150);
+  expect(shapes.unsorted).toBeGreaterThan(150);
+});
+
+const finishTrip = async (phone: Device, notes = '') => {
+  const placed = await drop(phone, 'pot');
+  if (notes)
+    await run(
+      phone.book.saveDrop(
+        placed.drop.id,
+        {
+          details: { label: '', bait: '', depthFt: null, notes },
+          catch: null
+        },
+        null
+      )
+    );
+  timers.advance(1000);
+  await run(phone.book.endTrip(placed.trip.id));
+  return placed.trip.id;
+};
+
+it('pushes 30 ended trips in batches of 25 and 5 and acknowledges every one', async () => {
+  const phone = device(timers, 'ana');
+  for (let trip = 0; trip < 30; trip += 1) await finishTrip(phone);
+  expect(await pending(phone)).toBe(30);
+
+  await phone.engine.start('ana');
+
+  expect(
+    server.pushes().map(({ args }) => (args.items as unknown[]).length)
+  ).toEqual([25, 5]);
+  expect(server.rows('ana')).toHaveLength(30);
+  expect(await pending(phone)).toBe(0);
+  expect(phone.engine.state).toEqual({ phase: 'idle', pending: 0 });
+});
+
+it('sends an oversized first trip alone, then fills later batches up to the byte limit', async () => {
+  const sizes: number[] = [];
+  const transport = convexTransport(URL);
+  const phone = device(timers, 'ana', {
+    ...transport,
+    push: (token, batch) => {
+      sizes.push(batch.items.length);
+      return transport.push(token, batch);
+    }
+  });
+  const huge = await finishTrip(phone, 'x'.repeat(4_100_000));
+  const small = await finishTrip(phone);
+  const third = await finishTrip(phone, 'y'.repeat(3_000_000));
+  const fourth = await finishTrip(phone, 'z'.repeat(3_000_000));
+
+  await phone.engine.start('ana');
+
+  expect(sizes).toEqual([1, 2, 1]);
+  expect(server.pushes().map(({ args }) => tripIdsOf(args.items))).toEqual([
+    [huge],
+    [small, third],
+    [fourth]
+  ]);
+  expect(await pending(phone)).toBe(0);
+});
+
+const tripIdsOf = (items: unknown) =>
+  (items as { tripId: string }[]).map(({ tripId }) => tripId);
+
+const removeStoredTrip = (phone: Device, tripId: string) =>
+  new Promise<void>((done) => {
+    const opened = phone.idb.open('krab');
+    opened.onsuccess = () => {
+      const tx = opened.result.transaction('trips', 'readwrite');
+      tx.objectStore('trips').delete(tripId);
+      tx.oncomplete = () => {
+        opened.result.close();
+        done();
+      };
+    };
+  });
+
+it('never sends a pending trip whose stored body is missing as a deletion, and keeps it queued', async () => {
+  const phone = device(timers, 'ana');
+  const first = await drop(phone, 'pot');
+  await phone.engine.start('ana');
+  expect(server.rows('ana')).toHaveLength(1);
+  await drop(phone, 'net');
+  await removeStoredTrip(phone, first.trip.id);
+
+  await phone.engine.syncNow();
+
+  expect(server.pushes()).toHaveLength(1);
+  expect(server.rows('ana')).toHaveLength(1);
+  expect(server.rows('ana')[0]?.deleted).not.toBe(true);
+  expect(await pending(phone)).toBe(0);
+  expect(await run(phone.book.sync.enqueueAllTripsForSync())).toBe(1);
+});
+
+it('writes nothing locally for a pull page that brings no change', async () => {
+  const phone = device(timers, 'ana');
+  let applied = 0;
+  const engine = new SyncEngine({
+    trips: {
+      ...phone.book.sync,
+      applyRemoteSync: (remote) => {
+        applied += 1;
+        return phone.book.sync.applyRemoteSync(remote);
+      }
+    },
+    transport: convexTransport(URL),
+    token: () => Effect.succeed('ana'),
+    timers,
+    random: () => 0.5,
+    batchId: () => crypto.randomUUID(),
+    changed: () => undefined
+  });
+  await engine.start('ana');
+  await engine.syncNow();
+  expect(applied).toBe(0);
+
+  const other = device(timers, 'ana');
+  await drop(other, 'pot');
+  await other.engine.start('ana');
+  await engine.syncNow();
+  expect(applied).toBe(1);
+  expect((await phone.trips()).active).not.toBeNull();
 });

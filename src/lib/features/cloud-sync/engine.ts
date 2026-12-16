@@ -48,20 +48,24 @@ type Failure = SyncFailed | StorageFailed;
 const reasonOf = (failure: Failure): FailureReason =>
   failure._tag === 'SyncFailed' ? failure.reason : 'failed';
 
-const batchOf = (
-  outbox: readonly OutboxEntry[],
-  batchId: () => string
-): PushBatch | null =>
-  outbox.length === 0
-    ? null
-    : {
-        batchId: batchId(),
-        items: outbox.slice(0, PUSH_LIMIT).map((entry) => ({
-          tripId: entry.tripId,
-          expectedRevision: entry.expectedRevision,
-          trip: entry.trip
-        }))
-      };
+export const PUSH_BYTES = 4_000_000;
+
+const encoder = new TextEncoder();
+
+const bytesOf = (entry: OutboxEntry) =>
+  encoder.encode(JSON.stringify(entry.trip)).length;
+
+const firstFitting = (outbox: readonly OutboxEntry[]) => {
+  const fitting: OutboxEntry[] = [];
+  let bytes = 0;
+  for (const entry of outbox) {
+    if (fitting.length === PUSH_LIMIT) break;
+    bytes += bytesOf(entry);
+    if (fitting.length > 0 && bytes > PUSH_BYTES) break;
+    fitting.push(entry);
+  }
+  return fitting;
+};
 
 type Sent = { batch: PushBatch; generations: ReadonlyMap<string, number> };
 
@@ -69,15 +73,21 @@ const sentOf = (
   outbox: readonly OutboxEntry[],
   batchId: () => string
 ): Sent | null => {
-  const batch = batchOf(outbox, batchId);
-  return (
-    batch && {
-      batch,
-      generations: new Map(
-        outbox.map((entry) => [entry.tripId, entry.generation])
-      )
-    }
-  );
+  const entries = firstFitting(outbox);
+  if (entries.length === 0) return null;
+  return {
+    batch: {
+      batchId: batchId(),
+      items: entries.map((entry) => ({
+        tripId: entry.tripId,
+        expectedRevision: entry.expectedRevision,
+        trip: entry.trip
+      }))
+    },
+    generations: new Map(
+      entries.map((entry) => [entry.tripId, entry.generation])
+    )
+  };
 };
 
 const acksOf = (sent: Sent, results: readonly PushResult[]): SyncAck[] =>
@@ -278,11 +288,12 @@ export class SyncEngine {
         let cursor = before.owner === userId ? before.cursor : 0;
         for (let more = true; more;) {
           const page = yield* transport.pull(token, cursor, PULL_LIMIT);
-          yield* trips.applyRemoteSync({
-            changes: page.changes,
-            cursor: page.cursor,
-            merge: mergeTrips
-          });
+          if (page.changes.length > 0 || page.cursor !== cursor)
+            yield* trips.applyRemoteSync({
+              changes: page.changes,
+              cursor: page.cursor,
+              merge: mergeTrips
+            });
           cursor = page.cursor;
           more = page.hasMore;
         }
