@@ -96,7 +96,7 @@
       aria-hidden="true"
     ></span>
     <div
-      class="flex min-h-24 flex-col overflow-y-auto in-data-keyboard:block compact:block"
+      class="relative flex min-h-24 flex-col overflow-y-auto in-data-keyboard:block compact:block"
     >
       <header
         class="flex flex-none items-center gap-3 border-b border-border pt-1 pr-2 pb-2.5 pl-4"
@@ -117,7 +117,7 @@
         </DialogClose>
       </header>
       <div
-        class="min-h-0 overflow-y-auto px-4 pt-4 pb-5 [&_:focus]:scroll-my-4"
+        class="relative min-h-0 overflow-y-auto px-4 pt-4 pb-5 [&_:focus]:scroll-my-4"
       >
         {@render children()}
       </div>

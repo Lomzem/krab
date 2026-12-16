@@ -536,7 +536,7 @@
 >
   <main
     bind:this={main}
-    class="col-start-1 row-start-1 flex min-h-0 flex-col overflow-y-auto md:col-start-2 md:pr-[env(safe-area-inset-right,0px)]"
+    class="relative col-start-1 row-start-1 flex min-h-0 flex-col overflow-y-auto md:col-start-2 md:pr-[env(safe-area-inset-right,0px)]"
   >
     <TabsPanel value="map" keepMounted class="flex min-h-0 flex-1 flex-col">
       {#if water.load === 'ready' && (tab === 'map' || mapKept)}
@@ -878,7 +878,9 @@
   }}
   onretry={() => {
     stepsOpen = false;
-    watch.retry();
+    void watch.retry().then((outcome) => {
+      if (outcome === 'needs-fresh-page') location.reload();
+    });
   }}
   returnFocus={() => (stepsOpener?.isConnected ? stepsOpener : restingFocus())}
 />

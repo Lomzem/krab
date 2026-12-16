@@ -78,7 +78,7 @@ test.describe('with location denied', () => {
     ).toContainText('No position');
   });
 
-  test('after location is allowed in Settings, Try again in the steps finds a position with no reload', async ({
+  test('after location is allowed in Settings, Try again in the steps finds a position', async ({
     page,
     context
   }) => {
