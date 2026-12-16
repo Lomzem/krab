@@ -99,9 +99,11 @@ const dayFilter = (
 type Projected = { drop: Drop; gear: Gear; name: string; day: Day | null };
 
 const zoneKey = (trip: Trip) => {
-  const year = new Date(trip.startedAt).getFullYear();
-  return [new Date(trip.startedAt), new Date(year, 0, 1), new Date(year, 6, 1)]
+  const started = new Date(trip.startedAt);
+  const year = started.getFullYear();
+  return [new Date(year, 0, 1), new Date(year, 6, 1)]
     .map((at) => String(at.getTimezoneOffset()))
+    .concat(started.toTimeString())
     .join(' ');
 };
 
