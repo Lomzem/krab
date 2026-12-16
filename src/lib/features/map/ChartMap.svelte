@@ -23,6 +23,7 @@
   } from '@ui-sdk/svelte/popover';
   import type { LatLon } from '#lib/shared/lat-lon.js';
   import { accuracyArea } from './accuracy';
+  import { clearShift, overlapOf, type Rect } from './clear-shift';
   import {
     ACCURACY_SOURCE,
     baseStyle,
@@ -297,8 +298,6 @@
     };
   };
 
-  type Rect = { left: number; right: number; top: number; bottom: number };
-
   const coversIn = (area: DOMRect, without?: HTMLElement): Rect[] =>
     [chip, topCapsule, cameraCapsule, notice, statusCover].flatMap(
       (element) => {
@@ -332,76 +331,19 @@
     };
   };
 
-  const overlapOf = (a: Rect, b: Rect) =>
-    Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
-    Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
-
-  const hiddenOf =
-    (shown: Rect[], view: Rect, covers: Rect[]) => (dx: number, dy: number) =>
-      shown.reduce((sum, at) => {
-        const box = {
-          left: at.left + dx,
-          right: at.right + dx,
-          top: at.top + dy,
-          bottom: at.bottom + dy
-        };
-        return (
-          sum +
-          (box.right - box.left) * (box.bottom - box.top) -
-          overlapOf(box, view) +
-          covers.reduce((all, block) => all + overlapOf(box, block), 0)
-        );
-      }, 0);
-
-  const clearShift = (
+  const shiftToClear = (
     drawn: Rect[],
     area: DOMRect,
     across: boolean,
     without?: HTMLElement
-  ) => {
-    const view = { left: 0, right: area.width, top: 0, bottom: area.height };
-    const shown = drawn.filter((box) => overlapOf(box, view) > 0);
-    if (shown.length === 0) return null;
-    const covers = coversIn(area);
-    const hiddenAt = hiddenOf(shown, view, covers);
-    const still = hiddenAt(0, 0);
-    if (still === 0) return { dx: 0, dy: 0, hidden: 0 };
-    const enough = without
-      ? hiddenOf(shown, view, coversIn(area, without))(0, 0)
-      : 0;
-    const blocks = [...covers, view];
-    const xs = across
-      ? [
-          0,
-          ...shown.flatMap((box) =>
-            blocks.flatMap((block) => [
-              block.left - box.right,
-              block.right - box.left
-            ])
-          )
-        ]
-      : [0];
-    const ys = [
-      0,
-      ...shown.flatMap((box) =>
-        blocks.flatMap((block) => [
-          block.top - box.bottom,
-          block.bottom - box.top
-        ])
-      )
-    ];
-    const length = ({ dx, dy }: { dx: number; dy: number }) =>
-      dx ** 2 + dy ** 2;
-    const tried = xs.flatMap((dx) =>
-      ys.map((dy) => ({ dx, dy, hidden: hiddenAt(dx, dy) }))
+  ) =>
+    clearShift(
+      drawn,
+      area,
+      across,
+      coversIn(area),
+      without ? coversIn(area, without) : null
     );
-    const best =
-      tried
-        .filter(({ hidden }) => hidden <= enough + 1)
-        .sort((a, b) => length(a) - length(b))[0] ??
-      tried.sort((a, b) => a.hidden - b.hidden || length(a) - length(b))[0];
-    return best.hidden < still ? best : { dx: 0, dy: 0, hidden: still };
-  };
 
   const clearOf = (cover: HTMLElement, across: boolean) => {
     const area = container?.getBoundingClientRect();
@@ -421,7 +363,7 @@
       return shown ? [shown] : [];
     });
     if (drawn.every((shown) => overlapOf(shown, block) === 0)) return;
-    shiftBy(clearShift(drawn, area, across, cover));
+    shiftBy(shiftToClear(drawn, area, across, cover));
   };
 
   const separate = (id: string) => {
@@ -469,13 +411,13 @@
     const area = container?.getBoundingClientRect();
     if (!area) return;
     const drawn = spots.map(drawnOf).filter((box) => box !== null);
-    shiftBy(clearShift(drawn, area, false));
+    shiftBy(shiftToClear(drawn, area, false));
   };
 
   const revealDrawn = (drawn: Rect | null) => {
     const area = container?.getBoundingClientRect();
     if (!area || !drawn) return false;
-    const shift = clearShift([drawn], area, true);
+    const shift = shiftToClear([drawn], area, true);
     shiftBy(shift);
     return shift?.hidden === 0;
   };
@@ -498,7 +440,7 @@
       top: box.top - area.top,
       bottom: box.bottom - area.top
     };
-    const shift = clearShift(
+    const shift = shiftToClear(
       [
         {
           left: Math.min(box.left - area.left, drawn.left) - FOCUS_REACH,
