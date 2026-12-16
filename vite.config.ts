@@ -1,4 +1,7 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import adapter from '@sveltejs/adapter-static';
+import type { Adapter } from '@sveltejs/kit';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -70,6 +73,31 @@ const chunks = () => {
 
 const split = chunks();
 
+const SHELL = 'build/index.html';
+
+const preloadPage = (base: Adapter): Adapter => ({
+  ...base,
+  adapt: async (builder) => {
+    await base.adapt(builder);
+    const manifest = JSON.parse(
+      readFileSync(
+        join(builder.getClientDirectory(), '.vite', 'manifest.json'),
+        'utf8'
+      )
+    ) as Record<string, { file: string; name?: string }>;
+    const page = Object.values(manifest).find(({ name }) => name === 'nodes/2');
+    if (!page) return;
+    const shell = readFileSync(SHELL, 'utf8');
+    writeFileSync(
+      SHELL,
+      shell.replace(
+        '</head>',
+        `<link href="/${page.file}" rel="modulepreload">\n  </head>`
+      )
+    );
+  }
+});
+
 export default defineConfig({
   envPrefix: ['VITE_', 'PUBLIC_'],
   environments: {
@@ -84,7 +112,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     sveltekit({
-      adapter: adapter({ fallback: 'index.html' }),
+      adapter: preloadPage(adapter({ fallback: 'index.html' })),
       preprocess: vitePreprocess()
     }),
     split.plugin

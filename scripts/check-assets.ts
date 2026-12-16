@@ -51,6 +51,7 @@ function png(reference: string, base: URL): { width: number; height: number } {
 }
 
 const links = new Map<string, string>();
+const preloads = new Set<string>();
 const metadata = new Map<string, string>();
 const shell = readFileSync(resolve(output, 'index.html'), 'utf8');
 await new HTMLRewriter()
@@ -61,6 +62,7 @@ await new HTMLRewriter()
       for (const relation of relations) {
         if (href) links.set(relation, href);
       }
+      if (href && relations.includes('modulepreload')) preloads.add(href);
     }
   })
   .on('head meta', {
@@ -159,4 +161,11 @@ for (const key of cloud) {
     `Worker must know online-only ${file}`
   );
 }
+const page = Object.values(chunks)
+  .map(record)
+  .find((chunk) => chunk.name === 'nodes/2');
+assert(page, 'Build must emit the root page node');
+const pageFile = `/${text(page.file)}`;
+emittedFile(pageFile, origin);
+assert(preloads.has(pageFile), 'Shell must preload the root page node');
 console.log('Built installation assets resolve correctly.');
