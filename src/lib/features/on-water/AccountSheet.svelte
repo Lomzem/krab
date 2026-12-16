@@ -274,9 +274,9 @@
         <dd class="text-base font-semibold" role="status">{syncText}</dd>
       </div>
     </dl>
-    {#if status.pending > 0}
-      <p class="mt-2 text-base">Saved locally · Backup pending</p>
-    {/if}
+    <p class={['mt-2 text-base', status.pending === 0 && 'invisible']}>
+      Saved locally · Backup pending
+    </p>
   {:else if cloud.checking}
     <p role="status">Checking account</p>
   {:else}

@@ -67,6 +67,7 @@
 
   const TICK_MS = 15_000;
   const SAVING_SHOWN_AFTER_MS = 500;
+  const FONT_WAIT_MS = 120;
   const TRIP_LOAD_FAILED = "Couldn't load the trip";
 
   const pastTripsView = lazyView(() => import('./PastTrips.svelte'));
@@ -87,6 +88,37 @@
     choice: compassChoice,
     position: watch.latest,
     now: Date.now
+  });
+
+  let painted = $state(false);
+  let fontProbe = $state<HTMLElement>();
+  let systemProbe = $state<HTMLElement>();
+  void (document.fonts as FontFaceSet | undefined)
+    ?.load('1em "Inter Variable Web"')
+    .catch(() => []);
+  const fontDeadline = setTimeout(() => {
+    if (painted) return;
+    document.documentElement.dataset.font = 'fallback';
+    painted = true;
+  }, FONT_WAIT_MS);
+
+  $effect(() => {
+    const probe = fontProbe;
+    const system = systemProbe;
+    if (!probe || !system) return;
+    const settled = new ResizeObserver(() => {
+      if (
+        probe.getBoundingClientRect().width ===
+        system.getBoundingClientRect().width
+      )
+        return;
+      clearTimeout(fontDeadline);
+      painted = true;
+    });
+    settled.observe(probe);
+    return () => {
+      settled.disconnect();
+    };
   });
 
   let tab = $state<Tab>('map');
@@ -563,7 +595,10 @@
 </script>
 
 <Tabs
-  class="grid h-dvh grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto] bg-background pt-[env(safe-area-inset-top,0px)] font-sans text-foreground md:grid-cols-[auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]"
+  class={[
+    'grid h-dvh grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto] bg-background pt-[env(safe-area-inset-top,0px)] font-sans text-foreground md:grid-cols-[auto_minmax(0,1fr)] md:grid-rows-[minmax(0,1fr)_auto]',
+    !painted && 'invisible'
+  ]}
   activation="manual"
   orientation={wide ? 'vertical' : 'horizontal'}
   value={tab}
@@ -572,6 +607,18 @@
     if (next) void switchTo(next);
   }}
 >
+  {#if !painted}
+    <span
+      bind:this={fontProbe}
+      class="absolute top-0 left-0 text-control font-semibold"
+      aria-hidden="true">Drop pot</span
+    >
+    <span
+      bind:this={systemProbe}
+      class="absolute top-0 left-0 font-system text-control font-semibold"
+      aria-hidden="true">Drop pot</span
+    >
+  {/if}
   <main
     bind:this={main}
     class="relative col-start-1 row-start-1 flex min-h-0 flex-col overflow-y-auto md:col-start-2 md:pr-[env(safe-area-inset-right,0px)]"

@@ -84,15 +84,22 @@ const preloadPage = (base: Adapter): Adapter => ({
         join(builder.getClientDirectory(), '.vite', 'manifest.json'),
         'utf8'
       )
-    ) as Record<string, { file: string; name?: string }>;
-    const page = Object.values(manifest).find(({ name }) => name === 'nodes/2');
+    ) as Record<string, { file: string; name?: string; assets?: string[] }>;
+    const chunks = Object.values(manifest);
+    const page = chunks.find(({ name }) => name === 'nodes/2');
     if (!page) return;
+    const fonts = (chunks.find(({ name }) => name === 'app')?.assets ?? [])
+      .filter((asset) => /\/inter-[^/]*\.woff2$/.test(asset))
+      .map(
+        (asset) =>
+          `<link href="/${asset}" rel="preload" as="font" type="font/woff2" crossorigin>\n  `
+      );
     const shell = readFileSync(SHELL, 'utf8');
     writeFileSync(
       SHELL,
       shell.replace(
         '</head>',
-        `<link href="/${page.file}" rel="modulepreload">\n  </head>`
+        `${fonts.join('')}<link href="/${page.file}" rel="modulepreload">\n  </head>`
       )
     );
   }

@@ -1134,11 +1134,16 @@
       class="z-10 col-start-1 row-span-2 row-start-1 m-3 self-end justify-self-end overflow-hidden rounded-control border border-input bg-card text-foreground shadow-xs"
     >
       <div class="flex min-w-11 flex-col landscape-map:flex-row">
-        {#if places.length > 0}
-          <Button class={ICON_BUTTON} aria-label={fitLabel} onclick={showAll}>
-            <Icon name="show-all" />
-          </Button>
-        {/if}
+        <Button
+          class="{ICON_BUTTON} aria-disabled:text-muted-foreground aria-disabled:active:bg-transparent"
+          aria-label={fitLabel}
+          aria-disabled={places.length > 0 ? undefined : 'true'}
+          onclick={() => {
+            if (places.length > 0) showAll();
+          }}
+        >
+          <Icon name="show-all" />
+        </Button>
         {#if locate}
           <Button
             class="{ICON_BUTTON} aria-disabled:text-muted-foreground aria-disabled:active:bg-transparent"
@@ -1153,12 +1158,10 @@
             <Icon name="centre" />
           </Button>
         {/if}
-        {#if places.length > 0 || locate}
-          <span
-            class="mx-2 h-px bg-border landscape-map:mx-0 landscape-map:my-2 landscape-map:h-auto landscape-map:w-px"
-            aria-hidden="true"
-          ></span>
-        {/if}
+        <span
+          class="mx-2 h-px bg-border landscape-map:mx-0 landscape-map:my-2 landscape-map:h-auto landscape-map:w-px"
+          aria-hidden="true"
+        ></span>
         <Button
           class="{ICON_BUTTON} aria-disabled:text-muted-foreground aria-disabled:active:bg-transparent"
           aria-label="Zoom in"

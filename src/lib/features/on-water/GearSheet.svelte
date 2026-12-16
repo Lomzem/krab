@@ -220,11 +220,15 @@
 
   {#snippet title()}
     <span class="min-w-0 [overflow-wrap:anywhere]">{heading.name}</span>
-    <span
-      role="status"
-      class="shrink-0 text-sm font-medium text-muted-foreground"
-      >{heading.saving ? 'Saving' : ''}</span
-    >
+    <span class="grid shrink-0 text-sm font-medium text-muted-foreground">
+      <span
+        class="invisible col-start-1 row-start-1 before:content-['Saving']"
+        aria-hidden="true"
+      ></span>
+      <span role="status" class="col-start-1 row-start-1"
+        >{heading.saving ? 'Saving' : ''}</span
+      >
+    </span>
   {/snippet}
 
   {#snippet subtitle()}
@@ -303,8 +307,17 @@
       aria-disabled={busy || session.saving}
       class="min-w-0 flex-[1_1_8rem] px-2"
     >
-      <span class:sr-only={session.writing}>{saveLabel}</span>
-      {#if session.writing}<span aria-hidden="true">Saving…</span>{/if}
+      <span class="inline-grid place-items-center">
+        <span
+          class={['col-start-1 row-start-1', session.writing && 'invisible']}
+          aria-hidden={session.writing || undefined}>{saveLabel}</span
+        >
+        <span
+          class={['col-start-1 row-start-1', !session.writing && 'invisible']}
+          aria-hidden="true">Saving…</span
+        >
+      </span>
+      {#if session.writing}<span class="sr-only">{saveLabel}</span>{/if}
     </UiButton>
     <span class="sr-only" role="status">{session.writing ? 'Saving' : ''}</span>
   {/snippet}
