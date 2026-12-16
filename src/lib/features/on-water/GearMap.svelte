@@ -1,9 +1,8 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import {
     loadChartMap,
     type Camera,
-    type MapPlace,
     type MyPosition,
     type Spot
   } from '#lib/features/map/index.js';
@@ -17,7 +16,7 @@
   } from './gear-here';
   import GroupPin from './GroupPin.svelte';
   import PinChip from './PinChip.svelte';
-  import { chipBoxes, LAYER_PRIORITY, pinItems } from './pin-chip';
+  import { chipPlaces, pinItems } from './pin-chip';
 
   type ReturnFocus = () => HTMLElement | null;
 
@@ -36,7 +35,8 @@
     fitLabel,
     controls,
     status = null,
-    frame
+    frame,
+    active = true
   }: {
     items: MapItem[];
     itemOf?: (id: string) => HereItem[];
@@ -53,6 +53,7 @@
     controls?: Snippet;
     status?: string | null;
     frame?: Snippet<[map: Snippet]>;
+    active?: boolean;
   } = $props();
 
   let chart = $state<{
@@ -60,16 +61,15 @@
     canvas: () => HTMLElement | null;
   }>();
 
-  const pins = $derived(pinItems(items));
+  let held = untrack(() => ({ items, me, headingDeg }));
+  const shown = $derived.by(() => {
+    if (active) held = { items, me, headingDeg };
+    return held;
+  });
+  const pins = $derived(pinItems(shown.items));
   const byId = $derived(new Map(pins.map((item) => [item.id, item])));
-  const places = $derived(
-    pins.map((item): MapPlace => ({
-      id: item.id,
-      at: item.at,
-      priority: LAYER_PRIORITY[item.layer],
-      ...chipBoxes(item, item.time)
-    }))
-  );
+  const placesOf = chipPlaces();
+  const places = $derived(placesOf(pins));
 
   const itemsOf = (ids: readonly string[]) =>
     ids.flatMap((id) => {
@@ -131,9 +131,9 @@
       bind:this={chart}
       bind:camera
       {places}
-      {me}
+      me={shown.me}
       {locate}
-      {headingDeg}
+      headingDeg={shown.headingDeg}
       {show}
       bind:selected={selectedId}
       keepSelectionOnPan={selectedId !== null &&
@@ -144,6 +144,7 @@
       {controls}
       {status}
       {label}
+      {active}
       onactivate={activate}
     >
       {#snippet face(spot: Spot, selected: boolean)}

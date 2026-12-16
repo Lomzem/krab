@@ -6,7 +6,8 @@
     Marker,
     setWorkerUrl,
     type GeoJSONSource,
-    type LngLatLike
+    type LngLatLike,
+    type StyleSpecification
   } from 'maplibre-gl';
   import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
   import 'maplibre-gl/dist/maplibre-gl.css';
@@ -52,6 +53,9 @@
   const CREDITS_HOLD_MS = 5000;
   const CREDIT_LINK = `flex min-h-11 items-center px-3 text-base underline underline-offset-3 ${FOCUS_INSET}`;
   const SAFE_EDGE_SLACK = 1 + 1e-6;
+  const MOUNT_REACH = 2;
+  const MOUNT_MARGIN_PX = 2048;
+  const TILE_PX = 512;
   const OUTAGE_NOTICE: Record<Outage, string> = {
     offline: 'Map offline',
     unexplained: "Map can't load",
@@ -75,7 +79,8 @@
     controls,
     status = null,
     keepClear = null,
-    fitLabel = 'Show all gear'
+    fitLabel = 'Show all gear',
+    active = true
   }: {
     camera?: Camera | null;
     places: MapPlace[];
@@ -94,6 +99,7 @@
     status?: string | null;
     keepClear?: string | null;
     fitLabel?: string;
+    active?: boolean;
   } = $props();
 
   let container = $state<HTMLDivElement>();
@@ -107,6 +113,13 @@
   let request: AbortController | null = null;
   let awaitingStyle = false;
   let baseSources = new Set<string>();
+  let appliedStyle: string | null = null;
+  let staleStyle = false;
+  let asleep = false;
+  let creditsHold: ReturnType<typeof setTimeout> | undefined;
+  let reachable = $state.raw<((at: LatLon) => boolean) | null>(null);
+  let culledAt: { at: LatLon; zoom: number } | null = null;
+  let focusedKey = $state<string | null>(null);
   let zoom = $state(camera?.zoom ?? 2);
   let overview = untrack(() => camera === null);
   let framePending = false;
@@ -136,13 +149,11 @@
   let latest: Accuracy = accuracyArea(null, 0, false);
   let theme: Theme = 'light';
   const paintTheme = (target: MapLibre | null) => {
-    if (!target) return;
+    const style = target?.getStyle();
+    if (!target || !style) return;
     if (target.getLayer(SEA_LAYER))
       target.setPaintProperty(SEA_LAYER, 'background-color', seaColor(theme));
-    for (const { id, property, value } of streetPaint(
-      target.getStyle().layers,
-      theme
-    ))
+    for (const { id, property, value } of streetPaint(style.layers, theme))
       target.setPaintProperty(id, property, value);
   };
   const markers = new SvelteMap<string, Marker>();
@@ -158,6 +169,16 @@
     [selected, keepClear].filter((id): id is string => id !== null)
   );
   const spots = $derived(spotsAt(places, zoom, featured));
+  const pinned = $derived(
+    new Set([...featured, ...(show === null ? [] : [show])])
+  );
+  const isPinned = (spot: Spot) =>
+    spot.key === focusedKey || spot.ids.some((id) => pinned.has(id));
+  const mounted = $derived.by(() => {
+    const inReach = reachable;
+    if (!inReach) return spots;
+    return spots.filter((spot) => inReach(spot.at) || isPinned(spot));
+  });
   const reach = $derived(
     [
       ...places.map(({ leading }) => leading(places.length - 1)),
@@ -245,8 +266,55 @@
     return { top: up, bottom: down, left, right };
   };
 
+  const fitCanvas = () => {
+    const canvas = map?.getCanvas();
+    if (
+      canvas &&
+      container &&
+      (canvas.clientWidth !== container.clientWidth ||
+        canvas.clientHeight !== container.clientHeight)
+    )
+      map?.resize();
+  };
+
+  const marginOf = (size: number) =>
+    Math.max(MOUNT_REACH * size, MOUNT_MARGIN_PX);
+
+  const cull = () => {
+    if (!map || !active) return;
+    const { clientWidth: width, clientHeight: height } = map.getContainer();
+    const at = map.getCenter();
+    const zoomNow = map.getZoom();
+    const halfLon =
+      ((width / 2 + marginOf(width)) / (TILE_PX * 2 ** zoomNow)) * 360;
+    const north = map.unproject([width / 2, -marginOf(height)]).lat;
+    const south = map.unproject([width / 2, height + marginOf(height)]).lat;
+    culledAt = { at: { lat: at.lat, lon: at.lng }, zoom: zoomNow };
+    reachable =
+      halfLon >= 180
+        ? (place) => place.lat <= north && place.lat >= south
+        : (place) =>
+            Math.abs(((((place.lon - at.lng) % 360) + 540) % 360) - 180) <=
+              halfLon &&
+            place.lat <= north &&
+            place.lat >= south;
+  };
+
+  const cullIfFar = () => {
+    if (!map || !culledAt) return;
+    const { clientWidth: width, clientHeight: height } = map.getContainer();
+    const was = map.project(lngLat(culledAt.at));
+    if (
+      Math.abs(map.getZoom() - culledAt.zoom) >= 1 ||
+      Math.abs(was.x - width / 2) > marginOf(width) / 2 ||
+      Math.abs(was.y - height / 2) > marginOf(height) / 2
+    )
+      cull();
+  };
+
   const frame = () => {
-    if (!map) return;
+    if (!map || !active) return;
+    fitCanvas();
     const targets = [
       ...places.map((place) => place.at),
       ...(me ? [me.at] : [])
@@ -346,6 +414,7 @@
     );
 
   const clearOf = (cover: HTMLElement, across: boolean) => {
+    if (!active) return;
     const area = container?.getBoundingClientRect();
     if (!area) return;
     const box = cover.getBoundingClientRect();
@@ -389,9 +458,10 @@
   };
 
   const hideOffscreen = () => {
+    if (!active) return;
     const area = container?.getBoundingClientRect();
     if (!map || !area) return;
-    for (const spot of spots) {
+    for (const spot of mounted) {
       const node = markers.get(spot.key)?.getElement();
       const drawn = drawnOf(spot);
       if (!node || !drawn) continue;
@@ -496,7 +566,18 @@
     return generation;
   };
 
+  const styleIdentity = (style: StyleSpecification) =>
+    JSON.stringify({
+      ...style,
+      sources: { ...style.sources, [ACCURACY_SOURCE]: null }
+    });
+
   const apply = async () => {
+    if (!active) {
+      staleStyle = true;
+      return;
+    }
+    staleStyle = false;
     const current = startGeneration();
     const loading = new AbortController();
     request = loading;
@@ -505,18 +586,52 @@
     if (!map || current !== generation) return;
     request = null;
     loadingStyle = false;
-    map.setStyle(next.style, { diff: false });
-    awaitingStyle = true;
-    baseSources = new Set(
+    const sources = new Set(
       Object.keys(next.style.sources).filter((id) => !isOverlay(id))
     );
+    const identity = styleIdentity(next.style);
+    if (identity === appliedStyle && map.isStyleLoaded()) {
+      baseSources = sources;
+      for (const source of sources) map.refreshTiles(source);
+    } else {
+      map.setStyle(next.style, { diff: false });
+      awaitingStyle = true;
+      baseSources = sources;
+      appliedStyle = identity;
+    }
     if (next.outage) availability = next.outage;
   };
 
   const fallBack = () => {
     startGeneration();
+    appliedStyle = null;
     map?.setStyle(noBaseStyle(latest, theme), { diff: false });
     availability = 'not-answering';
+  };
+
+  const holdCredits = () => {
+    clearTimeout(creditsHold);
+    creditsHold = setTimeout(foldCredits, CREDITS_HOLD_MS);
+  };
+
+  const sleep = () => {
+    asleep = true;
+    clearTimeout(creditsHold);
+    if (!request) return;
+    startGeneration();
+    staleStyle = true;
+  };
+
+  const wake = () => {
+    if (!map || !asleep) return;
+    asleep = false;
+    fitCanvas();
+    creditsFolded = false;
+    holdCredits();
+    cull();
+    if (staleStyle || (online && availability !== 'available')) void apply();
+    if (overview) void frameSoon();
+    else void tick().then(hideOffscreen);
   };
 
   const fromBase = (sourceId: unknown) =>
@@ -575,6 +690,7 @@
 
   const showPlace = async (id: string) => {
     const place = places.find((candidate) => candidate.id === id);
+    fitCanvas();
     if (place && map) {
       const from = Math.max(map.getZoom(), SHOW_ZOOM);
       selected = id;
@@ -613,6 +729,7 @@
               pitchWithRotate: false,
               rollEnabled: false,
               attributionControl: false,
+              trackResize: false,
               locale: { 'Map.Title': 'Map view' }
             })
         ),
@@ -623,10 +740,24 @@
       failed = true;
       return;
     }
+    let contextLost = false;
     map = created;
     created.touchZoomRotate.disableRotation();
     created.keyboard.disableRotation();
+    created.on('webglcontextlost', () => {
+      contextLost = true;
+    });
+    created.on('webglcontextrestored', () => {
+      contextLost = false;
+      fitCanvas();
+      if (overview) void frameSoon();
+      else hideOffscreen();
+    });
     created.on('error', (event) => {
+      if (contextLost) {
+        failed = true;
+        return;
+      }
       const sourceId = 'sourceId' in event ? event.sourceId : null;
       if (awaitingStyle && typeof sourceId !== 'string') {
         fallBack();
@@ -656,20 +787,32 @@
       if (!keepSelectionOnPan) selected = null;
       leaveOverview();
     });
-    created.on('move', hideOffscreen);
+    created.on('move', () => {
+      if (!active) return;
+      cullIfFar();
+      hideOffscreen();
+    });
     created.on('resize', () => {
+      if (!active) return;
+      cull();
       if (overview) void frameSoon();
     });
     created.on('moveend', () => {
+      if (!active) return;
+      cull();
       zoom = created.getZoom();
       if (overview) return;
       const center = created.getCenter();
       camera = { center: { lat: center.lat, lon: center.lng }, zoom };
     });
     const refit = new ResizeObserver(() => {
-      if (overview) void frameSoon();
+      if (active && overview) void frameSoon();
     });
     if (cameraCapsule) refit.observe(cameraCapsule);
+    const sized = new ResizeObserver(() => {
+      if (active) fitCanvas();
+    });
+    sized.observe(host);
     online = navigator.onLine;
     const reconnect = () => {
       online = true;
@@ -686,19 +829,21 @@
       if (event.target instanceof Node && chip?.contains(event.target)) return;
       foldCredits();
     };
-    const creditsHold = setTimeout(foldCredits, CREDITS_HOLD_MS);
+    holdCredits();
     root?.addEventListener('pointerdown', touched);
     window.addEventListener('online', reconnect);
     window.addEventListener('offline', disconnect);
     scheme.addEventListener('change', rescheme);
     framePending = overview;
     ready = true;
+    cull();
     void apply();
     return () => {
       clearTimeout(creditsHold);
       root?.removeEventListener('pointerdown', touched);
       startGeneration();
       refit.disconnect();
+      sized.disconnect();
       window.removeEventListener('online', reconnect);
       window.removeEventListener('offline', disconnect);
       scheme.removeEventListener('change', rescheme);
@@ -706,6 +851,12 @@
       created.remove();
       map = null;
     };
+  });
+
+  $effect(() => {
+    if (!ready) return;
+    if (active) untrack(wake);
+    else untrack(sleep);
   });
 
   $effect(() => {
@@ -732,13 +883,14 @@
   const followCover = (shown: HTMLElement | undefined, across: boolean) => {
     if (!shown) return;
     const watch = new ResizeObserver(() => {
+      if (!active) return;
       if (overview) void frameSoon();
       else clearOf(shown, across);
     });
     watch.observe(shown);
     return () => {
       watch.disconnect();
-      if (overview) void frameSoon();
+      if (active && overview) void frameSoon();
     };
   };
 
@@ -750,27 +902,27 @@
 
   $effect(() => {
     const id = keepClear;
-    if (!ready || !id) return;
+    if (!ready || !active || !id) return;
     untrack(() => {
       if (overview) void revealSoon(id);
     });
   });
 
   $effect(() => {
-    if (ready && spots.length > 0) {
+    if (ready && mounted.length > 0) {
       untrack(() => void tick().then(hideOffscreen));
     }
   });
 
   $effect(() => {
-    if (ready && show) {
+    if (ready && active && show) {
       const id = show;
       untrack(() => void showPlace(id));
     }
   });
 
   $effect(() => {
-    if (failed && show !== null) untrack(onshown);
+    if (failed && active && show !== null) untrack(onshown);
   });
 </script>
 
@@ -791,13 +943,23 @@
   {/if}
 
   {#if ready}
-    {#each spots as spot (spot.key)}
+    {#each mounted as spot (spot.key)}
       <div class="contents">
         <div
           data-place={spot.key}
           style:z-index={spot.priority}
           use:marker={spot}
-          onfocusin={revealFocused}
+          onfocusin={(event) => {
+            focusedKey = spot.key;
+            revealFocused(event);
+          }}
+          onfocusout={(event) => {
+            if (
+              !(event.relatedTarget instanceof Node) ||
+              !event.currentTarget.contains(event.relatedTarget)
+            )
+              focusedKey = null;
+          }}
         >
           <Button
             class="group grid size-11 place-items-center focus-visible:outline-none"
@@ -915,7 +1077,7 @@
     {#if noticeText}
       <div
         bind:this={notice}
-        role="status"
+        role={active ? 'status' : undefined}
         class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-xl border border-border bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-sm landscape-map:max-w-[calc(100%-8.5rem)]"
       >
         <p>{noticeText}</p>
@@ -945,7 +1107,7 @@
         >
           <p
             bind:this={statusNote}
-            role="status"
+            role={active ? 'status' : undefined}
             class={status &&
               'rounded-control border border-border bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-sm'}
           >

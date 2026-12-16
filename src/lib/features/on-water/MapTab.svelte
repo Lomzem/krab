@@ -44,7 +44,8 @@
     selected = $bindable(null),
     onshown,
     onopen,
-    newest
+    newest,
+    active = true
   }: {
     gear: ActiveGear | null;
     past: readonly Trip[];
@@ -61,6 +62,7 @@
     onshown: () => void;
     onopen: (dropId: string, returnFocus: () => HTMLElement | null) => void;
     newest: string | null;
+    active?: boolean;
   } = $props();
 
   const CAPSULE_BUTTON = `flex h-11 w-full touch-manipulation landscape-map:w-11 items-center justify-center ${FOCUS_INSET} ${PRESS} active:bg-muted`;
@@ -333,6 +335,7 @@
   keepClear={newest}
   fitLabel={hides ? 'Fit shown gear' : 'Show all gear'}
   controls={hasControls ? mapControls : undefined}
+  {active}
 >
   {#snippet frame(map: Snippet)}
     <section class="flex flex-1 flex-col" aria-labelledby="map-title">
