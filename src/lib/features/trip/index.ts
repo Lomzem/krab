@@ -1,9 +1,11 @@
 import { Effect, Equal, Result, Schema } from 'effect';
+import { availability } from './availability';
 import {
   startDrop,
   type DropAttempt,
   type DropNotSaved,
   type DropPhase,
+  type DropStoreError,
   type PlacedDrop
 } from './drop';
 import {
@@ -18,6 +20,8 @@ import {
   NoFreshFix,
   type NotCollected,
   type NotInWater,
+  SharedSessionActive,
+  SharedSessionEnded,
   TripNotEnded,
   TripNotFound
 } from './failures';
@@ -27,27 +31,28 @@ import {
   deletionOf,
   editDrop,
   endTrip,
-  gearName,
   findDrop,
+  gearName,
   isActive,
   moveDrop,
   restoreDrop,
   retrieveDrop,
   switchKind,
-  tripsOf,
   undoRetrieval,
-  type Retrieval,
-  unmoveDrop
+  unmoveDrop,
+  type DropTarget,
+  type Retrieval
 } from './rules';
-import { availability } from './availability';
+import { isForeignArchive, isSharedActiveFor } from './shared-projection';
+import { sharedTripStore, type SharedTripStore } from './shared-store';
+import type { SharedLocalState } from './shared-types';
 import {
-  type StorageFailed,
   tripStorage,
   type Change,
+  type StorageFailed,
   type TripStorage
 } from './storage';
 import { tripSync, type TripSync } from './sync';
-import type { DropTarget } from './rules';
 import {
   Trip as TripSchema,
   type Clock,
@@ -75,12 +80,20 @@ export type {
   Kind,
   Move,
   Placement,
+  Position,
   PositionSource,
   Trip,
   Trips
 } from './types';
 export type { StorageFailed };
-export type { DropAttempt, DropNotSaved, DropPhase, PlacedDrop };
+export type {
+  DropAttempt,
+  DropNotSaved,
+  DropPhase,
+  DropStoreError,
+  PlacedDrop
+};
+export { SharedSessionActive, SharedSessionEnded };
 export type {
   OutboxEntry,
   RemoteTrip,
@@ -88,6 +101,115 @@ export type {
   SyncSnapshot,
   TripSync
 } from './sync';
+export type {
+  ApplyRemoteOpsParams,
+  EnqueueSharedOpParams,
+  FinalizeSessionParams,
+  InstallSnapshotParams,
+  RecordOpResultsParams,
+  SharedHeadPatch,
+  SharedTripStore
+} from './shared-store';
+export {
+  decodeSharedLocalState,
+  EDITABLE_FIELDS,
+  EMPTY_SHARED_STATE,
+  INVITE_ALPHABET,
+  SESSION_BASE_BYTES,
+  SHARED_LIMITS,
+  SharedApplyResultSchema,
+  SharedDropSchema,
+  SharedFieldRevsSchema,
+  SharedGearSchema,
+  SharedHeadSchema,
+  SharedLocalStateSchema,
+  SharedMemberSchema,
+  SharedMoveSchema,
+  SharedOpResultSchema,
+  SharedOpSchema,
+  SharedRemoteOpSchema,
+  SharedSnapshotOkSchema,
+  SharedSnapshotPageSchema,
+  SharedSnapshotSessionSchema,
+  ZERO_FIELD_REVS,
+  type BringAboardOp,
+  type ChangeKindOp,
+  type CollectDropOp,
+  type DeleteDropOp,
+  type EditDropBaseRevs,
+  type EditDropOp,
+  type EditDropPatch,
+  type EndSessionOp,
+  type MoveDropOp,
+  type PlaceDropOp,
+  type ReassignDropOp,
+  type RemoveRosterGearOp,
+  type RenameRosterGearOp,
+  type RestoreDropOp,
+  type SharedApplyOpOutcome,
+  type SharedApplyResult,
+  type SharedConflict,
+  type SharedConfirmedState,
+  type SharedDropRecord,
+  type SharedEditableField,
+  type SharedFieldRevs,
+  type SharedGearRecord,
+  type SharedHead,
+  type SharedLocalState,
+  type SharedMember,
+  type SharedMemberStatus,
+  type SharedMove,
+  type SharedNoPosition,
+  type SharedOp,
+  type SharedOpMeta,
+  type SharedOpResult,
+  type SharedOutboxOp,
+  type SharedRecoveryItem,
+  type SharedRecoveryReason,
+  type SharedRemoteOp,
+  type SharedRole,
+  type SharedSessionMeta,
+  type SharedSnapshotPage,
+  type SharedSnapshotSession,
+  type SharedStatePatch,
+  type SharedTransitionIntent,
+  type UndoDropOp,
+  type UndoMoveOp,
+  type UndoRetrievalOp,
+  type UpsertRosterGearOp
+} from './shared-types';
+export {
+  applySharedOp,
+  buildConfirmedState,
+  dropRecordBytes,
+  entityKeysOf,
+  estimateSessionBytes,
+  firstPlacedAtOf,
+  gearRecordBytes,
+  isDropActive,
+  isValidCatch,
+  isValidDepth,
+  isValidId,
+  isValidLocated,
+  isValidMove,
+  isValidPosition,
+  isValidRetrievalState,
+  normalizeInviteCode,
+  projectSharedTrip,
+  replaySharedState,
+  sameSharedOp,
+  sanitizeDisplayName,
+  soakEndedAtOf,
+  stripSharedArchiveTrip,
+  utf8ByteLength
+} from './shared-reducer';
+export {
+  archiveOwnerOf,
+  archiveTripIdFor,
+  isForeignArchive,
+  isSharedActiveFor,
+  projectVisibleTrips
+} from './shared-projection';
 
 export {
   canDropAgain,
@@ -158,7 +280,8 @@ type SaveError =
   | InvalidDepth
   | InvalidCatch
   | NotCollected
-  | KindLocked;
+  | KindLocked
+  | SharedSessionActive;
 
 export const sameDrop = (
   { drop, gear }: FoundDrop,
@@ -181,13 +304,19 @@ type DeletedDrop = {
 export type TripBook = {
   trips: () => Effect.Effect<Trips, StorageFailed>;
   sync: TripSync;
+  shared: SharedTripStore;
   placeDrop: (target: DropTarget) => DropAttempt;
   reassign: (
     dropId: string,
     code: string,
     swapId: string | null
-  ) => Effect.Effect<NamedTrip, DropNotFound | DroppedAgain | StorageFailed>;
-  undoDrop: (dropId: string) => Effect.Effect<Trip | null, StorageFailed>;
+  ) => Effect.Effect<
+    NamedTrip,
+    DropNotFound | DroppedAgain | SharedSessionActive | StorageFailed
+  >;
+  undoDrop: (
+    dropId: string
+  ) => Effect.Effect<Trip | null, SharedSessionActive | StorageFailed>;
   saveDrop: (
     dropId: string,
     edit: DropEdit,
@@ -195,41 +324,67 @@ export type TripBook = {
   ) => Effect.Effect<Saved, SaveError | StorageFailed>;
   collect: (
     dropId: string
-  ) => Effect.Effect<Retrieved, DropNotFound | StorageFailed>;
+  ) => Effect.Effect<
+    Retrieved,
+    DropNotFound | SharedSessionActive | StorageFailed
+  >;
   lift: (
     dropId: string
-  ) => Effect.Effect<Retrieved, DropNotFound | StorageFailed>;
+  ) => Effect.Effect<
+    Retrieved,
+    DropNotFound | SharedSessionActive | StorageFailed
+  >;
   undoCollect: (
     dropId: string
-  ) => Effect.Effect<Restored, DropNotFound | DroppedAgain | StorageFailed>;
+  ) => Effect.Effect<
+    Restored,
+    DropNotFound | DroppedAgain | SharedSessionActive | StorageFailed
+  >;
   undoLift: (
     dropId: string
-  ) => Effect.Effect<Retrieved, DropNotFound | DroppedAgain | StorageFailed>;
+  ) => Effect.Effect<
+    Retrieved,
+    DropNotFound | DroppedAgain | SharedSessionActive | StorageFailed
+  >;
   moveDrop: (
     dropId: string
   ) => Effect.Effect<
     Moved,
-    DropNotFound | NotInWater | NoFreshFix | StorageFailed
+    DropNotFound | NotInWater | NoFreshFix | SharedSessionActive | StorageFailed
   >;
   undoMove: (
     move: Move
-  ) => Effect.Effect<NamedTrip, DropNotFound | MovedSince | StorageFailed>;
+  ) => Effect.Effect<
+    NamedTrip,
+    DropNotFound | MovedSince | SharedSessionActive | StorageFailed
+  >;
   deleteDrop: (
     dropId: string
-  ) => Effect.Effect<DeletedDrop, DropNotFound | StorageFailed>;
+  ) => Effect.Effect<
+    DeletedDrop,
+    DropNotFound | SharedSessionActive | StorageFailed
+  >;
   restoreDrop: (
     deletion: Deletion
   ) => Effect.Effect<
     NamedTrip,
-    AnotherTripActive | DroppedAgain | StorageFailed
+    AnotherTripActive | DroppedAgain | SharedSessionActive | StorageFailed
   >;
   endTrip: (
     tripId: string
-  ) => Effect.Effect<Trip, TripNotFound | StorageFailed>;
+  ) => Effect.Effect<Trip, TripNotFound | SharedSessionActive | StorageFailed>;
   deleteTrip: (
     tripId: string
   ) => Effect.Effect<void, TripNotEnded | StorageFailed>;
 };
+
+const sharedActiveError = (
+  shared: SharedLocalState,
+  activeOwner: string | null
+): SharedSessionActive | null =>
+  isSharedActiveFor(shared, activeOwner) && shared.session
+    ? new SharedSessionActive({ sessionId: shared.session.sessionId })
+    : null;
 
 const holding = (dropId: string) => (trip: Trip) =>
   trip.drops.some((drop) => drop.id === dropId);
@@ -246,7 +401,12 @@ const retrieve =
   (storage: TripStorage, clock: Clock, action: Retrieval) => (dropId: string) =>
     Effect.suspend(() => {
       const at = clock.now();
-      return storage.readModifyWrite<Retrieved, DropNotFound>((trips) => {
+      return storage.readModifyWrite<
+        Retrieved,
+        DropNotFound | SharedSessionActive
+      >((trips, _sync, shared, activeOwner) => {
+        const blocked = sharedActiveError(shared, activeOwner);
+        if (blocked) return Result.fail(blocked);
         const found = activeDrop(trips, dropId);
         if (!found) return Result.fail(new DropNotFound({ dropId }));
         const changed = retrieveDrop(found.trip, found.drop, action, at);
@@ -263,7 +423,12 @@ const retrieve =
     });
 
 const undo = (storage: TripStorage, action: Retrieval) => (dropId: string) =>
-  storage.readModifyWrite<Restored, DropNotFound | DroppedAgain>((trips) => {
+  storage.readModifyWrite<
+    Restored,
+    DropNotFound | DroppedAgain | SharedSessionActive
+  >((trips, _sync, shared, activeOwner) => {
+    const blocked = sharedActiveError(shared, activeOwner);
+    if (blocked) return Result.fail(blocked);
     const found = activeDrop(trips, dropId);
     if (!found) return Result.fail(new DropNotFound({ dropId }));
     const name = gearName(found.gear);
@@ -287,8 +452,16 @@ const undo = (storage: TripStorage, action: Retrieval) => (dropId: string) =>
 const moving =
   (dropId: string, at: number, { lat, lon, accuracyM }: Fix) =>
   (
-    trips: readonly Trip[]
-  ): Result.Result<Change<Moved>, DropNotFound | NotInWater> => {
+    trips: readonly Trip[],
+    _sync: unknown,
+    shared: SharedLocalState,
+    activeOwner: string | null
+  ): Result.Result<
+    Change<Moved>,
+    DropNotFound | NotInWater | SharedSessionActive
+  > => {
+    const blocked = sharedActiveError(shared, activeOwner);
+    if (blocked) return Result.fail(blocked);
     const found = activeDrop(trips, dropId);
     if (!found) return Result.fail(new DropNotFound({ dropId }));
     return Result.map(
@@ -302,11 +475,17 @@ const moving =
   };
 
 const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
-  trips: () => Effect.map(storage.readTrips(), tripsOf),
+  trips: () => storage.readTrips(),
   sync: tripSync(storage),
+  shared: sharedTripStore(storage),
   placeDrop: (target) => startDrop(deps, storage, target),
   reassign: (dropId, code, swapId) =>
-    storage.readModifyWrite<NamedTrip, DropNotFound | DroppedAgain>((trips) => {
+    storage.readModifyWrite<
+      NamedTrip,
+      DropNotFound | DroppedAgain | SharedSessionActive
+    >((trips, _sync, shared, activeOwner) => {
+      const blocked = sharedActiveError(shared, activeOwner);
+      if (blocked) return Result.fail(blocked);
       const found = activeDrop(trips, dropId);
       if (!found) return Result.fail(new DropNotFound({ dropId }));
       return Result.map(reassign(found, code, swapId), ({ trip, gear }) => ({
@@ -316,47 +495,65 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
       }));
     }, isActive),
   undoDrop: (dropId) =>
-    storage.readModifyWrite((trips) => {
-      const active = activeOf(trips);
-      if (
-        !active?.drops.some((drop) => drop.id === dropId && isInWater(drop))
-      ) {
-        return Result.succeed({ put: [], remove: [], result: active });
-      }
-      const trip = withoutDrop(active, dropId);
-      return Result.succeed(
-        trip
-          ? { put: [trip], remove: [], result: trip }
-          : { put: [], remove: [active.id], result: null }
-      );
-    }, isActive),
-  saveDrop: (dropId, edit, kind) =>
-    storage.readModifyWrite<Saved, SaveError>((trips) => {
-      const found = findDrop(trips, dropId);
-      if (!found) return Result.fail(new DropNotFound({ dropId }));
-      const edited = Result.flatMap(
-        editDrop(found.trip, found.drop, edit),
-        (trip) =>
-          kind === null
-            ? Result.succeed({ trip, gear: found.gear })
-            : switchKind(trip, found.drop, kind)
-      );
-      if (
-        Result.isSuccess(edited) &&
-        edit.expected &&
-        !sameDrop(found, edit.expected)
-      )
-        return Result.fail(new DropChanged({ dropId }));
-      return Result.map(edited, (next) => ({
-        put: [next.trip],
-        remove: [],
-        result: {
-          trip: next.trip,
-          name: gearName(next.gear),
-          catchRecorded: edit.catch !== null
+    storage.readModifyWrite<Trip | null, SharedSessionActive>(
+      (trips, _sync, shared, activeOwner) => {
+        const blocked = sharedActiveError(shared, activeOwner);
+        if (blocked) return Result.fail(blocked);
+        const active = activeOf(trips);
+        if (
+          !active?.drops.some((drop) => drop.id === dropId && isInWater(drop))
+        ) {
+          return Result.succeed({ put: [], remove: [], result: active });
         }
-      }));
-    }, holding(dropId)),
+        const trip = withoutDrop(active, dropId);
+        return Result.succeed(
+          trip
+            ? { put: [trip], remove: [], result: trip }
+            : { put: [], remove: [active.id], result: null }
+        );
+      },
+      isActive
+    ),
+  saveDrop: (dropId, edit, kind) =>
+    storage.readModifyWrite<Saved, SaveError>(
+      (trips, _sync, shared, activeOwner) => {
+        const found = findDrop(trips, dropId);
+        const isPastOwned =
+          found !== null &&
+          found.trip.endedAt !== null &&
+          !isForeignArchive(shared, activeOwner, found.trip.id);
+        if (!isPastOwned) {
+          const blocked = sharedActiveError(shared, activeOwner);
+          if (blocked) return Result.fail(blocked);
+        }
+        if (!found || isForeignArchive(shared, activeOwner, found.trip.id)) {
+          return Result.fail(new DropNotFound({ dropId }));
+        }
+        const edited = Result.flatMap(
+          editDrop(found.trip, found.drop, edit),
+          (trip) =>
+            kind === null
+              ? Result.succeed({ trip, gear: found.gear })
+              : switchKind(trip, found.drop, kind)
+        );
+        if (
+          Result.isSuccess(edited) &&
+          edit.expected &&
+          !sameDrop(found, edit.expected)
+        )
+          return Result.fail(new DropChanged({ dropId }));
+        return Result.map(edited, (next) => ({
+          put: [next.trip],
+          remove: [],
+          result: {
+            trip: next.trip,
+            name: gearName(next.gear),
+            catchRecorded: edit.catch !== null
+          }
+        }));
+      },
+      holding(dropId)
+    ),
   collect: retrieve(storage, deps.clock, 'collect'),
   lift: retrieve(storage, deps.clock, 'lift'),
   undoCollect: undo(storage, 'collect'),
@@ -373,7 +570,12 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
         : Effect.fail(new NoFreshFix({ reason: where.kind }));
     }),
   undoMove: (move) =>
-    storage.readModifyWrite<NamedTrip, DropNotFound | MovedSince>((trips) => {
+    storage.readModifyWrite<
+      NamedTrip,
+      DropNotFound | MovedSince | SharedSessionActive
+    >((trips, _sync, shared, activeOwner) => {
+      const blocked = sharedActiveError(shared, activeOwner);
+      if (blocked) return Result.fail(blocked);
       const found = activeDrop(trips, move.dropId);
       if (!found) return Result.fail(new DropNotFound({ dropId: move.dropId }));
       return Result.map(unmoveDrop(found.trip, found.drop, move), (trip) => ({
@@ -383,53 +585,81 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
       }));
     }, isActive),
   deleteDrop: (dropId) =>
-    storage.readModifyWrite<DeletedDrop, DropNotFound>((trips) => {
-      const found = findDrop(trips, dropId);
-      if (!found) return Result.fail(new DropNotFound({ dropId }));
-      const deletion = deletionOf(found.trip, found.drop, found.gear);
-      const trip = withoutDrop(found.trip, dropId);
-      const result = { trip, name: gearName(deletion.gear), deletion };
-      return Result.succeed(
-        trip
-          ? { put: [trip], remove: [], result }
-          : { put: [], remove: [found.trip.id], result }
-      );
-    }, holding(dropId)),
-  restoreDrop: (deletion) =>
-    storage.readModifyWrite<NamedTrip, AnotherTripActive | DroppedAgain>(
-      (trips) =>
-        Result.map(restoreDrop(trips, deletion), (trip) => ({
-          put: [trip],
-          remove: [],
-          result: { trip, name: gearName(deletion.gear) }
-        }))
+    storage.readModifyWrite<DeletedDrop, DropNotFound | SharedSessionActive>(
+      (trips, _sync, shared, activeOwner) => {
+        const found = findDrop(trips, dropId);
+        const isPastOwned =
+          found !== null &&
+          found.trip.endedAt !== null &&
+          !isForeignArchive(shared, activeOwner, found.trip.id);
+        if (!isPastOwned) {
+          const blocked = sharedActiveError(shared, activeOwner);
+          if (blocked) return Result.fail(blocked);
+        }
+        if (!found || isForeignArchive(shared, activeOwner, found.trip.id)) {
+          return Result.fail(new DropNotFound({ dropId }));
+        }
+        const deletion = deletionOf(found.trip, found.drop, found.gear);
+        const trip = withoutDrop(found.trip, dropId);
+        const result = { trip, name: gearName(deletion.gear), deletion };
+        return Result.succeed(
+          trip
+            ? { put: [trip], remove: [], result }
+            : { put: [], remove: [found.trip.id], result }
+        );
+      },
+      holding(dropId)
     ),
+  restoreDrop: (deletion) =>
+    storage.readModifyWrite<
+      NamedTrip,
+      AnotherTripActive | DroppedAgain | SharedSessionActive
+    >((trips, _sync, shared, activeOwner) => {
+      if (deletion.trip.endedAt === null) {
+        const blocked = sharedActiveError(shared, activeOwner);
+        if (blocked) return Result.fail(blocked);
+      }
+      return Result.map(restoreDrop(trips, deletion), (trip) => ({
+        put: [trip],
+        remove: [],
+        result: { trip, name: gearName(deletion.gear) }
+      }));
+    }),
   endTrip: (tripId) =>
     Effect.suspend(() => {
       const at = deps.clock.now();
-      return storage.readModifyWrite<Trip, TripNotFound>((trips) => {
-        const trip = tripIn(trips, tripId);
-        if (!trip) return Result.fail(new TripNotFound({ tripId }));
-        const ended = endTrip(trip, at);
-        return Result.succeed(
-          ended
-            ? { put: [ended], remove: [], result: ended }
-            : { put: [], remove: [], result: trip }
-        );
-      });
+      return storage.readModifyWrite<Trip, TripNotFound | SharedSessionActive>(
+        (trips, _sync, shared, activeOwner) => {
+          const blocked = sharedActiveError(shared, activeOwner);
+          if (blocked) return Result.fail(blocked);
+          const trip = tripIn(trips, tripId);
+          if (!trip) return Result.fail(new TripNotFound({ tripId }));
+          const ended = endTrip(trip, at);
+          return Result.succeed(
+            ended
+              ? { put: [ended], remove: [], result: ended }
+              : { put: [], remove: [], result: trip }
+          );
+        }
+      );
     }),
   deleteTrip: (tripId) =>
-    storage.readModifyWrite<undefined, TripNotEnded>((trips) => {
-      const trip = tripIn(trips, tripId);
-      if (trip?.endedAt === null) {
-        return Result.fail(new TripNotEnded({ tripId }));
+    storage.readModifyWrite<undefined, TripNotEnded>(
+      (trips, _sync, shared, activeOwner) => {
+        if (isForeignArchive(shared, activeOwner, tripId)) {
+          return Result.succeed({ put: [], remove: [], result: undefined });
+        }
+        const trip = tripIn(trips, tripId);
+        if (trip?.endedAt === null) {
+          return Result.fail(new TripNotEnded({ tripId }));
+        }
+        return Result.succeed({
+          put: [],
+          remove: trip ? [trip.id] : [],
+          result: undefined
+        });
       }
-      return Result.succeed({
-        put: [],
-        remove: trip ? [trip.id] : [],
-        result: undefined
-      });
-    })
+    )
 });
 
 const browserClock: Clock = {
@@ -443,14 +673,14 @@ export const tripBook = ({
   stored,
   queued,
   clock = browserClock,
-  idb = indexedDB
+  idb = indexedDB,
+  owner
 }: TripOptions): TripBook =>
   bookFor(
     { positions, clock },
     tripStorage(idb, {
-      stored: (trips) => {
-        stored(tripsOf(trips));
-      },
-      queued
+      stored,
+      queued,
+      owner
     })
   );

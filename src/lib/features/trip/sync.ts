@@ -1,5 +1,7 @@
 import { Effect, Result } from 'effect';
 import { soakEndedAt } from './gear';
+import { isForeignArchive } from './shared-projection';
+import type { SharedLocalState } from './shared-types';
 import {
   queue,
   type Change,
@@ -74,16 +76,28 @@ export const sameValue = (a: unknown, b: unknown): boolean => {
   );
 };
 
-const pendingCount = (sync: SyncState) => Object.keys(sync.pending).length;
+const pendingCount = (sync: SyncState, shared: SharedLocalState) =>
+  Object.keys(sync.pending).filter(
+    (tripId) => !isForeignArchive(shared, sync.owner, tripId)
+  ).length;
 
-const snapshotOf = (trips: readonly Trip[], sync: SyncState): SyncSnapshot => {
-  const byId = new Map(trips.map((trip) => [trip.id, trip]));
+const snapshotOf = (
+  trips: readonly Trip[],
+  sync: SyncState,
+  shared: SharedLocalState
+): SyncSnapshot => {
+  const byId = new Map(
+    trips
+      .filter((trip) => !isForeignArchive(shared, sync.owner, trip.id))
+      .map((trip) => [trip.id, trip])
+  );
   const outbox: OutboxEntry[] = [];
   let missing = 0;
   const pending = Object.entries(sync.pending).sort(
     ([, a], [, b]) => a.generation - b.generation
   );
   for (const [tripId, { generation, deleted }] of pending) {
+    if (isForeignArchive(shared, sync.owner, tripId)) continue;
     const trip = deleted ? null : (byId.get(tripId) ?? null);
     if (!deleted && !trip) {
       missing += 1;
@@ -195,49 +209,62 @@ const applyChange = (work: Working, change: RemoteTrip, merge: MergeTrips) => {
 
 const remotePlan =
   ({ changes, cursor, merge }: RemoteSync) =>
-  (trips: readonly Trip[], sync: SyncState): Result.Result<Change<number>> => {
+  (
+    trips: readonly Trip[],
+    sync: SyncState,
+    shared: SharedLocalState
+  ): Result.Result<Change<number>> => {
+    const ownedTrips = trips.filter(
+      (trip) => !isForeignArchive(shared, sync.owner, trip.id)
+    );
     const work: Working = {
-      trips: new Map(trips.map((trip) => [trip.id, trip])),
+      trips: new Map(ownedTrips.map((trip) => [trip.id, trip])),
       sync: draftOf(
         cursor === null
           ? sync
           : { ...sync, cursor: Math.max(sync.cursor, cursor) }
       )
     };
-    for (const change of changes) applyChange(work, change, merge);
+    for (const change of changes) {
+      if (isForeignArchive(shared, sync.owner, change.tripId)) continue;
+      applyChange(work, change, merge);
+    }
     const extras = endedExtras([...work.trips.values()]);
     for (const trip of extras) work.trips.set(trip.id, trip);
     enqueue(
       work.sync,
       extras.map((trip) => trip.id)
     );
-    const before = new Map(trips.map((trip) => [trip.id, trip]));
+    const before = new Map(ownedTrips.map((trip) => [trip.id, trip]));
     const put = [...work.trips.values()].filter(
       (trip) => before.get(trip.id) !== trip
     );
-    const remove = trips
+    const remove = ownedTrips
       .map((trip) => trip.id)
       .filter((id) => !work.trips.has(id));
+    const nextSync = syncOf(work.sync);
     return Result.succeed({
       put,
       remove,
-      result: work.sync.pending.size,
-      sync: syncOf(work.sync)
+      result: pendingCount(nextSync, shared),
+      sync: nextSync
     });
   };
 
 const enqueueUnknown = (
   trips: readonly Trip[],
-  sync: SyncState
+  sync: SyncState,
+  shared: SharedLocalState
 ): Result.Result<Change<number>> => {
   const unknown = trips
+    .filter((trip) => !isForeignArchive(shared, sync.owner, trip.id))
     .map((trip) => trip.id)
     .filter((id) => !(id in sync.revisions) && !(id in sync.pending));
   const next = queue(sync, unknown, false);
   return Result.succeed({
     put: [],
     remove: [],
-    result: pendingCount(next),
+    result: pendingCount(next, shared),
     sync: next
   });
 };

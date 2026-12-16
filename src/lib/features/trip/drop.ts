@@ -1,19 +1,44 @@
 import { Data, Deferred, Effect, Fiber, Result } from 'effect';
 import { availabilityForDrop, dropDeadline } from './availability';
-import { CannotDropAgain } from './failures';
+import {
+  CannotDropAgain,
+  SharedSessionActive,
+  SharedSessionEnded
+} from './failures';
+import { canDropAgain, gearCodeKey } from './gear';
+import { roughness, type SpokenText } from './queries';
 import {
   dropCommand,
+  findDrop,
   gearName,
   isActive,
   placeDrop,
   type DropCommand,
   type DropTarget
 } from './rules';
-import { roughness, type SpokenText } from './queries';
-import type { StorageFailed, TripStorage } from './storage';
+import { isSharedActiveFor } from './shared-projection';
+import {
+  applySharedOp,
+  projectSharedTrip,
+  replaySharedState,
+  soakEndedAtOf
+} from './shared-reducer';
+import type {
+  PlaceDropOp,
+  SharedConfirmedState,
+  SharedGearRecord,
+  SharedLocalState,
+  SharedOutboxOp
+} from './shared-types';
+import type {
+  SharedTargetSession,
+  StorageFailed,
+  TripStorage
+} from './storage';
 import type {
   Drop,
   Fix,
+  Kind,
   Located,
   PositionSource,
   Trip,
@@ -25,15 +50,22 @@ export type PlacedDrop = {
   drop: Drop;
   name: string;
   rough: SpokenText | null;
+  opId?: string;
 };
 
 export class DropCancelled extends Data.TaggedError('DropCancelled') {}
+
+export type DropStoreError =
+  | DropNotSaved
+  | CannotDropAgain
+  | SharedSessionActive
+  | SharedSessionEnded;
 
 export class DropNotSaved extends Data.TaggedError('DropNotSaved')<{
   readonly cause: StorageFailed;
   readonly tapAt: number;
   readonly hasPosition: boolean;
-  readonly retry: Effect.Effect<PlacedDrop, DropNotSaved | CannotDropAgain>;
+  readonly retry: Effect.Effect<PlacedDrop, DropStoreError>;
 }> {}
 
 export type DropPhase = 'acquiring' | 'saving' | 'settled';
@@ -44,10 +76,7 @@ export type DropAttempt = {
   readonly subscribe: (listener: () => void) => () => void;
   readonly saveWithoutPosition: () => void;
   readonly cancel: () => void;
-  readonly result: Effect.Effect<
-    PlacedDrop,
-    DropCancelled | DropNotSaved | CannotDropAgain
-  >;
+  readonly result: Effect.Effect<PlacedDrop, DropCancelled | DropStoreError>;
 };
 
 const located = (fix: Fix): Located => ({
@@ -70,16 +99,209 @@ const settledAt = (positions: PositionSource, tapAt: number, now: number) => {
   return null;
 };
 
+const existingGearForCode = (
+  state: SharedConfirmedState,
+  code: string
+): SharedGearRecord | undefined => {
+  const key = gearCodeKey(code);
+  return Object.values(state.gear).find(
+    (item): item is SharedGearRecord =>
+      item !== undefined && !item.deleted && item.codeKey === key
+  );
+};
+
+const codeBusyOrOverlaps = (
+  state: SharedConfirmedState,
+  gear: SharedGearRecord,
+  kind: Kind,
+  at: number
+): boolean => {
+  if (gear.kind !== kind) return true;
+  for (const drop of Object.values(state.drops)) {
+    if (!drop || drop.deleted || drop.gearId !== gear.gearId) continue;
+    if (drop.active) return true;
+    const end = soakEndedAtOf(drop);
+    if (end !== null && end > at) return true;
+  }
+  return false;
+};
+
+const sharedOpFromCommand = (
+  current: SharedConfirmedState,
+  command: DropCommand,
+  where: Located
+): Result.Result<PlaceDropOp, CannotDropAgain> => {
+  const { target } = command;
+  if ('again' in target) {
+    const trip = projectSharedTrip(current);
+    const source = findDrop([trip], target.again);
+    if (
+      !source ||
+      (target.code !== undefined && source.gear.code !== target.code) ||
+      !canDropAgain(source.trip, source.drop, command.tapAt)
+    ) {
+      return Result.fail(new CannotDropAgain({ dropId: target.again }));
+    }
+    const details = target.details ?? {
+      label: source.drop.label,
+      bait: source.drop.bait,
+      depthFt: source.drop.depthFt,
+      notes: ''
+    };
+    return Result.succeed({
+      type: 'placeDrop',
+      dropId: command.dropId,
+      gearId: source.gear.id,
+      kind: source.gear.kind,
+      ...(source.gear.code !== undefined ? { code: source.gear.code } : {}),
+      placedAt: command.tapAt,
+      position: where.position,
+      noPosition: where.noPosition,
+      label: details.label,
+      bait: details.bait,
+      depthFt: details.depthFt,
+      notes: details.notes
+    });
+  }
+
+  const trimmedCode = target.code?.trim();
+  const existing = trimmedCode
+    ? existingGearForCode(current, trimmedCode)
+    : undefined;
+  if (
+    existing &&
+    codeBusyOrOverlaps(current, existing, target.kind, command.tapAt)
+  ) {
+    return Result.fail(new CannotDropAgain({ dropId: command.dropId }));
+  }
+  const nextNumber = target.kind === 'pot' ? current.nextPot : current.nextNet;
+  const expectedNumber = trimmedCode || existing ? undefined : nextNumber;
+  return Result.succeed({
+    type: 'placeDrop',
+    dropId: command.dropId,
+    gearId: existing ? existing.gearId : target.gearId,
+    kind: target.kind,
+    ...(trimmedCode ? { code: trimmedCode } : {}),
+    ...(expectedNumber !== undefined ? { expectedNumber } : {}),
+    placedAt: command.tapAt,
+    position: where.position,
+    noPosition: where.noPosition,
+    label: target.details.label,
+    bait: target.details.bait,
+    depthFt: target.details.depthFt,
+    notes: target.details.notes
+  });
+};
+
+const placedFromProjected = (
+  trip: Trip,
+  dropId: string,
+  opId: string
+): Result.Result<PlacedDrop, CannotDropAgain> => {
+  const found = findDrop([trip], dropId);
+  if (!found) return Result.fail(new CannotDropAgain({ dropId }));
+  return Result.succeed({
+    trip,
+    drop: found.drop,
+    name: gearName(found.gear),
+    rough: roughness(found.drop.position),
+    opId
+  });
+};
+
+const placeInShared = (
+  shared: SharedLocalState,
+  captured: SharedTargetSession,
+  command: DropCommand,
+  where: Located,
+  opId: string
+): Result.Result<
+  {
+    put: Trip[];
+    remove: string[];
+    shared?: SharedLocalState;
+    result: PlacedDrop;
+  },
+  CannotDropAgain | SharedSessionEnded
+> => {
+  if (
+    shared.owner !== captured.owner ||
+    shared.session === null ||
+    shared.session.sessionId !== captured.sessionId ||
+    shared.session.endedAt !== null ||
+    shared.session.membershipGen !== captured.membershipGen ||
+    shared.confirmed === null
+  ) {
+    return Result.fail(
+      new SharedSessionEnded({ sessionId: captured.sessionId })
+    );
+  }
+  const activeOutbox = shared.outbox.filter(
+    (entry) =>
+      entry.owner === captured.owner && entry.sessionId === captured.sessionId
+  );
+  const current = replaySharedState(shared.confirmed, activeOutbox);
+  if (current.drops[command.dropId] !== undefined) {
+    return Result.map(
+      placedFromProjected(projectSharedTrip(current), command.dropId, opId),
+      (result) => ({ put: [], remove: [], result })
+    );
+  }
+  const built = sharedOpFromCommand(current, command, where);
+  if (Result.isFailure(built)) return Result.fail(built.failure);
+  const outcome = applySharedOp(current, built.success, {
+    opId,
+    actorId: captured.owner,
+    rev: current.rev + 1
+  });
+  if (!outcome.mutated) {
+    return Result.fail(new CannotDropAgain({ dropId: command.dropId }));
+  }
+  const entry: SharedOutboxOp = {
+    opId,
+    owner: captured.owner,
+    sessionId: captured.sessionId,
+    membershipGen: captured.membershipGen,
+    op: built.success,
+    createdAt: command.tapAt
+  };
+  const nextShared: SharedLocalState = {
+    ...shared,
+    outbox: [...shared.outbox, entry]
+  };
+  return Result.map(
+    placedFromProjected(
+      projectSharedTrip(outcome.nextState),
+      command.dropId,
+      opId
+    ),
+    (result) => ({ put: [], remove: [], shared: nextShared, result })
+  );
+};
+
 const store = (
   storage: TripStorage,
   command: DropCommand,
   where: Located,
+  captured: SharedTargetSession | null,
+  opId: string,
   retrying = false
-): Effect.Effect<PlacedDrop, DropNotSaved | CannotDropAgain> =>
+): Effect.Effect<PlacedDrop, DropStoreError> =>
   storage
-    .readModifyWrite(
-      (trips) =>
-        Result.map(placeDrop(trips, command, where), (placed) => ({
+    .readModifyWrite<
+      PlacedDrop,
+      CannotDropAgain | SharedSessionActive | SharedSessionEnded
+    >(
+      (trips, _sync, shared, activeOwner) => {
+        if (captured !== null) {
+          return placeInShared(shared, captured, command, where, opId);
+        }
+        if (isSharedActiveFor(shared, activeOwner) && shared.session) {
+          return Result.fail(
+            new SharedSessionActive({ sessionId: shared.session.sessionId })
+          );
+        }
+        return Result.map(placeDrop(trips, command, where), (placed) => ({
           put: placed.isNew ? [placed.trip] : [],
           remove: [],
           result: {
@@ -88,8 +310,9 @@ const store = (
             name: gearName(placed.gear),
             rough: roughness(placed.drop.position)
           }
-        })),
-      retrying ? undefined : isActive
+        }));
+      },
+      captured !== null || retrying ? undefined : isActive
     )
     .pipe(
       Effect.tap(() => storage.requestPersistence),
@@ -99,7 +322,9 @@ const store = (
             cause,
             tapAt: command.tapAt,
             hasPosition: where.position !== null,
-            retry: Effect.suspend(() => store(storage, command, where, true))
+            retry: Effect.suspend(() =>
+              store(storage, command, where, captured, opId, true)
+            )
           })
         )
       )
@@ -142,6 +367,8 @@ export const startDrop = (
   const tapAt = deps.clock.now();
   const deadline = dropDeadline(tapAt);
   const command = dropCommand(target, tapAt);
+  const captured = storage.currentSharedTarget();
+  const opId = crypto.randomUUID();
   const atTap = settledAt(deps.positions, tapAt, tapAt);
   const choice = Deferred.makeUnsafe<Located, DropCancelled>();
   if (atTap) Deferred.doneUnsafe(choice, Effect.succeed(atTap));
@@ -159,7 +386,7 @@ export const startDrop = (
   );
   const work = where.pipe(
     Effect.tap(() => phase.enter('saving')),
-    Effect.flatMap((found) => store(storage, command, found)),
+    Effect.flatMap((found) => store(storage, command, found, captured, opId)),
     Effect.ensuring(phase.enter('settled'))
   );
   const fiber = Effect.runFork(work);

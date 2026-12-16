@@ -18,3 +18,14 @@ export const writeSetting = (key: string, value: string) =>
       () => false
     )
   );
+
+export const removeSetting = (key: string) =>
+  Effect.runSync(
+    Effect.orElseSucceed(
+      Effect.try(() => {
+        localStorage.removeItem(key);
+        return true;
+      }),
+      () => false
+    )
+  );

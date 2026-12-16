@@ -84,6 +84,7 @@ const PROBLEMS: Record<FailureTag<'saveDrop'>, SaveProblem> = {
   NotCollected: 'uncollected',
   KindLocked: 'kind',
   DropNotFound: 'gone',
+  SharedSessionActive: 'changed',
   StorageFailed: 'storage'
 };
 
@@ -286,6 +287,15 @@ export class OnWater {
       this.#retrying = false;
     });
     if (Result.isFailure(outcome)) {
+      if (outcome.failure._tag === 'SharedSessionEnded') {
+        this.#unsaved = this.#unsaved.slice(1);
+        this.#say('Shared trip ended');
+        return;
+      }
+      if (outcome.failure._tag === 'SharedSessionActive') {
+        this.#say('Shared trip active');
+        return;
+      }
       this.#say(
         outcome.failure._tag === 'CannotDropAgain'
           ? `Can't drop ${entry.capture.name} again`
@@ -319,6 +329,14 @@ export class OnWater {
     }
     if (failure._tag === 'CannotDropAgain') {
       this.#say("Couldn't drop that gear again");
+      return;
+    }
+    if (failure._tag === 'SharedSessionEnded') {
+      this.#say('Shared trip ended');
+      return;
+    }
+    if (failure._tag === 'SharedSessionActive') {
+      this.#say('Shared trip active');
       return;
     }
     this.#noticeKey += 1;

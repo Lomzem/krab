@@ -140,6 +140,7 @@ export type TripOptions = {
   idb?: IDBFactory;
   stored: (trips: Trips) => void;
   queued?: (pending: number) => void;
+  owner?: string | null;
 };
 
 export type Move = { dropId: string; placedAt: number; moves: number };
