@@ -2672,6 +2672,61 @@ it('dates a stored past trip with no drops by the day it started', async () => {
   ).toEqual([{ dates: 'Monday, June 9, 2031', shortDates: 'Jun 9, 2031' }]);
 });
 
+it('shows past trip dates and start times on the phone’s wall clock across midnight, daylight saving and zone changes', async () => {
+  const { state, open } = withoutLocation();
+  const book = await open();
+  await placeAt(book, state, '2031-11-02T01:50:00-04:00');
+  const last = await placeAt(book, state, '2031-11-02T01:10:00-05:00');
+  const ended = await run(book.endTrip(last.trip.id));
+  const startingAt = (...times: string[]) =>
+    pastTripSummaries(
+      times.map((at) => ({
+        ...ended,
+        startedAt: Date.parse(at),
+        gear: [],
+        drops: []
+      }))
+    ).map(({ dates, shortDates, startTime }) => [dates, shortDates, startTime]);
+
+  expect(
+    pastTripSummaries([ended]).map(({ dates, shortDates }) => [
+      dates,
+      shortDates
+    ])
+  ).toEqual([['Sunday, November 2, 2031', 'Nov 2, 2031']]);
+  expect(
+    startingAt('2031-06-11T00:00:00-04:00', '2031-06-11T23:59:00-04:00')
+  ).toEqual([
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031', '12:00 AM'],
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031', '11:59 PM']
+  ]);
+  expect(
+    startingAt('2031-03-09T01:59:00-05:00', '2031-03-09T03:00:00-04:00')
+  ).toEqual([
+    ['Sunday, March 9, 2031', 'Mar 9, 2031', '1:59 AM'],
+    ['Sunday, March 9, 2031', 'Mar 9, 2031', '3:00 AM']
+  ]);
+  expect(
+    startingAt('2031-11-02T01:30:00-04:00', '2031-11-02T01:30:00-05:00')
+  ).toEqual([
+    ['Sunday, November 2, 2031', 'Nov 2, 2031', '1:30 AM'],
+    ['Sunday, November 2, 2031', 'Nov 2, 2031', '1:30 AM']
+  ]);
+
+  vi.stubEnv('TZ', 'Asia/Kathmandu');
+
+  expect(startingAt('2031-06-10T18:15:00Z', '2031-06-11T10:00:00Z')).toEqual([
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031', '12:00 AM'],
+    ['Wednesday, June 11, 2031', 'Jun 11, 2031', '3:45 PM']
+  ]);
+
+  vi.stubEnv('TZ', 'America/Los_Angeles');
+
+  expect(startingAt('2031-06-11T01:00:00-04:00')).toEqual([
+    ['Tuesday, June 10, 2031', 'Jun 10, 2031', null]
+  ]);
+});
+
 it('dates and groups a past trip in the phone’s current time zone after the zone changes', async () => {
   const { state, open } = withoutLocation();
   const book = await open();

@@ -1,7 +1,9 @@
 import {
   compassPoint,
+  dateInYear,
   distanceText,
   durationText,
+  fullDate,
   shortDateRange,
   shortTime
 } from './format';
@@ -274,30 +276,13 @@ const tripSpan = (trip: Trip) => ({
   last: latestDrop(trip)
 });
 
-const FULL_DATE: Intl.DateTimeFormatOptions = {
-  weekday: 'long',
-  month: 'long',
-  day: 'numeric',
-  year: 'numeric'
-};
-
-const DATE_IN_YEAR: Intl.DateTimeFormatOptions = {
-  weekday: 'long',
-  month: 'long',
-  day: 'numeric'
-};
-
 export const tripDates = (trip: Trip) => {
-  const span = tripSpan(trip);
-  const first = new Date(span.first);
-  const last = new Date(span.last);
-  if (localDate(first.getTime()) === localDate(last.getTime())) {
-    return first.toLocaleDateString('en-US', FULL_DATE);
+  const { first, last } = tripSpan(trip);
+  if (localDate(first) === localDate(last)) return fullDate(first);
+  if (new Date(first).getFullYear() === new Date(last).getFullYear()) {
+    return `${dateInYear(first)} to ${fullDate(last)}`;
   }
-  if (first.getFullYear() === last.getFullYear()) {
-    return `${first.toLocaleDateString('en-US', DATE_IN_YEAR)} to ${last.toLocaleDateString('en-US', FULL_DATE)}`;
-  }
-  return `${first.toLocaleDateString('en-US', FULL_DATE)} to ${last.toLocaleDateString('en-US', FULL_DATE)}`;
+  return `${fullDate(first)} to ${fullDate(last)}`;
 };
 
 const dropCount = (trip: Trip) => {
