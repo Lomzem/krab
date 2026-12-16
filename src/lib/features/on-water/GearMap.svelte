@@ -63,12 +63,22 @@
     canvas: () => HTMLElement | null;
   }>();
 
-  let held = untrack(() => ({ items, me, headingDeg }));
-  const shown = $derived.by(() => {
-    if (active) held = { items, me, headingDeg };
-    return held;
+  let heldItems = untrack(() => items);
+  let heldMe = untrack(() => me);
+  let heldHeading = untrack(() => headingDeg);
+  const shownItems = $derived.by(() => {
+    if (active) heldItems = items;
+    return heldItems;
   });
-  const pins = $derived(pinItems(shown.items));
+  const shownMe = $derived.by(() => {
+    if (active) heldMe = me;
+    return heldMe;
+  });
+  const shownHeading = $derived.by(() => {
+    if (active) heldHeading = headingDeg;
+    return heldHeading;
+  });
+  const pins = $derived(pinItems(shownItems));
   const byId = $derived(new Map(pins.map((item) => [item.id, item])));
   const placesOf = chipPlaces();
   const places = $derived(placesOf(pins));
@@ -133,9 +143,9 @@
       bind:this={chart}
       bind:camera
       {places}
-      me={shown.me}
+      me={shownMe}
       {locate}
-      headingDeg={shown.headingDeg}
+      headingDeg={shownHeading}
       {show}
       bind:selected={selectedId}
       keepSelectionOnPan={selectedId !== null &&
