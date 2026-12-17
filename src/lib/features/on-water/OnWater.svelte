@@ -76,6 +76,7 @@
   const SAVING_SHOWN_AFTER_MS = 500;
   const FONT_WAIT_MS = 120;
   const PREFETCH_MS = 1500;
+  const INTER = 'Inter Variable Web';
   const TRIP_LOAD_FAILED = "Couldn't load the trip";
 
   const gearListView = lazyView(() => import('./GearList.svelte'));
@@ -155,27 +156,44 @@
   let painted = $state(false);
   let fontProbe = $state<HTMLElement>();
   let systemProbe = $state<HTMLElement>();
-  void (document.fonts as FontFaceSet | undefined)
-    ?.load('1em "Inter Variable Web"')
-    .catch(() => []);
-  const fontDeadline = setTimeout(() => {
+  const fonts = document.fonts as FontFaceSet | undefined;
+  const showShell = (font: 'inter' | 'fallback') => {
     if (painted) return;
-    document.documentElement.dataset.font = 'fallback';
+    clearTimeout(fontDeadline);
+    document.documentElement.dataset.font = font;
     painted = true;
+    performance.mark('krab-shell-painted');
+  };
+  const fontDeadline = setTimeout(() => {
+    showShell('fallback');
   }, FONT_WAIT_MS);
+  const interLoaded = (set: FontFaceSet) => {
+    let loaded = false;
+    set.forEach((face) => {
+      if (face.status === 'loaded' && face.family.replaceAll('"', '') === INTER)
+        loaded = true;
+    });
+    return loaded;
+  };
+  const interRendered = () =>
+    fontProbe !== undefined &&
+    systemProbe !== undefined &&
+    fontProbe.getBoundingClientRect().width !==
+      systemProbe.getBoundingClientRect().width;
+  if (fonts && interLoaded(fonts)) showShell('inter');
+  else
+    void fonts?.load(`1em "${INTER}"`).then(
+      () => {
+        if (interRendered()) showShell('inter');
+      },
+      () => undefined
+    );
 
   $effect(() => {
     const probe = fontProbe;
-    const system = systemProbe;
-    if (!probe || !system) return;
+    if (!probe || painted) return;
     const settled = new ResizeObserver(() => {
-      if (
-        probe.getBoundingClientRect().width ===
-        system.getBoundingClientRect().width
-      )
-        return;
-      clearTimeout(fontDeadline);
-      painted = true;
+      if (interRendered()) showShell('inter');
     });
     settled.observe(probe);
     return () => {
