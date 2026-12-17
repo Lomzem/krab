@@ -1580,3 +1580,102 @@ it('adopts the replacement session when applyOps, pullOps, or snapshot restore o
   viaPull.disconnect();
   viaRestore.disconnect();
 });
+
+it('preserves user writes on server not-found acks and across direct account switches on the same device', async () => {
+  const host = createDevice(server, timers, 'host-gap');
+  const crew = createDevice(server, timers, 'crew-gap');
+
+  await host.controller.createSession();
+  const code = host.controller.session?.inviteCode ?? '';
+  await crew.controller.joinSession({ code });
+  await vi.waitFor(() => {
+    expect(crew.controller.status).toBe('live');
+  });
+
+  crew.net.setOffline(true);
+  await host.controller.enqueueSharedOp({
+    type: 'upsertRosterGear',
+    gearId: 'g-host-red',
+    code: 'Red',
+    kind: 'pot'
+  });
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(1);
+  });
+
+  await crew.controller.enqueueSharedOp({
+    type: 'upsertRosterGear',
+    gearId: 'g-crew-red',
+    code: 'Red',
+    kind: 'pot'
+  });
+  await crew.controller.enqueueSharedOp({
+    type: 'renameRosterGear',
+    gearId: 'g-crew-red',
+    code: 'Red 2'
+  });
+
+  crew.net.setOffline(false);
+  await vi.waitFor(() => {
+    expect(crew.controller.pendingCount).toBe(0);
+    expect(crew.controller.recovery).toHaveLength(1);
+  });
+  expect(crew.controller.recovery[0]).toEqual(
+    expect.objectContaining({
+      owner: 'crew-gap',
+      reason: 'rejected',
+      detail: 'not-found'
+    })
+  );
+
+  const sharedPhone = createDevice(server, timers, 'acct-a');
+  await sharedPhone.controller.createSession();
+  const sessionA = sharedPhone.controller.session?.sessionId ?? '';
+  await sharedPhone.controller.enqueueSharedOp(placeOp('d-acct-a', 'g-acct-a'));
+  await vi.waitFor(() => {
+    expect(sharedPhone.controller.session?.rev).toBe(1);
+  });
+
+  sharedPhone.net.setOffline(true);
+  await sharedPhone.controller.enqueueSharedOp({
+    type: 'editDrop',
+    dropId: 'd-acct-a',
+    patch: { notes: 'account-a-offline-note' },
+    baseFieldRevs: { notes: 0 }
+  });
+  await vi.waitFor(() => {
+    expect(sharedPhone.controller.pendingCount).toBe(1);
+  });
+
+  sharedPhone.net.setOffline(false);
+  sharedPhone.auth.setUser('acct-b', true);
+  await vi.waitFor(() => {
+    expect(sharedPhone.controller.owner).toBe('acct-b');
+  });
+  const createdB = await sharedPhone.controller.createSession();
+  expect(createdB.kind).toBe('ok');
+  expect(sharedPhone.controller.recovery).toEqual([]);
+  expect((await run(sharedPhone.book.trips())).past).toEqual([]);
+
+  sharedPhone.net.setOffline(true);
+  sharedPhone.auth.setUser('acct-a', false);
+  await vi.waitFor(() => {
+    expect(sharedPhone.controller.owner).toBe('acct-a');
+    expect(sharedPhone.controller.recovery).toHaveLength(1);
+  });
+  expect(sharedPhone.controller.recovery[0]).toEqual(
+    expect.objectContaining({
+      owner: 'acct-a',
+      sessionId: sessionA,
+      reason: 'signed-out'
+    })
+  );
+  const tripsA = await run(sharedPhone.book.trips());
+  expect(tripsA.past.map((trip) => trip.id)).toEqual([
+    archiveTripIdFor(sessionA, 'acct-a')
+  ]);
+
+  host.disconnect();
+  crew.disconnect();
+  sharedPhone.disconnect();
+});

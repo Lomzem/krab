@@ -821,7 +821,8 @@ export class SharedSessionController {
         confirmed: snap.success.confirmed,
         endSoloTripId: args.endSoloTripId ?? null,
         endSoloAt: this.#now(),
-        clearPendingTransition: true
+        clearPendingTransition: true,
+        now: this.#now()
       })
     );
     if (Result.isFailure(installed)) return { kind: 'error' };
@@ -1363,7 +1364,8 @@ export class SharedSessionController {
               : {}),
             endSoloTripId: intent.kind === 'join' ? intent.endSoloTripId : null,
             endSoloAt: intent.createdAt,
-            clearPendingTransition: true
+            clearPendingTransition: true,
+            now: this.#now()
           })
         );
         if (Result.isSuccess(installed)) {
@@ -1412,7 +1414,8 @@ export class SharedSessionController {
         confirmed,
         deleteSoloTripId,
         sourceDropIds,
-        clearPendingTransition: true
+        clearPendingTransition: true,
+        now: this.#now()
       })
     );
     if (Result.isFailure(installed)) return false;

@@ -170,6 +170,20 @@ const withOwnerList = (
   return { ...record, [owner]: [...existing, value] };
 };
 
+const withoutOwnerValue = (
+  record: Readonly<Record<string, readonly string[]>>,
+  owner: string,
+  value: string
+): Readonly<Record<string, readonly string[]>> => {
+  if (!Object.hasOwn(record, owner)) return record;
+  const existing = record[owner];
+  if (!existing.includes(value)) return record;
+  const next = existing.filter((item) => item !== value);
+  if (next.length > 0) return { ...record, [owner]: next };
+  const entries = Object.entries(record).filter(([key]) => key !== owner);
+  return Object.fromEntries(entries);
+};
+
 const removePendingKey = (sync: SyncState, tripId: string): SyncState => {
   if (!(tripId in sync.pending)) return sync;
   const entries = Object.entries(sync.pending).filter(
@@ -581,8 +595,102 @@ const isRollback = (
 const nextTransition = (
   shared: SharedLocalState,
   params: InstallSnapshotParams
-): SharedTransitionIntent | null =>
-  params.clearPendingTransition === false ? shared.pendingTransition : null;
+): SharedTransitionIntent | null => {
+  if (params.clearPendingTransition === false) return shared.pendingTransition;
+  if (
+    shared.pendingTransition !== null &&
+    shared.pendingTransition.owner !== params.owner
+  ) {
+    return shared.pendingTransition;
+  }
+  return null;
+};
+
+const displacedSessionForInstall = (
+  trips: readonly Trip[],
+  shared: SharedLocalState,
+  params: InstallSnapshotParams
+): {
+  readonly put: Trip[];
+  readonly remove: string[];
+  readonly conflicts: readonly SharedConflict[];
+  readonly recovery: readonly SharedRecoveryItem[];
+  readonly ownedArchives: Readonly<Record<string, readonly string[]>>;
+} => {
+  let ownedArchives = shared.ownedArchives;
+  const put: Trip[] = [];
+  const remove: string[] = [];
+  let conflicts = shared.conflicts;
+  let recovery: SharedRecoveryItem[] = [];
+
+  const priorOwner = shared.owner;
+  const priorSession = shared.session;
+  const displaced =
+    priorOwner !== null &&
+    priorSession !== null &&
+    (priorOwner !== params.owner ||
+      priorSession.sessionId !== params.session.sessionId);
+
+  if (displaced) {
+    const priorSessionId = priorSession.sessionId;
+    const reason: SharedRecoveryReason =
+      priorOwner !== params.owner ? 'signed-out' : 'left';
+    const now = params.now ?? params.endSoloAt ?? params.session.startedAt;
+    const unsent = shared.outbox.filter(
+      (entry) =>
+        entry.owner === priorOwner &&
+        entry.sessionId === priorSessionId &&
+        isUnsent(entry)
+    );
+    const unresolved = shared.conflicts.filter(
+      (item) => item.owner === priorOwner && item.sessionId === priorSessionId
+    );
+    recovery = [
+      ...unresolved.map((item) =>
+        conflictRecovery(item, reason, now, shared.confirmed)
+      ),
+      ...unsent
+        .map((entry) => recoveryFromEntry(entry, reason, now))
+        .map(withDropName(shared.confirmed))
+    ];
+    conflicts = shared.conflicts.filter(
+      (item) => item.owner !== priorOwner || item.sessionId !== priorSessionId
+    );
+    const alreadyArchived = (shared.archivedByOwner[priorOwner] ?? []).includes(
+      priorSessionId
+    );
+    if (shared.confirmed !== null && !alreadyArchived) {
+      const tripId = archiveTripIdFor(priorSessionId, priorOwner);
+      const archiveTrip = stripSharedArchiveTrip(shared.confirmed, tripId, now);
+      if (archiveTrip.drops.length > 0) {
+        put.push(archiveTrip);
+        ownedArchives = withOwnerList(ownedArchives, priorOwner, tripId);
+      }
+    }
+  }
+
+  const targetFinalized = (shared.archivedByOwner[params.owner] ?? []).includes(
+    params.session.sessionId
+  );
+  if (params.session.endedAt === null && !targetFinalized) {
+    const provisionalId = archiveTripIdFor(
+      params.session.sessionId,
+      params.owner
+    );
+    if ((ownedArchives[params.owner] ?? []).includes(provisionalId)) {
+      if (trips.some((trip) => trip.id === provisionalId)) {
+        remove.push(provisionalId);
+      }
+      ownedArchives = withoutOwnerValue(
+        ownedArchives,
+        params.owner,
+        provisionalId
+      );
+    }
+  }
+
+  return { put, remove, conflicts, recovery, ownedArchives };
+};
 
 const soloSyncForInstall = (
   trips: readonly Trip[],
@@ -690,6 +798,12 @@ const handleSingleResult = (
     return null;
   }
   if (res.kind === 'not-found') {
+    markKeys(failedKeys, entry.op, { targetRev: 0, reason: 'rejected' });
+    if (isRecoverableWrite(entry.op)) {
+      state.newRecovery.push(
+        recoveryFromEntry(entry, 'rejected', now, 'not-found')
+      );
+    }
     state.needsPull = true;
     return null;
   }
@@ -813,6 +927,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         });
       }
       const solo = soloSyncForInstall(trips, sync, params);
+      const displaced = displacedSessionForInstall(trips, shared, params);
       const preserved = params.preserveOutbox
         ? preservedOutbox(
             shared,
@@ -840,11 +955,16 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         confirmed: params.confirmed,
         outbox: preserved.filter((entry) => !isStaleGen(entry, gen)),
         pendingTransition: nextTransition(shared, params),
-        recovery: appendUniqueRecovery(shared.recovery, quarantined)
+        conflicts: displaced.conflicts,
+        recovery: appendUniqueRecovery(shared.recovery, [
+          ...displaced.recovery,
+          ...quarantined
+        ]),
+        ownedArchives: displaced.ownedArchives
       };
       return Result.succeed({
-        put: solo.put,
-        remove: solo.remove,
+        put: [...solo.put, ...displaced.put],
+        remove: [...new Set([...solo.remove, ...displaced.remove])],
         ...(solo.nextSync !== undefined ? { sync: solo.nextSync } : {}),
         shared: next,
         notifyQueued: solo.notifyQueued,
@@ -1218,15 +1338,33 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
               entry.supersededAtRev === undefined
           )
         : [];
-      const addedRecovery = unsent
-        .map((entry) => recoveryFromEntry(entry, 'signed-out', now))
-        .map(withDropName(shared.confirmed));
+      const sessionId = shared.session?.sessionId ?? null;
+      const unresolved =
+        preserveRecovery && sessionId !== null
+          ? shared.conflicts.filter(
+              (item) => item.owner === owner && item.sessionId === sessionId
+            )
+          : [];
+      const addedRecovery = [
+        ...unresolved.map((item) =>
+          conflictRecovery(item, 'signed-out', now, shared.confirmed)
+        ),
+        ...unsent
+          .map((entry) => recoveryFromEntry(entry, 'signed-out', now))
+          .map(withDropName(shared.confirmed))
+      ];
       const next: SharedLocalState = {
         ...shared,
         owner: null,
         session: null,
         confirmed: null,
         outbox: [],
+        conflicts:
+          preserveRecovery && sessionId !== null
+            ? shared.conflicts.filter(
+                (item) => item.owner !== owner || item.sessionId !== sessionId
+              )
+            : shared.conflicts,
         pendingTransition:
           shared.pendingTransition?.owner === owner
             ? null

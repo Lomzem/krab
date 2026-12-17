@@ -1289,3 +1289,272 @@ it('rejects snapshot rev rollback and quarantines stale-generation outbox ops wi
     'gen2-edit'
   ]);
 });
+
+it('preserves recoverable writes on not-found acks before requesting pullOps', async () => {
+  const idb = new IDBFactory();
+  const { book } = makeBook(idb, { owner: 'userA' });
+
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-nf'),
+      confirmed: buildConfirmedState(snapshotSession('s-nf'), [], [])
+    })
+  );
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userA',
+      sessionId: 's-nf',
+      membershipGen: 1,
+      opId: 'nf-edit-1',
+      op: {
+        type: 'editDrop',
+        dropId: 'd-missing',
+        patch: { notes: 'keeper spot' },
+        baseFieldRevs: { notes: 0 }
+      },
+      createdAt: T0 + 1_000
+    })
+  );
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userA',
+      sessionId: 's-nf',
+      membershipGen: 1,
+      opId: 'nf-edit-2',
+      op: {
+        type: 'editDrop',
+        dropId: 'd-missing',
+        patch: { bait: 'herring' },
+        baseFieldRevs: { bait: 0 }
+      },
+      createdAt: T0 + 2_000
+    })
+  );
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userA',
+      sessionId: 's-nf',
+      membershipGen: 1,
+      opId: 'nf-delete',
+      op: {
+        type: 'deleteDrop',
+        dropId: 'd-missing-other'
+      },
+      createdAt: T0 + 3_000
+    })
+  );
+
+  const recorded = await run(
+    book.shared.recordOpResults({
+      owner: 'userA',
+      sessionId: 's-nf',
+      membershipGen: 1,
+      results: [
+        { opId: 'nf-edit-1', kind: 'not-found' },
+        { opId: 'nf-delete', kind: 'not-found' }
+      ],
+      now: T0 + 4_000
+    })
+  );
+
+  expect(recorded.needsPull).toBe(true);
+  expect(recorded.state.outbox).toEqual([]);
+  expect(recorded.state.recovery).toEqual([
+    expect.objectContaining({
+      id: 'nf-edit-1',
+      owner: 'userA',
+      sessionId: 's-nf',
+      reason: 'rejected',
+      detail: 'not-found'
+    }),
+    expect.objectContaining({
+      id: 'nf-edit-2',
+      owner: 'userA',
+      sessionId: 's-nf',
+      reason: 'rejected'
+    })
+  ]);
+});
+
+it('preserves prior owner unsent outbox, unresolved conflicts, and last-known archive on cross-owner snapshot install', async () => {
+  const idb = new IDBFactory();
+  const { book } = makeBook(idb, { owner: 'userA' });
+  await run(book.sync.resetSyncState('userA'));
+
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userC',
+      session: sessionMeta('s-user-c'),
+      confirmed: buildConfirmedState(snapshotSession('s-user-c'), [], [])
+    })
+  );
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userC',
+      sessionId: 's-user-c',
+      membershipGen: 1,
+      opId: 'op-c-keep',
+      op: {
+        type: 'editDrop',
+        dropId: 'dc',
+        patch: { notes: 'user C note' },
+        baseFieldRevs: { notes: 0 }
+      },
+      createdAt: T0 + 500
+    })
+  );
+  await run(
+    book.shared.finalizeSession({
+      owner: 'userC',
+      sessionId: 's-user-c',
+      reason: 'ended',
+      endedAt: T0 + 600
+    })
+  );
+
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-user-a'),
+      confirmed: buildConfirmedState(snapshotSession('s-user-a'), [], [])
+    })
+  );
+  await run(
+    book.shared.applyRemoteOps({
+      owner: 'userA',
+      sessionId: 's-user-a',
+      ops: [
+        {
+          rev: 1,
+          opId: 'op-a-place',
+          actorId: 'userA',
+          op: placeDropOp('dA', 'gA')
+        }
+      ]
+    })
+  );
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userA',
+      sessionId: 's-user-a',
+      membershipGen: 1,
+      opId: 'op-a-conflict',
+      op: {
+        type: 'editDrop',
+        dropId: 'dA',
+        patch: { bait: 'squid' },
+        baseFieldRevs: { bait: 0 }
+      },
+      createdAt: T0 + 1_000
+    })
+  );
+  const confirmedA = (await run(book.shared.read())).confirmed;
+  const serverDropA = confirmedA?.drops.dA;
+  const serverGearA =
+    confirmedA && serverDropA ? confirmedA.gear[serverDropA.gearId] : undefined;
+  await run(
+    book.shared.recordOpResults({
+      owner: 'userA',
+      sessionId: 's-user-a',
+      membershipGen: 1,
+      results: [
+        {
+          opId: 'op-a-conflict',
+          kind: 'conflict',
+          conflictedFields: ['bait'],
+          ...(serverDropA ? { serverDrop: serverDropA } : {}),
+          ...(serverGearA ? { serverGear: serverGearA } : {})
+        }
+      ],
+      now: T0 + 1_500
+    })
+  );
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userA',
+      sessionId: 's-user-a',
+      membershipGen: 1,
+      opId: 'op-a-unsent',
+      op: {
+        type: 'editDrop',
+        dropId: 'dA',
+        patch: { notes: 'north channel' },
+        baseFieldRevs: { notes: 0 }
+      },
+      createdAt: T0 + 2_000
+    })
+  );
+
+  await run(book.shared.setOwner('userB'));
+  await run(book.sync.resetSyncState('userB'));
+  const installedB = await run(
+    book.shared.installSnapshot({
+      owner: 'userB',
+      session: sessionMeta('s-user-b'),
+      confirmed: buildConfirmedState(snapshotSession('s-user-b'), [], []),
+      now: T0 + 5_000
+    })
+  );
+
+  const archiveIdA = archiveTripIdFor('s-user-a', 'userA');
+  expect(installedB.owner).toBe('userB');
+  expect(installedB.session?.sessionId).toBe('s-user-b');
+  expect(installedB.outbox).toEqual([]);
+  expect(installedB.conflicts).toEqual([]);
+  expect(installedB.ownedArchives.userA).toContain(archiveIdA);
+  expect(installedB.archivedByOwner.userA).toBeUndefined();
+  expect(
+    installedB.recovery.map((item) => ({
+      id: item.id,
+      owner: item.owner,
+      reason: item.reason
+    }))
+  ).toEqual([
+    { id: 'op-c-keep', owner: 'userC', reason: 'ended' },
+    { id: 'op-a-conflict', owner: 'userA', reason: 'signed-out' },
+    { id: 'op-a-unsent', owner: 'userA', reason: 'signed-out' }
+  ]);
+
+  const tripsB = await run(book.trips());
+  expect(tripsB.past).toEqual([]);
+  expect(await run(book.sync.enqueueAllTripsForSync())).toBe(0);
+
+  await run(book.shared.setOwner('userA'));
+  await run(book.sync.resetSyncState('userA'));
+  const tripsA = await run(book.trips());
+  expect(tripsA.past.map((trip) => trip.id)).toEqual([archiveIdA]);
+  expect(tripsA.past[0]?.drops.map((drop) => drop.id)).toEqual(['dA']);
+
+  const resumedConfirmed = buildConfirmedState(
+    snapshotSession('s-user-a', { rev: 2 }),
+    Object.values(confirmedA?.gear ?? {}).filter((item) => item !== undefined),
+    Object.values(confirmedA?.drops ?? {}).filter((item) => item !== undefined)
+  );
+  const reattached = await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-user-a', { rev: 2 }),
+      confirmed: resumedConfirmed,
+      now: T0 + 7_000
+    })
+  );
+  expect(
+    reattached.recovery.filter((item) => item.owner === 'userA')
+  ).toHaveLength(2);
+  expect((await run(book.trips())).past).toEqual([]);
+
+  const finalizedA = await run(
+    book.shared.finalizeSession({
+      owner: 'userA',
+      sessionId: 's-user-a',
+      reason: 'ended',
+      endedAt: T0 + 9_000
+    })
+  );
+  expect(finalizedA.archivedTripId).toBe(archiveIdA);
+  expect(finalizedA.state.archivedByOwner.userA).toContain('s-user-a');
+  expect((await run(book.trips())).past.map((trip) => trip.id)).toEqual([
+    archiveIdA
+  ]);
+});
