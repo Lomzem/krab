@@ -109,6 +109,7 @@ RecoverableOpTypes == {"placeDrop", "editDrop", "collectDrop"}
 
 ZeroFieldRevs == [f \in Fields |-> 0]
 InitFieldVals == [f \in Fields |-> "init"]
+EmptyFieldOps == [f \in Fields |-> {}]
 
 EmptyDrop == [
   exists |-> FALSE,
@@ -265,7 +266,7 @@ FieldDismissed(e, f) ==
     /\ dm.owner = e.owner
     /\ dm.session = e.session
     /\ dm.drop = e.drop
-    /\ f \in dm.fields
+    /\ e.opId \in dm.fieldOps[f]
 
 FieldAcceptedWithValue(e, f) ==
   \E oid \in OpIds :
@@ -597,6 +598,7 @@ EnqueueLocal(d, oid, op, isRec) ==
         session |-> s,
         gen |-> g,
         op |-> op,
+        fieldOps |-> [f \in Fields |-> IF f \in op.fields THEN {oid} ELSE {}],
         ackedRev |-> 0,
         supersededRev |-> 0
       ]
@@ -1110,7 +1112,7 @@ DeliverApplyAck(d) ==
                 prior == IF hasPrior THEN CHOOSE c \in priorMatches : TRUE ELSE [
                   id |-> entry.opId, owner |-> entry.owner, session |-> entry.session,
                   drop |-> entry.op.drop, fields |-> {}, patchFields |-> {},
-                  vals |-> InitFieldVals, targetRev |-> req.ackRev
+                  vals |-> InitFieldVals, fieldOps |-> EmptyFieldOps, targetRev |-> req.ackRev
                 ]
                 mergedConfFields == prior.fields \cup req.ackFields
                 mergedPatchFields == prior.patchFields \cup entry.op.fields
@@ -1133,6 +1135,14 @@ DeliverApplyAck(d) ==
                               IN cur.outbox[lastI].op.vals[f]
                          ELSE mergedVals[f]
                 ]
+                mergedFieldOps == [
+                  f \in Fields |->
+                    prior.fieldOps[f]
+                    \cup (IF f \in entry.op.fields THEN entry.fieldOps[f] ELSE {})
+                    \cup (IF f \in mergedConfFields
+                            THEN UNION {cur.outbox[i].fieldOps[f] : i \in {k \in foldable : f \in cur.outbox[k].op.fields}}
+                            ELSE {})
+                ]
                 finalConf == [
                   id |-> prior.id,
                   owner |-> entry.owner,
@@ -1141,6 +1151,7 @@ DeliverApplyAck(d) ==
                   fields |-> mergedConfFields,
                   patchFields |-> mergedPatchFields,
                   vals |-> foldedVals,
+                  fieldOps |-> mergedFieldOps,
                   targetRev |-> req.ackRev
                 ]
                 transform(e) ==
@@ -1151,7 +1162,10 @@ DeliverApplyAck(d) ==
                           e.op.drop = entry.op.drop /\ (e.op.fields \cap mergedConfFields) # {} THEN
                     LET rem == e.op.fields \ mergedConfFields
                     IN IF rem # {}
-                         THEN [e EXCEPT !.op.fields = rem]
+                         THEN [e EXCEPT
+                                !.op.fields = rem,
+                                !.fieldOps = [f \in Fields |-> IF f \in rem THEN e.fieldOps[f] ELSE {}]
+                              ]
                          ELSE [e EXCEPT !.supersededRev = req.ackRev]
                   ELSE e
                 keepAfter(e) ==
@@ -1550,6 +1564,7 @@ ResolveConflictReapply(d) ==
               entry == [
                 opId |-> "o4", owner |-> c.owner, session |-> c.session,
                 gen |-> disk[d].membershipGen, op |-> op,
+                fieldOps |-> [f \in Fields |-> IF f \in c.patchFields THEN c.fieldOps[f] \cup {"o4"} ELSE {}],
                 ackedRev |-> 0, supersededRev |-> 0
               ]
               intent == [
@@ -1585,7 +1600,7 @@ ResolveConflictKeepLatest(d) ==
             owner |-> c.owner,
             session |-> c.session,
             drop |-> c.drop,
-            fields |-> c.patchFields
+            fieldOps |-> c.fieldOps
           ]}
        /\ UNCHANGED <<
             scenario, srv, members, drops, opLog, opReceipts,
