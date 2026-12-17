@@ -299,10 +299,10 @@
     <p class={['mt-2 text-base', status.pending === 0 && 'invisible']}>
       Saved locally · Backup pending
     </p>
-    {#if shared}
+    {#if cloud.configured}
       <div class="mt-4 grid gap-3 border-t border-border pt-4">
         <p class="text-base font-semibold">Shared trip</p>
-        {#if shared.active && shared.session}
+        {#if shared?.active && shared.session}
           <UiButton
             size="compact"
             variant="outline"
@@ -336,7 +336,7 @@
             >
           </div>
         {/if}
-        {#if shared.recovery.length > 0}
+        {#if shared && shared.recovery.length > 0}
           <div
             role="status"
             class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-secondary p-3"

@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from 'effect';
+import { Effect, Result } from 'effect';
 import { normalizeInviteCode } from '#lib/features/trip/index.js';
 import {
   readSetting,
@@ -9,15 +9,11 @@ import {
 export const PENDING_JOIN_KEY = 'krab.pending-join';
 export const PENDING_JOIN_TTL_MS = 15 * 60_000;
 
-const PendingJoinSchema = Schema.Struct({
-  code: Schema.String,
-  capturedAt: Schema.Finite,
-  tabId: Schema.String
-});
-
-export type PendingJoin = typeof PendingJoinSchema.Type;
-
-const decodePendingJoin = Schema.decodeUnknownResult(PendingJoinSchema);
+export type PendingJoin = {
+  readonly code: string;
+  readonly capturedAt: number;
+  readonly tabId: string;
+};
 
 let memoryPendingJoin: PendingJoin | null = null;
 
@@ -59,11 +55,21 @@ const isFresh = (pending: PendingJoin, now: number): boolean => {
 const parseStored = (raw: string): PendingJoin | null => {
   const parsed = Result.try(() => JSON.parse(raw) as unknown);
   if (Result.isFailure(parsed)) return null;
-  const decoded = decodePendingJoin(parsed.success);
-  if (Result.isFailure(decoded)) return null;
-  const normalized = normalizeInviteCode(decoded.success.code);
+  const value = parsed.success;
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return null;
+  const rec = value as Record<string, unknown>;
+  if (
+    typeof rec.code !== 'string' ||
+    typeof rec.capturedAt !== 'number' ||
+    !Number.isFinite(rec.capturedAt) ||
+    typeof rec.tabId !== 'string'
+  ) {
+    return null;
+  }
+  const normalized = normalizeInviteCode(rec.code);
   if (normalized === null) return null;
-  return { ...decoded.success, code: normalized };
+  return { code: normalized, capturedAt: rec.capturedAt, tabId: rec.tabId };
 };
 
 export const clearPendingJoin = (): void => {

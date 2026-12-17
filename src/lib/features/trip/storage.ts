@@ -1,16 +1,19 @@
 import { Data, Effect, Result, Schema } from 'effect';
 import { NOTHING_CAUGHT } from './catch';
-import { activeSharedTarget, projectVisibleTrips } from './shared-projection';
 import {
-  decodeSharedLocalState,
+  activeSharedTarget,
   EMPTY_SHARED_STATE,
-  type SharedLocalState
-} from './shared-types';
+  projectVisibleTrips
+} from './shared-projection';
+import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
+import type { SharedLocalState } from './shared-types';
 import { SpeciesCatch, Trip, type Trips } from './types';
 
 export class StorageFailed extends Data.TaggedError('StorageFailed')<{
   readonly cause: unknown;
 }> {}
+
+class NeedsSharedRuntime extends Data.TaggedError('NeedsSharedRuntime') {}
 
 const DATABASE = 'krab';
 const VERSION = 2;
@@ -244,15 +247,20 @@ const storedSync = (row: unknown) =>
     failed
   );
 
-const storedShared = (row: unknown) =>
-  Result.mapError(
-    row === undefined
-      ? Result.succeed(EMPTY_SHARED_STATE)
-      : decodeSharedLocalState(row),
-    failed
-  );
+const storedShared = (
+  row: unknown
+): Result.Result<SharedLocalState, StorageFailed | NeedsSharedRuntime> => {
+  if (row === undefined) return Result.succeed(EMPTY_SHARED_STATE);
+  const runtime = getSharedRuntime();
+  if (!runtime) return Result.fail(new NeedsSharedRuntime());
+  return Result.mapError(runtime.decodeSharedLocalState(row), failed);
+};
 
-const loadedAll = (trips: unknown, sync: unknown, shared: unknown) =>
+const loadedAll = (
+  trips: unknown,
+  sync: unknown,
+  shared: unknown
+): Result.Result<Loaded, StorageFailed | NeedsSharedRuntime> =>
   Result.map(
     Result.all([
       Result.mapError(parseTrips(trips), failed),
@@ -267,7 +275,11 @@ const loadedAll = (trips: unknown, sync: unknown, shared: unknown) =>
     })
   );
 
-const loadedKeyed = (trip: Trip, sync: unknown, shared: unknown) =>
+const loadedKeyed = (
+  trip: Trip,
+  sync: unknown,
+  shared: unknown
+): Result.Result<Loaded, StorageFailed | NeedsSharedRuntime> =>
   Result.map(
     Result.all([storedSync(sync), storedShared(shared)]),
     ([state, sharedState]): Loaded => ({
@@ -280,7 +292,9 @@ const loadedKeyed = (trip: Trip, sync: unknown, shared: unknown) =>
 
 const loadAll = (
   tx: IDBTransaction,
-  then: (loaded: Result.Result<Loaded, StorageFailed>) => void
+  then: (
+    loaded: Result.Result<Loaded, StorageFailed | NeedsSharedRuntime>
+  ) => void
 ) => {
   const trips = tx.objectStore(TRIPS).getAll();
   const syncStore = tx.objectStore(SYNC);
@@ -295,7 +309,9 @@ const loadKeyed = (
   tx: IDBTransaction,
   key: string,
   holds: (trip: Trip) => boolean,
-  then: (loaded: Result.Result<Loaded, StorageFailed>) => void
+  then: (
+    loaded: Result.Result<Loaded, StorageFailed | NeedsSharedRuntime>
+  ) => void
 ) => {
   const store = tx.objectStore(TRIPS);
   const row = store.get(key);
@@ -376,7 +392,7 @@ const transaction = <A, E>(
 const writeChange = <A, E>(
   tx: IDBTransaction,
   plan: Plan<A, E>,
-  loaded: Result.Result<Loaded, StorageFailed>,
+  loaded: Result.Result<Loaded, StorageFailed | NeedsSharedRuntime>,
   resolveOwner: (sync: SyncState) => string | null
 ) =>
   Result.flatMap(loaded, (found) =>
@@ -391,8 +407,10 @@ const writeStep =
     keyed: { key: string; holds: (trip: Trip) => boolean } | null,
     resolveOwner: (sync: SyncState) => string | null
   ) =>
-  (tx: IDBTransaction, settle: Settle<Written<A>, E>) => {
-    const write = (loaded: Result.Result<Loaded, StorageFailed>) => {
+  (tx: IDBTransaction, settle: Settle<Written<A>, E | NeedsSharedRuntime>) => {
+    const write = (
+      loaded: Result.Result<Loaded, StorageFailed | NeedsSharedRuntime>
+    ) => {
       settle(writeChange(tx, plan, loaded, resolveOwner));
     };
     if (keyed) loadKeyed(tx, keyed.key, keyed.holds, write);
@@ -513,7 +531,8 @@ export const tripStorage = (
       projectVisibleTrips(
         rawMirror,
         sharedMirror,
-        effectiveOwner(syncOwnerMirror)
+        effectiveOwner(syncOwnerMirror),
+        getSharedRuntime()?.projectActive
       )
     );
   };
@@ -584,7 +603,7 @@ export const tripStorage = (
         Effect.tapError(forgetIfClosed(db))
       )
     );
-  const transact = <A, E>(
+  const transactOnce = <A, E>(
     mode: IDBTransactionMode,
     plan: Plan<A, E>,
     holds?: (trip: Trip) => boolean
@@ -596,7 +615,7 @@ export const tripStorage = (
       );
       let order = 0;
       return Effect.map(
-        opened<Written<A>, E>(
+        opened<Written<A>, E | NeedsSharedRuntime>(
           [TRIPS, SYNC],
           mode,
           (tx, settle) => {
@@ -610,6 +629,32 @@ export const tripStorage = (
         resultOf
       );
     });
+  const mapMissingRuntime = <E>(
+    error: E | StorageFailed | NeedsSharedRuntime
+  ): E | StorageFailed =>
+    error instanceof NeedsSharedRuntime ? failed(error) : error;
+  const retryWithSharedRuntime = <A, E>(
+    mode: IDBTransactionMode,
+    plan: Plan<A, E>,
+    holds?: (trip: Trip) => boolean
+  ): Effect.Effect<A, E | StorageFailed> =>
+    Effect.flatMap(
+      Effect.tryPromise({ try: loadSharedRuntime, catch: failed }),
+      () =>
+        Effect.mapError(transactOnce(mode, plan, holds), mapMissingRuntime<E>)
+    );
+  const transact = <A, E>(
+    mode: IDBTransactionMode,
+    plan: Plan<A, E>,
+    holds?: (trip: Trip) => boolean
+  ): Effect.Effect<A, E | StorageFailed> =>
+    transactOnce(mode, plan, holds).pipe(
+      Effect.catchIf(
+        (error): error is NeedsSharedRuntime =>
+          error instanceof NeedsSharedRuntime,
+        () => retryWithSharedRuntime(mode, plan, holds)
+      )
+    );
   const updateSync = <A>(plan: SyncPlan<A>) =>
     Effect.map(
       opened<SyncWritten<A>, never>(
@@ -667,7 +712,12 @@ export const tripStorage = (
     read,
     readTrips: () =>
       read((trips, _sync, shared, activeOwner) =>
-        projectVisibleTrips(trips, shared, activeOwner)
+        projectVisibleTrips(
+          trips,
+          shared,
+          activeOwner,
+          getSharedRuntime()?.projectActive
+        )
       ),
     setOwner: (owner) =>
       Effect.suspend(() => {

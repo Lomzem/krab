@@ -1,8 +1,8 @@
 import { Effect, Result } from 'effect';
 import {
-  buildConfirmedState,
   EDITABLE_FIELDS,
-  replaySharedState,
+  getSharedRuntime,
+  loadSharedRuntime,
   SHARED_LIMITS,
   type EditDropOp,
   type SharedConflict,
@@ -23,7 +23,6 @@ import { cloudConfig, type CloudSync } from './controller.svelte';
 import type { SyncTimers } from './engine';
 import {
   fetchFullSnapshot,
-  liveConvexTransport,
   type CreateSessionResponse,
   type InitialRosterEntry,
   type InviteUpdateResponse,
@@ -31,7 +30,7 @@ import {
   type PreviewInviteResponse,
   type SharedTransport,
   type UpdateDisplayNameResponse
-} from './live-convex';
+} from './shared-transport';
 import {
   capturePendingJoin,
   clearPendingJoin,
@@ -40,7 +39,7 @@ import {
   savePendingJoin,
   type PendingJoin
 } from './pending-join';
-import type { SyncFailed } from './transport';
+import { syncFailed, type SyncFailed } from './transport';
 
 export type SharedStatus =
   | 'idle'
@@ -272,6 +271,78 @@ const hasUnsentForSession = (
       entry.supersededAtRev === undefined
   );
 
+const lazyLiveConvexTransport = (url: string): SharedTransport => {
+  let loaded: Promise<SharedTransport> | null = null;
+  let resolved: SharedTransport | null = null;
+  let pendingAuth: {
+    fetchToken: () => Promise<string | null>;
+    onChange?: (isAuthenticated: boolean) => void;
+  } | null = null;
+
+  const ensure = (): Effect.Effect<SharedTransport, SyncFailed> => {
+    if (resolved !== null) return Effect.succeed(resolved);
+    return Effect.tryPromise({
+      try: async () => {
+        loaded ??= import('./live-convex').then(async (mod) => {
+          const transport = mod.liveConvexTransport(url);
+          if (pendingAuth) {
+            await Effect.runPromise(
+              Effect.ignore(
+                transport.setAuth(pendingAuth.fetchToken, pendingAuth.onChange)
+              )
+            );
+          }
+          resolved = transport;
+          return transport;
+        });
+        return loaded;
+      },
+      catch: () =>
+        syncFailed(
+          typeof navigator !== 'undefined' && !navigator.onLine
+            ? 'offline'
+            : 'failed'
+        )
+    });
+  };
+
+  const call = <A>(
+    run: (transport: SharedTransport) => Effect.Effect<A, SyncFailed>
+  ) => Effect.flatMap(ensure(), run);
+
+  return {
+    setAuth: (fetchToken, onChange) => {
+      pendingAuth = { fetchToken, onChange };
+      return resolved ? resolved.setAuth(fetchToken, onChange) : Effect.void;
+    },
+    subscribeConnectionState: (cb) =>
+      call((t) => t.subscribeConnectionState(cb)),
+    watchHead: (sessionId, onUpdate, onError) =>
+      call((t) => t.watchHead(sessionId, onUpdate, onError)),
+    watchMembers: (sessionId, onUpdate, onError) =>
+      call((t) => t.watchMembers(sessionId, onUpdate, onError)),
+    createSession: (args) => call((t) => t.createSession(args)),
+    previewInvite: (code) => call((t) => t.previewInvite(code)),
+    joinSession: (args) => call((t) => t.joinSession(args)),
+    listActiveSession: () => call((t) => t.listActiveSession()),
+    getSnapshotPage: (args) => call((t) => t.getSnapshotPage(args)),
+    pullOps: (args) => call((t) => t.pullOps(args)),
+    applyOps: (args) => call((t) => t.applyOps(args)),
+    endSession: (args) => call((t) => t.endSession(args)),
+    leaveSession: (sessionId) => call((t) => t.leaveSession(sessionId)),
+    removeMember: (args) => call((t) => t.removeMember(args)),
+    rotateInvite: (sessionId) => call((t) => t.rotateInvite(sessionId)),
+    updateDisplayName: (args) => call((t) => t.updateDisplayName(args)),
+    close: () => {
+      if (!resolved && !loaded) return Effect.void;
+      return Effect.promise(async () => {
+        const target = resolved ?? (await loaded?.catch(() => null)) ?? null;
+        if (target) await Effect.runPromise(target.close());
+      });
+    }
+  };
+};
+
 const cloudAuthSource = (cloud: CloudSync): SharedAuthSource => ({
   get userId() {
     return cloud.userId;
@@ -359,7 +430,7 @@ export class SharedSessionController {
     if (!url || !cloud.configured) return null;
     return new SharedSessionController({
       store,
-      transport: liveConvexTransport(url),
+      transport: lazyLiveConvexTransport(url),
       auth: cloudAuthSource(cloud),
       onSoloSyncNeeded: () => {
         void cloud.syncNow();
@@ -1055,7 +1126,10 @@ export class SharedSessionController {
         (entry) =>
           entry.owner === owner && entry.sessionId === activeSession.sessionId
       );
-      this.replayed = replaySharedState(activeConfirmed, activeOutbox);
+      const runtime = getSharedRuntime();
+      this.replayed = runtime
+        ? runtime.replaySharedState(activeConfirmed, activeOutbox)
+        : activeConfirmed;
       this.pendingCount = activeOutbox.filter(
         (entry) => entry.supersededAtRev === undefined
       ).length;
@@ -1239,7 +1313,8 @@ export class SharedSessionController {
       confirmed = full.success.confirmed;
       session = full.success.session;
     } else {
-      confirmed = buildConfirmedState(
+      const runtime = await loadSharedRuntime();
+      confirmed = runtime.buildConfirmedState(
         firstPage.session,
         firstPage.gear,
         firstPage.drops

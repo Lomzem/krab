@@ -44,12 +44,13 @@ import {
   type Retrieval
 } from './rules';
 import { isForeignArchive, isSharedActiveFor } from './shared-projection';
-import { sharedTripStore, type SharedTripStore } from './shared-store';
+import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
+import type { SharedTripStore } from './shared-store';
 import type { SharedLocalState } from './shared-types';
 import {
+  StorageFailed,
   tripStorage,
   type Change,
-  type StorageFailed,
   type TripStorage
 } from './storage';
 import { tripSync, type TripSync } from './sync';
@@ -110,105 +111,70 @@ export type {
   SharedHeadPatch,
   SharedTripStore
 } from './shared-store';
-export {
-  decodeSharedLocalState,
-  EDITABLE_FIELDS,
-  EMPTY_SHARED_STATE,
-  INVITE_ALPHABET,
-  SESSION_BASE_BYTES,
-  SHARED_LIMITS,
-  SharedApplyResultSchema,
-  SharedDropSchema,
-  SharedFieldRevsSchema,
-  SharedGearSchema,
-  SharedHeadSchema,
-  SharedLocalStateSchema,
-  SharedMemberSchema,
-  SharedMoveSchema,
-  SharedOpResultSchema,
-  SharedOpSchema,
-  SharedRemoteOpSchema,
-  SharedSnapshotOkSchema,
-  SharedSnapshotPageSchema,
-  SharedSnapshotSessionSchema,
-  ZERO_FIELD_REVS,
-  type BringAboardOp,
-  type ChangeKindOp,
-  type CollectDropOp,
-  type DeleteDropOp,
-  type EditDropBaseRevs,
-  type EditDropOp,
-  type EditDropPatch,
-  type EndSessionOp,
-  type MoveDropOp,
-  type PlaceDropOp,
-  type ReassignDropOp,
-  type RemoveRosterGearOp,
-  type RenameRosterGearOp,
-  type RestoreDropOp,
-  type SharedApplyOpOutcome,
-  type SharedApplyResult,
-  type SharedConflict,
-  type SharedConfirmedState,
-  type SharedDropRecord,
-  type SharedEditableField,
-  type SharedFieldRevs,
-  type SharedGearRecord,
-  type SharedHead,
-  type SharedLocalState,
-  type SharedMember,
-  type SharedMemberStatus,
-  type SharedMove,
-  type SharedNoPosition,
-  type SharedOp,
-  type SharedOpMeta,
-  type SharedOpResult,
-  type SharedOutboxOp,
-  type SharedRecoveryItem,
-  type SharedRecoveryReason,
-  type SharedRemoteOp,
-  type SharedRole,
-  type SharedSessionMeta,
-  type SharedSnapshotPage,
-  type SharedSnapshotSession,
-  type SharedStatePatch,
-  type SharedTransitionIntent,
-  type UndoDropOp,
-  type UndoMoveOp,
-  type UndoRetrievalOp,
-  type UpsertRosterGearOp
+export { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
+export type { SharedTripRuntime } from './shared-runtime';
+export type {
+  BringAboardOp,
+  ChangeKindOp,
+  CollectDropOp,
+  DeleteDropOp,
+  EditDropBaseRevs,
+  EditDropOp,
+  EditDropPatch,
+  EndSessionOp,
+  MoveDropOp,
+  PlaceDropOp,
+  ReassignDropOp,
+  RemoveRosterGearOp,
+  RenameRosterGearOp,
+  RestoreDropOp,
+  SharedApplyOpOutcome,
+  SharedApplyResult,
+  SharedConflict,
+  SharedConfirmedState,
+  SharedDropRecord,
+  SharedEditableField,
+  SharedFieldRevs,
+  SharedGearRecord,
+  SharedHead,
+  SharedLocalState,
+  SharedMember,
+  SharedMemberStatus,
+  SharedMove,
+  SharedNoPosition,
+  SharedOp,
+  SharedOpMeta,
+  SharedOpResult,
+  SharedOutboxOp,
+  SharedRecoveryItem,
+  SharedRecoveryReason,
+  SharedRemoteOp,
+  SharedRole,
+  SharedSessionMeta,
+  SharedSnapshotOk,
+  SharedSnapshotPage,
+  SharedSnapshotSession,
+  SharedStatePatch,
+  SharedTransitionIntent,
+  UndoDropOp,
+  UndoMoveOp,
+  UndoRetrievalOp,
+  UpsertRosterGearOp
 } from './shared-types';
-export {
-  applySharedOp,
-  buildConfirmedState,
-  dropRecordBytes,
-  entityKeysOf,
-  estimateSessionBytes,
-  firstPlacedAtOf,
-  gearRecordBytes,
-  isDropActive,
-  isValidCatch,
-  isValidDepth,
-  isValidId,
-  isValidLocated,
-  isValidMove,
-  isValidPosition,
-  isValidRetrievalState,
-  normalizeInviteCode,
-  projectSharedTrip,
-  replaySharedState,
-  sameSharedOp,
-  sanitizeDisplayName,
-  soakEndedAtOf,
-  stripSharedArchiveTrip,
-  utf8ByteLength
-} from './shared-reducer';
 export {
   archiveOwnerOf,
   archiveTripIdFor,
+  EDITABLE_FIELDS,
+  EMPTY_SHARED_STATE,
+  INVITE_ALPHABET,
   isForeignArchive,
   isSharedActiveFor,
-  projectVisibleTrips
+  normalizeInviteCode,
+  projectVisibleTrips,
+  sanitizeDisplayName,
+  SESSION_BASE_BYTES,
+  SHARED_LIMITS,
+  ZERO_FIELD_REVS
 } from './shared-projection';
 
 export {
@@ -474,10 +440,61 @@ const moving =
     );
   };
 
+const lazySharedTripStore = (storage: TripStorage): SharedTripStore => {
+  let resolved: SharedTripStore | null = null;
+  const ensure = (): Effect.Effect<SharedTripStore, StorageFailed> => {
+    if (resolved !== null) return Effect.succeed(resolved);
+    const cached = getSharedRuntime();
+    if (cached !== null) {
+      resolved = cached.createSharedStore(storage);
+      return Effect.succeed(resolved);
+    }
+    return Effect.map(
+      Effect.tryPromise({
+        try: loadSharedRuntime,
+        catch: (cause) => new StorageFailed({ cause })
+      }),
+      (runtime) => {
+        resolved ??= runtime.createSharedStore(storage);
+        return resolved;
+      }
+    );
+  };
+  return {
+    read: () => storage.read((_trips, _sync, shared) => shared),
+    subscribe: (listener) => storage.subscribeShared(listener),
+    setOwner: (owner) => storage.setOwner(owner),
+    setPendingTransition: (intent) =>
+      Effect.flatMap(ensure(), (store) => store.setPendingTransition(intent)),
+    installSnapshot: (params) =>
+      Effect.flatMap(ensure(), (store) => store.installSnapshot(params)),
+    enqueueOp: (params) =>
+      Effect.flatMap(ensure(), (store) => store.enqueueOp(params)),
+    applyRemoteOps: (params) =>
+      Effect.flatMap(ensure(), (store) => store.applyRemoteOps(params)),
+    updateHeadMeta: (params) =>
+      Effect.flatMap(ensure(), (store) => store.updateHeadMeta(params)),
+    recordOpResults: (params) =>
+      Effect.flatMap(ensure(), (store) => store.recordOpResults(params)),
+    finalizeSession: (params) =>
+      Effect.flatMap(ensure(), (store) => store.finalizeSession(params)),
+    dismissConflict: (owner, conflictId) =>
+      Effect.flatMap(ensure(), (store) =>
+        store.dismissConflict(owner, conflictId)
+      ),
+    dismissRecovery: (owner, recoveryId) =>
+      Effect.flatMap(ensure(), (store) =>
+        store.dismissRecovery(owner, recoveryId)
+      ),
+    clearActiveForSignOut: (params) =>
+      Effect.flatMap(ensure(), (store) => store.clearActiveForSignOut(params))
+  };
+};
+
 const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
   trips: () => storage.readTrips(),
   sync: tripSync(storage),
-  shared: sharedTripStore(storage),
+  shared: lazySharedTripStore(storage),
   placeDrop: (target) => startDrop(deps, storage, target),
   reassign: (dropId, code, swapId) =>
     storage.readModifyWrite<

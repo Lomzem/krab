@@ -7,7 +7,8 @@
   import {
     capturePendingJoin,
     CloudSync,
-    SharedSessionController
+    loadSharedController,
+    type SharedSessionController
   } from '#lib/features/cloud-sync/index.js';
   import {
     Compass,
@@ -24,6 +25,7 @@
     activeGear,
     inWaterCount,
     isInWater,
+    loadSharedRuntime,
     type Drop,
     type DropAttempt,
     type DropDetails,
@@ -37,7 +39,6 @@
   import DockRow from './DockRow.svelte';
   import DockStatus from './DockStatus.svelte';
   import DropControl from './DropControl.svelte';
-  import GearList from './GearList.svelte';
   import {
     GearSheetSession,
     openerFocus,
@@ -75,6 +76,7 @@
   const FONT_WAIT_MS = 120;
   const TRIP_LOAD_FAILED = "Couldn't load the trip";
 
+  const gearListView = lazyView(() => import('./GearList.svelte'));
   const pastTripsView = lazyView(() => import('./PastTrips.svelte'));
   const endTripView = lazyView(() => import('./EndTripSheet.svelte'));
   const accountView = lazyView(() => import('./AccountSheet.svelte'));
@@ -87,25 +89,55 @@
   const roster = water.roster;
   const cloud = CloudSync.fromEnv(water.sync);
   let endedTripId = $state<string | null>(null);
-  const shared = SharedSessionController.fromCloud(water.sharedStore, cloud, {
-    onUndoChanged: () => {
-      water.sharedUndoChanged();
-    },
-    onRenumbered: ({ dropId, number }) => {
-      water.sharedRenumbered(dropId, number);
-    },
-    onRemoteEvent: (event) => {
-      water.handleSharedRemoteEvent(event);
-      if (
-        event.kind === 'finalized' &&
-        event.reason === 'ended' &&
-        event.archivedTripId !== null
-      ) {
-        endedTripId = event.archivedTripId;
-      }
-    }
-  });
-  water.attachShared(shared);
+  let shared = $state.raw<SharedSessionController | null>(null);
+  let sharedLoading: Promise<SharedSessionController | null> | null = null;
+  let disconnectShared: (() => void) | null = null;
+  let mounted = false;
+  let destroyed = false;
+
+  const ensureShared = (): Promise<SharedSessionController | null> => {
+    if (!cloud.configured) return Promise.resolve(null);
+    if (shared !== null) return Promise.resolve(shared);
+    sharedLoading ??= Promise.all([
+      loadSharedController(),
+      loadSharedRuntime(),
+      import('./shared-actions')
+    ])
+      .then(([Controller, runtime, { createSharedOnWaterActions }]) => {
+        if (destroyed) return null;
+        const controller = Controller.fromCloud(water.sharedStore, cloud, {
+          onUndoChanged: () => {
+            water.sharedUndoChanged();
+          },
+          onRenumbered: ({ dropId, number }) => {
+            water.sharedRenumbered(dropId, number);
+          },
+          onRemoteEvent: (event) => {
+            water.handleSharedRemoteEvent(event);
+            if (
+              event.kind === 'finalized' &&
+              event.reason === 'ended' &&
+              event.archivedTripId !== null
+            ) {
+              endedTripId = event.archivedTripId;
+            }
+          }
+        });
+        if (!controller) return null;
+        shared = controller;
+        water.attachSharedActions(
+          createSharedOnWaterActions(water.sharedHost, controller, runtime)
+        );
+        if (mounted && !disconnectShared) {
+          disconnectShared = controller.connect();
+        }
+        return controller;
+      })
+      .finally(() => {
+        sharedLoading = null;
+      });
+    return sharedLoading;
+  };
   water.observeQueued((pending) => {
     cloud.wrote(pending);
   });
@@ -362,16 +394,39 @@
   });
 
   onMount(() => {
+    mounted = true;
     const frame = requestAnimationFrame(() => {
       void loadChartMap();
     });
     const disconnectCloud = cloud.connect();
-    const disconnectShared = shared?.connect();
+    if (shared && !disconnectShared) {
+      disconnectShared = shared.connect();
+    }
     return () => {
+      destroyed = true;
+      mounted = false;
       cancelAnimationFrame(frame);
       disconnectShared?.();
+      disconnectShared = null;
       disconnectCloud();
     };
+  });
+
+  $effect(() => {
+    if (
+      cloud.configured &&
+      shared === null &&
+      (initialPendingJoin !== null ||
+        cloud.rememberedUserId !== null ||
+        cloud.verified ||
+        cloud.checking ||
+        cloud.returningProvider !== null ||
+        joinOpen ||
+        crewOpen ||
+        (accountOpen && cloud.status.kind === 'signed-in'))
+    ) {
+      void ensureShared();
+    }
   });
 
   $effect(() => {
@@ -457,9 +512,16 @@
 
   const reload = () => water.reload();
 
+  let switchSeq = 0;
+
   const switchTo = async (next: Tab) => {
     if (next === tab) return;
+    const seq = (switchSeq += 1);
     if (main) scrolls[tab] = main.scrollTop;
+    if (next === 'gear' && !gearListView.view) {
+      await gearListView.request();
+      if (seq !== switchSeq) return;
+    }
     if (next !== 'map') clearMapSelection();
     if (next === 'gear') gearKept = true;
     tab = next;
@@ -553,14 +615,16 @@
   };
 
   const performShareTrip = async () => {
-    if (!shared || shareBusy) return;
+    if (shareBusy) return;
+    const controller = shared ?? (await ensureShared());
+    if (!controller) return;
     shareBusy = true;
     const initialRoster = roster.items.map((item) => ({
       gearId: crypto.randomUUID(),
       code: item.code,
       kind: item.kind
     }));
-    const res = await shared.createSession({
+    const res = await controller.createSession({
       ...(water.trip ? { initialTrip: water.trip } : {}),
       ...(initialRoster.length > 0 ? { initialRoster } : {})
     });
@@ -571,7 +635,7 @@
       return;
     }
     if (res.kind === 'already-in-session') {
-      void shared.syncNow();
+      void controller.syncNow();
       crewOpen = true;
       return;
     }
@@ -581,7 +645,7 @@
   };
 
   const requestShareTrip = () => {
-    if (!shared || shareBusy) return;
+    if (!cloud.configured || shareBusy) return;
     if (!cloud.verified) {
       pendingIntent = 'share';
       accountOpen = true;
@@ -592,6 +656,7 @@
       return;
     }
     if (water.trip !== null && water.trip.drops.length > 0) {
+      void ensureShared();
       shareConfirmOpen = true;
       return;
     }
@@ -599,12 +664,13 @@
   };
 
   const requestJoinTrip = () => {
-    if (!shared) return;
+    if (!cloud.configured) return;
     if (!cloud.verified) {
       pendingIntent = 'join';
       accountOpen = true;
       return;
     }
+    void ensureShared();
     joinOpen = true;
   };
 
@@ -854,7 +920,8 @@
           <h1 class="text-display font-semibold">Gear</h1>
         </header>
         <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
-      {:else if water.load === 'ready' && gearKept}
+      {:else if water.load === 'ready' && gearKept && gearListView.view}
+        {@const GearList = gearListView.view}
         <GearList
           {gear}
           {board}
@@ -899,6 +966,16 @@
             joinButton = element;
           })}
           bind:heading={gearHeading}
+        />
+      {:else if tab === 'gear' && gearListView.failed}
+        <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
+          <h1 class="text-display font-semibold">Gear</h1>
+        </header>
+        <LoadFailed
+          text="Couldn't load gear"
+          onretry={async () => {
+            await gearListView.request();
+          }}
         />
       {:else if tab === 'gear'}
         <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">

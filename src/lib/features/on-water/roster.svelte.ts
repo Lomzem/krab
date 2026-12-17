@@ -34,7 +34,7 @@ export type SharedRosterBridge = {
 
 export class GearRoster {
   readonly #next: NextDrop;
-  #bridge: SharedRosterBridge | null = null;
+  #bridge = $state.raw<SharedRosterBridge | null>(null);
 
   constructor(next: NextDrop) {
     this.#next = next;

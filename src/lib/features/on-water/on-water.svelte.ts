@@ -1,51 +1,33 @@
-import { Effect, Equal, Exit, Result } from 'effect';
-import type {
-  SharedRemoteEvent,
-  SharedSessionController
-} from '#lib/features/cloud-sync/index.js';
+import { Effect, Exit, Result } from 'effect';
+import type { SharedRemoteEvent } from '#lib/features/cloud-sync/index.js';
 import {
-  availability,
-  canChangeKind,
-  checkedDetails,
   findDrop,
   gearCodeKey,
   gearName,
-  isInWater,
-  isValidCatch,
   KIND_NAMES,
   roughness,
   tripBook,
-  ZERO_FIELD_REVS,
   type Deletion,
   type DropAttempt,
   type DropEdit,
   type DropNotSaved,
   type DropPhase,
   type DropTarget,
-  type EditDropBaseRevs,
-  type EditDropPatch,
   type Kind,
   type Move,
   type PlacedDrop,
   type PositionSource,
-  type SharedConfirmedState,
-  type SharedDropRecord,
   type SharedEditableField,
   type SharedFieldRevs,
-  type SharedGearRecord,
-  type SharedOp,
   type SharedTripStore,
   type Trips,
   type TripBook,
   type TripSync
 } from '#lib/features/trip/index.js';
 import { setupSummary, type PrepSetup } from './next-drop-prep';
-import {
-  clearSharedPrepStorage,
-  NextDrop,
-  type SetupReceipt
-} from './next-drop.svelte';
+import { NextDrop, type SetupReceipt } from './next-drop.svelte';
 import { GearRoster } from './roster.svelte';
+import type { SharedOnWaterBridge, SharedOnWaterHost } from './shared-actions';
 
 type DropFailure = Effect.Error<DropAttempt['result']>;
 
@@ -133,8 +115,6 @@ const PROBLEMS: Record<FailureTag<'saveDrop'>, SaveProblem> = {
   StorageFailed: 'storage'
 };
 
-const UNDO_CHANGED = "Couldn't undo, gear changed";
-
 const droppedText = (placed: PlacedDrop) => {
   if (placed.rough) {
     return `${placed.name} dropped, rough position`;
@@ -192,110 +172,6 @@ const resultOf = <A, E>(
   effect: Effect.Effect<A, E>
 ): Promise<Result.Result<A, E>> => Effect.runPromise(Effect.result(effect));
 
-const sharedGearName = (
-  state: SharedConfirmedState,
-  dropId: string
-): string | null => {
-  const drop = state.drops[dropId];
-  const gear = drop ? state.gear[drop.gearId] : undefined;
-  if (!gear) return null;
-  return gear.code ?? `${KIND_NAMES[gear.kind]} ${String(gear.number)}`;
-};
-
-const buildEditPatch = (
-  baseDrop: {
-    readonly label: string;
-    readonly bait: string;
-    readonly depthFt: number | null;
-    readonly notes: string;
-    readonly catch: DropEdit['catch'];
-  },
-  checked: {
-    readonly label: string;
-    readonly bait: string;
-    readonly depthFt: number | null;
-    readonly notes: string;
-  },
-  nextCatch: DropEdit['catch'],
-  confirmedRevs: SharedFieldRevs,
-  captured?: SharedEditBase
-): {
-  readonly patch: EditDropPatch;
-  readonly baseFieldRevs: EditDropBaseRevs;
-} => {
-  const patch: Record<string, unknown> = {};
-  const baseFieldRevs: Record<string, number> = {};
-  const revOf = (field: SharedEditableField) =>
-    captured?.fieldRevs[field] ?? confirmedRevs[field];
-  if (checked.label !== baseDrop.label.trim()) {
-    patch.label = checked.label;
-    baseFieldRevs.label = revOf('label');
-  }
-  if (checked.bait !== baseDrop.bait.trim()) {
-    patch.bait = checked.bait;
-    baseFieldRevs.bait = revOf('bait');
-  }
-  if (checked.depthFt !== baseDrop.depthFt) {
-    patch.depthFt = checked.depthFt;
-    baseFieldRevs.depthFt = revOf('depthFt');
-  }
-  if (checked.notes !== baseDrop.notes.trim()) {
-    patch.notes = checked.notes;
-    baseFieldRevs.notes = revOf('notes');
-  }
-  if (!Equal.equals(nextCatch, baseDrop.catch)) {
-    patch.catch = nextCatch;
-    baseFieldRevs.catch = revOf('catch');
-  }
-  return { patch, baseFieldRevs };
-};
-
-const canUndoSharedDrop = (
-  drop: SharedDropRecord | undefined,
-  owner: string | null,
-  opId: string
-): boolean =>
-  drop !== undefined &&
-  !drop.deleted &&
-  drop.createdBy === owner &&
-  drop.createdOpId === opId &&
-  drop.rev === drop.createdRev;
-
-const canUndoSharedRetrieval = (
-  drop: SharedDropRecord | undefined,
-  owner: string | null,
-  opId: string | undefined
-): string | null => {
-  const targetOpId = opId ?? drop?.lastRetrievalOpId;
-  if (
-    !drop ||
-    drop.deleted ||
-    !targetOpId ||
-    drop.lastRetrievalOpId !== targetOpId ||
-    drop.lastRetrievalBy !== owner ||
-    drop.lastRetrievalRev === undefined ||
-    drop.rev !== drop.lastRetrievalRev
-  ) {
-    return null;
-  }
-  return targetOpId;
-};
-
-const canUndoSharedMove = (
-  drop: SharedDropRecord | undefined,
-  owner: string | null,
-  opId: string,
-  moveId: string
-): boolean =>
-  drop !== undefined &&
-  !drop.deleted &&
-  drop.active &&
-  drop.lastMoveId === moveId &&
-  drop.lastMoveOpId === opId &&
-  drop.lastMoveBy === owner &&
-  drop.lastMoveRev !== undefined &&
-  drop.rev === drop.lastMoveRev;
-
 export class OnWater {
   #trips = $state.raw<Trips>({ active: null, past: [] });
   load = $state<Load>('opening');
@@ -311,7 +187,7 @@ export class OnWater {
   #saving = $state.raw<readonly string[][]>([]);
   readonly #book: TripBook;
   readonly #positions: PositionSource;
-  #shared: SharedSessionController | null = null;
+  #shared = $state.raw<SharedOnWaterBridge | null>(null);
   #observers: readonly (() => void)[] = [];
   #queuedObservers: readonly ((pending: number) => void)[] = [];
   #shown = 0;
@@ -358,68 +234,66 @@ export class OnWater {
     return this.#book.shared;
   }
 
-  attachShared(controller: SharedSessionController | null) {
-    this.#shared = controller;
-    if (!controller) {
+  get sharedHost(): SharedOnWaterHost {
+    return {
+      trip: () => this.trip,
+      positions: this.#positions,
+      roster: this.roster,
+      next: this.next,
+      bumpLocalTick: () => {
+        this.localTick += 1;
+      },
+      trackSaving: (ids, run) => {
+        this.#saving = [...this.#saving, ids];
+        return run().finally(() => {
+          this.#saving = this.#saving.filter((pending) => pending !== ids);
+        });
+      },
+      setEnding: (value) => {
+        this.#ending = value;
+      },
+      clearUnsaved: () => {
+        this.#unsaved = [];
+      },
+      say: (text, offer) => {
+        this.#say(text, offer);
+      },
+      sayPassive: (text) => {
+        this.#sayPassive(text);
+      },
+      sayDrop: (text, receipt, offer) => {
+        this.#sayDrop(text, receipt, offer);
+      },
+      retireCollectUndo: (dropId) => {
+        this.#retireCollectUndo(dropId);
+      },
+      updateNoticeName: (ids, trip) => {
+        this.#updateNoticeName(ids, trip);
+      },
+      reload: () => {
+        void this.reload();
+      }
+    };
+  }
+
+  attachSharedActions(actions: SharedOnWaterBridge | null) {
+    this.#shared = actions;
+    if (!actions) {
       this.roster.setSharedBridge(null);
       this.next.setSharedSession(null, []);
-      return;
     }
-    this.roster.setSharedBridge({
-      active: () => controller.active,
-      upsert: async (entries) => {
-        for (const entry of entries) {
-          const res = await this.#enqueueShared({
-            type: 'upsertRosterGear',
-            gearId: entry.gearId,
-            code: entry.code,
-            kind: entry.kind
-          });
-          if (Result.isFailure(res)) return false;
-        }
-        return true;
-      },
-      rename: async (gearId, code, kind) => {
-        const expectedRev = controller.confirmed?.gear[gearId]?.rev;
-        const res = await this.#enqueueShared({
-          type: 'renameRosterGear',
-          gearId,
-          code,
-          kind,
-          ...(expectedRev !== undefined ? { expectedRev } : {})
-        });
-        return Result.isSuccess(res);
-      },
-      remove: async (gearId) => {
-        const res = await this.#enqueueShared({
-          type: 'removeRosterGear',
-          gearId
-        });
-        return Result.isSuccess(res);
-      }
-    });
   }
 
   syncSharedRoster() {
-    const shared = this.#shared;
-    if (!shared?.active || !shared.session) {
+    if (!this.#shared) {
       this.next.setSharedSession(null, []);
       return;
     }
-    const gearMap = shared.replayed?.gear ?? {};
-    const records = Object.values(gearMap).filter(
-      (item): item is SharedGearRecord => item !== undefined
-    );
-    this.next.setSharedSession(shared.session.sessionId, records);
+    this.#shared.syncSharedRoster();
   }
 
   isSharedDrop(dropId: string): boolean {
-    const shared = this.#shared;
-    if (!shared?.active || !shared.session) return false;
-    return (
-      this.trip?.id === shared.session.sessionId &&
-      this.trip.drops.some((drop) => drop.id === dropId)
-    );
+    return this.#shared?.isSharedDrop(dropId) ?? false;
   }
 
   sharedRevOf(dropId: string): {
@@ -427,75 +301,19 @@ export class OnWater {
     readonly fieldRevs: SharedFieldRevs;
     readonly kindRev: number;
   } | null {
-    const shared = this.#shared;
-    if (!shared?.active) return null;
-    const replayed = shared.replayed;
-    const confirmed = shared.confirmed;
-    const repDrop = replayed?.drops[dropId];
-    const confDrop = confirmed?.drops[dropId];
-    const target = repDrop ?? confDrop;
-    if (!target) return null;
-    const confGear = confirmed?.gear[target.gearId];
-    const repGear = replayed?.gear[target.gearId];
-    return {
-      rev: Math.max(repDrop?.rev ?? 0, repGear?.rev ?? 0),
-      fieldRevs: confDrop?.fieldRevs ?? ZERO_FIELD_REVS,
-      kindRev: confGear?.kindRev ?? 0
-    };
+    return this.#shared?.sharedRevOf(dropId) ?? null;
   }
 
   sharedUndoChanged() {
-    this.#say(UNDO_CHANGED);
+    this.#shared?.sharedUndoChanged();
   }
 
   sharedRenumbered(dropId: string, number: number) {
-    const replayed = this.#shared?.replayed;
-    const drop = replayed?.drops[dropId];
-    const gear = replayed && drop ? replayed.gear[drop.gearId] : undefined;
-    const kindName = KIND_NAMES[gear?.kind ?? 'pot'];
-    this.#sayPassive(`Saved as ${kindName} ${String(number)}`);
+    this.#shared?.sharedRenumbered(dropId, number);
   }
 
   handleSharedRemoteEvent(event: SharedRemoteEvent) {
-    if (event.kind === 'conflict') {
-      this.#sayPassive('Edit conflict');
-      return;
-    }
-    if (event.kind === 'finalized') {
-      clearSharedPrepStorage(event.sessionId);
-      if (event.remote)
-        this.#sayFinalizedRemote(event.reason, event.unsentCount);
-      return;
-    }
-    for (const remote of event.ops) {
-      if (remote.op.type === 'collectDrop') {
-        const name = sharedGearName(event.confirmed, remote.op.dropId);
-        if (name) this.#sayPassive(`${name} collected`);
-      } else if (remote.op.type === 'endSession') {
-        this.#sayPassive('Trip ended');
-      }
-    }
-  }
-
-  #sayFinalizedRemote(
-    reason: 'ended' | 'left' | 'removed' | 'expired',
-    unsentCount: number
-  ) {
-    if (reason === 'removed') {
-      this.#sayPassive(
-        unsentCount > 0 ? 'Removed, unsent edits' : 'Removed from trip'
-      );
-      return;
-    }
-    if (reason === 'left') {
-      this.#sayPassive(
-        unsentCount > 0 ? 'Left trip, unsent edits' : 'Left trip'
-      );
-      return;
-    }
-    this.#sayPassive(
-      unsentCount > 0 ? 'Trip ended, unsent edits' : 'Trip ended'
-    );
+    this.#shared?.handleSharedRemoteEvent(event);
   }
 
   sayPassive(text: string) {
@@ -559,7 +377,7 @@ export class OnWater {
       )
     )
       return false;
-    if (this.#shared?.active) this.localTick += 1;
+    if (this.#shared?.active()) this.localTick += 1;
     const attempt = this.#book.placeDrop(target);
     const waited = attempt.phase() === 'acquiring';
     this.pending = { kind, attempt, phase: attempt.phase(), waited };
@@ -705,27 +523,7 @@ export class OnWater {
   }
 
   async #undoMove(undo: Extract<Offer, { action: 'undo-move' }>) {
-    if (this.#shared?.active && undo.opId && undo.moveId) {
-      const drop = this.#shared.replayed?.drops[undo.move.dropId];
-      if (
-        !canUndoSharedMove(drop, this.#shared.owner, undo.opId, undo.moveId)
-      ) {
-        this.#say(UNDO_CHANGED);
-        return true;
-      }
-      const res = await this.#enqueueShared({
-        type: 'undoMove',
-        dropId: undo.move.dropId,
-        originalOpId: undo.opId,
-        moveId: undo.moveId
-      });
-      if (Result.isFailure(res)) {
-        this.#say("Couldn't undo", undo);
-        return true;
-      }
-      this.#say(`${undo.name} moved back`);
-      return true;
-    }
+    if (this.#shared && (await this.#shared.undoMove(undo))) return true;
     const back = await resultOf(this.#book.undoMove(undo.move));
     if (Result.isFailure(back)) {
       this.#say(...undoMoveFailure(back.failure._tag, undo));
@@ -736,26 +534,7 @@ export class OnWater {
   }
 
   async #undoDrop(undo: Extract<Offer, { action: 'undo-drop' }>) {
-    if (this.#shared?.active && undo.opId) {
-      const found = this.trip && findDrop([this.trip], undo.dropId);
-      const drop = this.#shared.replayed?.drops[undo.dropId];
-      if (!canUndoSharedDrop(drop, this.#shared.owner, undo.opId)) {
-        this.#say(UNDO_CHANGED);
-        return true;
-      }
-      const res = await this.#enqueueShared({
-        type: 'undoDrop',
-        dropId: undo.dropId,
-        originalOpId: undo.opId
-      });
-      if (Result.isFailure(res)) {
-        this.#say("Couldn't undo", undo);
-        return true;
-      }
-      const receipt = this.next.undone(undo.dropId, found?.gear.code);
-      this.#sayDrop(`${undo.name} removed`, receipt);
-      return true;
-    }
+    if (this.#shared && (await this.#shared.undoDrop(undo))) return true;
     const found = this.trip && findDrop([this.trip], undo.dropId);
     const exit = await Effect.runPromiseExit(this.#book.undoDrop(undo.dropId));
     if (Exit.isFailure(exit)) {
@@ -772,18 +551,7 @@ export class OnWater {
   }
 
   async #restoreDrop(undo: Extract<Offer, { action: 'restore' }>) {
-    if (this.#shared?.active && undo.sharedDropId) {
-      const res = await this.#enqueueShared({
-        type: 'restoreDrop',
-        dropId: undo.sharedDropId
-      });
-      if (Result.isFailure(res)) {
-        this.#say("Couldn't undo", undo);
-        return true;
-      }
-      this.#say(`${undo.name} restored`);
-      return true;
-    }
+    if (this.#shared && (await this.#shared.restoreDrop(undo))) return true;
     const restored = await resultOf(this.#book.restoreDrop(undo.deletion));
     if (Result.isFailure(restored)) {
       this.#say(...restoreFailure(restored.failure._tag, undo));
@@ -798,8 +566,8 @@ export class OnWater {
     code: string,
     swapId: string | null
   ): Promise<SaveProblem | null> {
-    if (this.isSharedDrop(dropId)) {
-      return this.#reassignShared(dropId, code, swapId);
+    if (this.#shared?.isSharedDrop(dropId)) {
+      return this.#shared.reassign(dropId, code, swapId);
     }
     const ids = swapId === null ? [dropId] : [dropId, swapId];
     const changed = await this.#trackSave(
@@ -808,27 +576,6 @@ export class OnWater {
     );
     if (Result.isFailure(changed)) return 'label';
     this.#updateNoticeName(ids, changed.success.trip);
-    return null;
-  }
-
-  async #reassignShared(
-    dropId: string,
-    code: string,
-    swapId: string | null
-  ): Promise<SaveProblem | null> {
-    const ids = swapId === null ? [dropId] : [dropId, swapId];
-    this.#saving = [...this.#saving, ids];
-    const res = await this.#enqueueShared({
-      type: 'reassignDrop',
-      dropId,
-      targetCode: code,
-      swapDropId: swapId,
-      newGearId: crypto.randomUUID()
-    }).finally(() => {
-      this.#saving = this.#saving.filter((pending) => pending !== ids);
-    });
-    if (Result.isFailure(res)) return 'label';
-    if (this.trip) this.#updateNoticeName(ids, this.trip);
     return null;
   }
 
@@ -869,8 +616,8 @@ export class OnWater {
     kind: Kind | null,
     sharedBase?: SharedEditBase
   ): Promise<SaveProblem | null> {
-    if (this.isSharedDrop(dropId)) {
-      return this.#saveShared(dropId, edit, kind, sharedBase);
+    if (this.#shared?.isSharedDrop(dropId)) {
+      return this.#shared.save(dropId, edit, kind, sharedBase);
     }
     const saved = await this.#trackSave(
       [dropId],
@@ -884,99 +631,9 @@ export class OnWater {
     return null;
   }
 
-  async #saveShared(
-    dropId: string,
-    edit: DropEdit,
-    kind: Kind | null,
-    sharedBase?: SharedEditBase
-  ): Promise<SaveProblem | null> {
-    const shared = this.#shared;
-    const replayed = shared?.replayed;
-    const confirmed = shared?.confirmed;
-    const currentDrop = replayed?.drops[dropId];
-    const currentGear =
-      replayed && currentDrop ? replayed.gear[currentDrop.gearId] : undefined;
-    if (!shared || !currentDrop || currentDrop.deleted || !currentGear) {
-      return 'gone';
-    }
-    const checked = checkedDetails(edit.details);
-    if (Result.isFailure(checked)) return 'depth';
-    if (!isValidCatch(edit.catch)) return 'catch';
-    if (edit.catch !== null && currentDrop.collectedAt === null) {
-      return 'uncollected';
-    }
-    const baseDrop = edit.expected?.drop ?? currentDrop;
-    const confirmedRevs =
-      confirmed?.drops[dropId]?.fieldRevs ?? ZERO_FIELD_REVS;
-    const { patch, baseFieldRevs } = buildEditPatch(
-      baseDrop,
-      checked.success,
-      edit.catch,
-      confirmedRevs,
-      sharedBase
-    );
-    const kindChanged =
-      kind !== null && kind !== (edit.expected?.gear.kind ?? currentGear.kind);
-    if (
-      kindChanged &&
-      this.trip &&
-      !canChangeKind(this.trip, currentDrop.gearId)
-    ) {
-      return 'kind';
-    }
-    const ids = [dropId];
-    this.#saving = [...this.#saving, ids];
-    const problem = await this.#commitSharedSave(
-      dropId,
-      currentDrop.gearId,
-      patch,
-      baseFieldRevs,
-      kindChanged ? kind : null,
-      sharedBase?.kindRev ?? confirmed?.gear[currentDrop.gearId]?.kindRev ?? 0
-    ).finally(() => {
-      this.#saving = this.#saving.filter((pending) => pending !== ids);
-    });
-    if (problem === null && edit.catch !== null)
-      this.#retireCollectUndo(dropId);
-    return problem;
-  }
-
-  async #commitSharedSave(
-    dropId: string,
-    _gearId: string,
-    patch: EditDropPatch,
-    baseFieldRevs: EditDropBaseRevs,
-    nextKind: Kind | null,
-    expectedKindRev: number
-  ): Promise<SaveProblem | null> {
-    if (Object.keys(patch).length > 0) {
-      const res = await this.#enqueueShared({
-        type: 'editDrop',
-        dropId,
-        patch,
-        baseFieldRevs
-      });
-      if (Result.isFailure(res)) {
-        return res.failure === 'not-active' ? 'gone' : 'storage';
-      }
-    }
-    if (nextKind !== null) {
-      const res = await this.#enqueueShared({
-        type: 'changeKind',
-        dropId,
-        kind: nextKind,
-        expectedKindRev
-      });
-      if (Result.isFailure(res)) {
-        return res.failure === 'not-active' ? 'gone' : 'storage';
-      }
-    }
-    return null;
-  }
-
   async collect(dropId: string) {
-    if (this.isSharedDrop(dropId)) {
-      await this.#collectShared(dropId);
+    if (this.#shared?.isSharedDrop(dropId)) {
+      await this.#shared.collect(dropId);
       return;
     }
     const collected = await resultOf(this.#book.collect(dropId));
@@ -993,33 +650,8 @@ export class OnWater {
       this.#say(`${name} collected`, { action: 'undo-collect', dropId, name });
   }
 
-  async #collectShared(dropId: string) {
-    const found = this.trip && findDrop([this.trip], dropId);
-    if (!found) {
-      this.#say('That drop is gone');
-      return;
-    }
-    if (found.drop.collectedAt !== null) return;
-    const opId = crypto.randomUUID();
-    const res = await this.#enqueueShared(
-      { type: 'collectDrop', dropId, at: Date.now() },
-      opId
-    );
-    if (Result.isFailure(res)) {
-      this.#say("Couldn't collect");
-      return;
-    }
-    const name = gearName(found.gear);
-    this.#say(`${name} collected`, {
-      action: 'undo-collect',
-      dropId,
-      name,
-      opId
-    });
-  }
-
   async move(dropId: string) {
-    if (this.isSharedDrop(dropId)) return this.#moveShared(dropId);
+    if (this.#shared?.isSharedDrop(dropId)) return this.#shared.move(dropId);
     const moved = await resultOf(this.#book.moveDrop(dropId));
     if (Result.isFailure(moved)) {
       this.#say(moveFailure(moved.failure));
@@ -1030,68 +662,9 @@ export class OnWater {
     return true;
   }
 
-  async #moveShared(dropId: string): Promise<boolean> {
-    const at = Date.now();
-    const where = availability(
-      { denied: this.#positions.denied(), fix: this.#positions.latest() },
-      at
-    );
-    if (where.kind !== 'ready') {
-      this.#say(
-        where.kind === 'denied'
-          ? "Couldn't move, location off"
-          : "Couldn't move, no fresh position"
-      );
-      return false;
-    }
-    const found = this.trip && findDrop([this.trip], dropId);
-    if (!found) {
-      this.#say('That drop is gone');
-      return false;
-    }
-    if (!isInWater(found.drop)) {
-      this.#say('Gear no longer in water');
-      return false;
-    }
-    const opId = crypto.randomUUID();
-    const moveId = crypto.randomUUID();
-    const res = await this.#enqueueShared(
-      {
-        type: 'moveDrop',
-        dropId,
-        moveId,
-        at,
-        position: {
-          lat: where.fix.lat,
-          lon: where.fix.lon,
-          accuracyM: where.fix.accuracyM
-        }
-      },
-      opId
-    );
-    if (Result.isFailure(res)) {
-      this.#say("Couldn't move");
-      return false;
-    }
-    const name = gearName(found.gear);
-    const move: Move = {
-      dropId,
-      placedAt: at,
-      moves: (found.drop.moves?.length ?? 0) + 1
-    };
-    this.#say(`${name} moved`, {
-      action: 'undo-move',
-      move,
-      name,
-      opId,
-      moveId
-    });
-    return true;
-  }
-
   async lift(dropId: string) {
     if (this.saving(dropId)) return false;
-    if (this.isSharedDrop(dropId)) return this.#liftShared(dropId);
+    if (this.#shared?.isSharedDrop(dropId)) return this.#shared.lift(dropId);
     const lifted = await this.#trackSave([dropId], this.#book.lift(dropId));
     if (Result.isFailure(lifted)) {
       this.#say(
@@ -1107,40 +680,10 @@ export class OnWater {
     return changed;
   }
 
-  async #liftShared(dropId: string): Promise<boolean> {
-    const found = this.trip && findDrop([this.trip], dropId);
-    if (!found) {
-      this.#say('That drop is gone');
-      return false;
-    }
-    if (!isInWater(found.drop)) return false;
-    const ids = [dropId];
-    const opId = crypto.randomUUID();
-    this.#saving = [...this.#saving, ids];
-    const res = await this.#enqueueShared(
-      {
-        type: 'bringAboard',
-        dropId,
-        liftId: crypto.randomUUID(),
-        at: Date.now()
-      },
-      opId
-    ).finally(() => {
-      this.#saving = this.#saving.filter((pending) => pending !== ids);
-    });
-    if (Result.isFailure(res)) {
-      this.#say("Couldn't bring aboard, try again");
-      return false;
-    }
-    const name = gearName(found.gear);
-    this.#say(`${name} aboard`, { action: 'undo-lift', dropId, name, opId });
-    return true;
-  }
-
   async undoLift(dropId: string, name: string, opId?: string) {
     if (this.saving(dropId)) return false;
-    if (this.isSharedDrop(dropId)) {
-      return this.#undoSharedRetrieval(dropId, name, 'undo-lift', opId);
+    if (this.#shared?.isSharedDrop(dropId)) {
+      return this.#shared.undoRetrieval(dropId, name, 'undo-lift', opId);
     }
     const undone = await this.#trackSave([dropId], this.#book.undoLift(dropId));
     if (Result.isFailure(undone)) {
@@ -1158,8 +701,8 @@ export class OnWater {
 
   async undoCollect(dropId: string, name: string, opId?: string) {
     if (this.saving(dropId)) return false;
-    if (this.isSharedDrop(dropId)) {
-      return this.#undoSharedRetrieval(dropId, name, 'undo-collect', opId);
+    if (this.#shared?.isSharedDrop(dropId)) {
+      return this.#shared.undoRetrieval(dropId, name, 'undo-collect', opId);
     }
     const undone = await resultOf(this.#book.undoCollect(dropId));
     if (Result.isFailure(undone)) {
@@ -1184,36 +727,6 @@ export class OnWater {
     return true;
   }
 
-  async #undoSharedRetrieval(
-    dropId: string,
-    name: string,
-    action: 'undo-collect' | 'undo-lift',
-    opId?: string
-  ): Promise<boolean> {
-    const shared = this.#shared;
-    const drop = shared?.replayed?.drops[dropId];
-    const targetOpId = canUndoSharedRetrieval(
-      drop,
-      shared?.owner ?? null,
-      opId
-    );
-    if (!targetOpId) {
-      this.#say(UNDO_CHANGED);
-      return action === 'undo-collect';
-    }
-    const res = await this.#enqueueShared({
-      type: 'undoRetrieval',
-      dropId,
-      originalOpId: targetOpId
-    });
-    if (Result.isFailure(res)) {
-      this.#say("Couldn't undo", { action, dropId, name, opId: targetOpId });
-      return action === 'undo-collect';
-    }
-    this.#say(`${name} back in the water`);
-    return true;
-  }
-
   #retireCollectUndo(dropId: string) {
     const offer = this.#notice?.offer;
     if (offer?.action === 'undo-collect' && offer.dropId === dropId) {
@@ -1222,7 +735,7 @@ export class OnWater {
   }
 
   async remove(dropId: string) {
-    if (this.isSharedDrop(dropId)) return this.#removeShared(dropId);
+    if (this.#shared?.isSharedDrop(dropId)) return this.#shared.remove(dropId);
     const deleted = await resultOf(this.#book.deleteDrop(dropId));
     if (Result.isFailure(deleted)) {
       const alreadyGone = deleted.failure._tag === 'DropNotFound';
@@ -1238,42 +751,12 @@ export class OnWater {
     return true;
   }
 
-  async #removeShared(dropId: string): Promise<boolean> {
-    const found = this.trip && findDrop([this.trip], dropId);
-    if (!found) {
-      void this.reload();
-      return true;
-    }
-    const res = await this.#enqueueShared({ type: 'deleteDrop', dropId });
-    if (Result.isFailure(res)) {
-      this.#say("Couldn't delete the drop");
-      return false;
-    }
-    const name = gearName(found.gear);
-    const deletion: Deletion = {
-      trip: {
-        id: found.trip.id,
-        startedAt: found.trip.startedAt,
-        endedAt: found.trip.endedAt,
-        next: found.trip.next
-      },
-      gear: found.gear,
-      drop: found.drop
-    };
-    this.#say(`${name} deleted`, {
-      action: 'restore',
-      deletion,
-      name,
-      sharedDropId: dropId
-    });
-    return true;
-  }
-
   async endTrip(tripId: string, unsaved: 'keep' | 'discard' = 'keep') {
     if (this.#unsaved.length && unsaved !== 'discard') return false;
     if (this.pending || this.#ending || this.#retrying) return false;
-    if (this.#shared?.active && this.#shared.session?.sessionId === tripId) {
-      return this.#endSharedTrip();
+    if (this.#shared) {
+      const sharedEnded = await this.#shared.endTrip(tripId);
+      if (sharedEnded !== null) return sharedEnded;
     }
     this.#ending = true;
     const ended = await resultOf(this.#book.endTrip(tripId)).finally(() => {
@@ -1284,26 +767,6 @@ export class OnWater {
       return false;
     }
     if (Result.isFailure(ended)) void this.reload();
-    this.#unsaved = [];
-    this.#say('Trip ended');
-    return true;
-  }
-
-  async #endSharedTrip(): Promise<boolean> {
-    const shared = this.#shared;
-    if (!shared?.active) return false;
-    this.#ending = true;
-    const outcome = await shared.endSession().finally(() => {
-      this.#ending = false;
-    });
-    if (outcome.kind !== 'ok') {
-      this.#say(
-        outcome.kind === 'offline'
-          ? 'Offline, retry later'
-          : "Couldn't end the trip"
-      );
-      return false;
-    }
     this.#unsaved = [];
     this.#say('Trip ended');
     return true;
@@ -1336,17 +799,6 @@ export class OnWater {
     const shown = this.#shown;
     const loaded = await resultOf(this.#book.trips());
     if (Result.isFailure(loaded) && shown === this.#shown) this.load = 'failed';
-  }
-
-  async #enqueueShared(
-    op: SharedOp,
-    opId?: string
-  ): Promise<Result.Result<string, 'not-active' | 'storage'>> {
-    if (!this.#shared?.active) return Result.fail('not-active');
-    this.localTick += 1;
-    const res = await this.#shared.enqueueSharedOp(op, opId);
-    if (Result.isSuccess(res)) this.localTick += 1;
-    return res;
   }
 
   #sayPassive(text: string) {

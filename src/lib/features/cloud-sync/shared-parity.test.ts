@@ -9,13 +9,8 @@ import {
   type SharedConfirmedState as ServerState
 } from '../../../../convex/sharedReducer';
 import {
-  applySharedOp as clientApplySharedOp,
   decodeTrip,
-  entityKeysOf as clientEntityKeysOf,
-  estimateSessionBytes as clientEstimateSessionBytes,
-  projectSharedTrip,
-  sameSharedOp as clientSameSharedOp,
-  stripSharedArchiveTrip,
+  loadSharedRuntime,
   type Catch,
   type Kind,
   type SharedConfirmedState as ClientState,
@@ -23,6 +18,15 @@ import {
   type SharedGearRecord,
   type SharedOp as ClientOp
 } from '#lib/features/trip/index.js';
+
+const {
+  applySharedOp: clientApplySharedOp,
+  entityKeysOf: clientEntityKeysOf,
+  estimateSessionBytes: clientEstimateSessionBytes,
+  projectSharedTrip,
+  sameSharedOp: clientSameSharedOp,
+  stripSharedArchiveTrip
+} = await loadSharedRuntime();
 
 const T0 = Date.UTC(2026, 7, 1, 15, 0, 0);
 const ACTORS = ['host-1', 'crew-2', 'crew-3'] as const;

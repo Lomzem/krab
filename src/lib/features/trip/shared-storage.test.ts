@@ -3,7 +3,6 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   archiveTripIdFor,
-  buildConfirmedState,
   decodeTrip,
   EMPTY_SHARED_STATE,
   NO_DETAILS,
@@ -18,6 +17,7 @@ import {
   type TripBook,
   type Trips
 } from './index';
+import { buildConfirmedState } from './shared-reducer';
 
 const T0 = Date.UTC(2026, 7, 1, 14, 0, 0);
 const FIX: Fix = { lat: 47.61, lon: -122.4, accuracyM: 5, at: T0 };

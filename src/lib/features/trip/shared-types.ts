@@ -1,34 +1,22 @@
-import { Schema } from 'effect';
-import { Catch, type Kind, type NoPosition, type Position } from './types';
+import { Result } from 'effect';
+import {
+  EDITABLE_FIELDS,
+  EMPTY_SHARED_STATE,
+  INVITE_ALPHABET,
+  SESSION_BASE_BYTES,
+  SHARED_LIMITS,
+  ZERO_FIELD_REVS
+} from './shared-projection';
+import type { Catch, Kind, NoPosition, Position } from './types';
 
-export const INVITE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-
-export const SHARED_LIMITS = {
-  maxLabelChars: 80,
-  maxBaitChars: 80,
-  maxNotesChars: 600,
-  maxCodeChars: 40,
-  maxDisplayNameChars: 24,
-  maxMoves: 32,
-  maxUndoneLiftIds: 32,
-  maxBatchOps: 25,
-  maxDrops: 300,
-  maxGear: 150,
-  maxMembers: 8,
-  maxSessionBytes: 512 * 1024,
-  maxIdChars: 128,
-  maxSnapshotLimit: 100,
-  maxPullOpsLimit: 100,
-  inviteCodeLength: 6,
-  inviteTtlMs: 24 * 60 * 60 * 1000,
-  idleExpiryMs: 72 * 60 * 60 * 1000,
-  endedRetentionMs: 7 * 24 * 60 * 60 * 1000,
-  userRateLimitMax: 5,
-  codePrefixRateLimitMax: 20,
-  rateLimitWindowMs: 5 * 60 * 1000
-} as const;
-
-export const SESSION_BASE_BYTES = 256;
+export {
+  EDITABLE_FIELDS,
+  EMPTY_SHARED_STATE,
+  INVITE_ALPHABET,
+  SESSION_BASE_BYTES,
+  SHARED_LIMITS,
+  ZERO_FIELD_REVS
+};
 
 export type SharedNoPosition = NoPosition | null;
 export type SharedRole = 'host' | 'member';
@@ -39,14 +27,6 @@ export type SharedEditableField =
   | 'depthFt'
   | 'notes'
   | 'catch';
-
-export const EDITABLE_FIELDS: readonly SharedEditableField[] = [
-  'label',
-  'bait',
-  'depthFt',
-  'notes',
-  'catch'
-];
 
 export type SharedMove = {
   readonly moveId: string;
@@ -65,16 +45,6 @@ export type SharedFieldRevs = {
   readonly catch: number;
   readonly retrieval: number;
   readonly placement: number;
-};
-
-export const ZERO_FIELD_REVS: SharedFieldRevs = {
-  label: 0,
-  bait: 0,
-  depthFt: 0,
-  notes: 0,
-  catch: 0,
-  retrieval: 0,
-  placement: 0
 };
 
 export type SharedGearRecord = {
@@ -455,18 +425,6 @@ export type SharedLocalState = {
   readonly ownedArchives: Readonly<Record<string, readonly string[]>>;
 };
 
-export const EMPTY_SHARED_STATE: SharedLocalState = {
-  owner: null,
-  session: null,
-  confirmed: null,
-  outbox: [],
-  pendingTransition: null,
-  conflicts: [],
-  recovery: [],
-  archivedByOwner: {},
-  ownedArchives: {}
-};
-
 export type SharedHead =
   | {
       readonly kind: 'ok';
@@ -505,15 +463,17 @@ export type SharedSnapshotSession = {
   readonly displayName: string;
 };
 
+export type SharedSnapshotOk = {
+  readonly kind: 'ok';
+  readonly session: SharedSnapshotSession;
+  readonly gear: readonly SharedGearRecord[];
+  readonly drops: readonly SharedDropRecord[];
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+};
+
 export type SharedSnapshotPage =
-  | {
-      readonly kind: 'ok';
-      readonly session: SharedSnapshotSession;
-      readonly gear: readonly SharedGearRecord[];
-      readonly drops: readonly SharedDropRecord[];
-      readonly nextCursor: string | null;
-      readonly hasMore: boolean;
-    }
+  | SharedSnapshotOk
   | { readonly kind: 'stale'; readonly rev: number }
   | { readonly kind: 'expired' }
   | { readonly kind: 'removed' }
@@ -535,388 +495,319 @@ export type SharedApplyResult =
   | { readonly kind: 'invalid'; readonly reason: string }
   | { readonly kind: 'unauthenticated' };
 
-const KindSchema = Schema.Literals(['pot', 'net']);
-const RoleSchema = Schema.Literals(['host', 'member']);
-const NoPositionSchema = Schema.NullOr(
-  Schema.Literals(['denied', 'no-fix', 'skipped'])
-);
-const PositionSchema = Schema.Struct({
-  lat: Schema.Finite,
-  lon: Schema.Finite,
-  accuracyM: Schema.Finite
-});
+type Rec = Record<string, unknown>;
 
-export const SharedMoveSchema = Schema.Struct({
-  moveId: Schema.String,
-  placedAt: Schema.Finite,
-  position: Schema.NullOr(PositionSchema),
-  noPosition: NoPositionSchema,
-  bait: Schema.optionalKey(Schema.String),
-  depthFt: Schema.optionalKey(Schema.NullOr(Schema.Finite))
-});
+const isRec = (v: unknown): v is Rec =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const isNum = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v);
+const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
+const isOpt = (v: unknown, check: (x: unknown) => boolean): boolean =>
+  v === undefined || check(v);
+const isNullOr = (v: unknown, check: (x: unknown) => boolean): boolean =>
+  v === null || check(v);
+const isArr = <T>(v: unknown, check: (x: unknown) => x is T): v is T[] =>
+  Array.isArray(v) && v.every(check);
+const isRecordOf = <T>(
+  v: unknown,
+  check: (x: unknown) => x is T
+): v is Record<string, T> => isRec(v) && Object.values(v).every(check);
+const isKind = (v: unknown): v is Kind => v === 'pot' || v === 'net';
+const isRole = (v: unknown): v is SharedRole => v === 'host' || v === 'member';
+const isNoPos = (v: unknown): v is SharedNoPosition =>
+  v === null || v === 'denied' || v === 'no-fix' || v === 'skipped';
+const isPos = (v: unknown): v is Position =>
+  isRec(v) && isNum(v.lat) && isNum(v.lon) && isNum(v.accuracyM);
+const isCount = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const isSpecies = (v: unknown): boolean =>
+  isRec(v) && isCount(v.kept) && isCount(v.released);
+const isCatchVal = (v: unknown): v is Catch =>
+  isRec(v) &&
+  isSpecies(v.dungeness) &&
+  isSpecies(v.rock) &&
+  (v.unspecified === undefined || isSpecies(v.unspecified));
 
-export const SharedFieldRevsSchema = Schema.Struct({
-  label: Schema.Finite,
-  bait: Schema.Finite,
-  depthFt: Schema.Finite,
-  notes: Schema.Finite,
-  catch: Schema.Finite,
-  retrieval: Schema.Finite,
-  placement: Schema.Finite
-});
+const isMove = (v: unknown): v is SharedMove =>
+  isRec(v) &&
+  isStr(v.moveId) &&
+  isNum(v.placedAt) &&
+  isNullOr(v.position, isPos) &&
+  isNoPos(v.noPosition) &&
+  isOpt(v.bait, isStr) &&
+  (v.depthFt === undefined || isNullOr(v.depthFt, isNum));
 
-export const SharedGearSchema = Schema.Struct({
-  gearId: Schema.String,
-  code: Schema.optionalKey(Schema.String),
-  codeKey: Schema.optionalKey(Schema.String),
-  kind: KindSchema,
-  number: Schema.Finite,
-  inRoster: Schema.Boolean,
-  deleted: Schema.Boolean,
-  kindRev: Schema.Finite,
-  rev: Schema.Finite,
-  updatedBy: Schema.String
-});
+const isFieldRevs = (v: unknown): v is SharedFieldRevs =>
+  isRec(v) &&
+  isNum(v.label) &&
+  isNum(v.bait) &&
+  isNum(v.depthFt) &&
+  isNum(v.notes) &&
+  isNum(v.catch) &&
+  isNum(v.retrieval) &&
+  isNum(v.placement);
 
-export const SharedDropSchema = Schema.Struct({
-  dropId: Schema.String,
-  gearId: Schema.String,
-  placedAt: Schema.Finite,
-  position: Schema.NullOr(PositionSchema),
-  noPosition: NoPositionSchema,
-  label: Schema.String,
-  bait: Schema.String,
-  depthFt: Schema.NullOr(Schema.Finite),
-  notes: Schema.String,
-  liftId: Schema.optionalKey(Schema.String),
-  liftedAt: Schema.optionalKey(Schema.Finite),
-  collectedAt: Schema.NullOr(Schema.Finite),
-  catch: Schema.NullOr(Catch),
-  undoneLiftIds: Schema.optionalKey(Schema.Array(Schema.String)),
-  moves: Schema.optionalKey(Schema.Array(SharedMoveSchema)),
-  deleted: Schema.Boolean,
-  active: Schema.Boolean,
-  fieldRevs: SharedFieldRevsSchema,
-  rev: Schema.Finite,
-  createdBy: Schema.String,
-  createdOpId: Schema.String,
-  createdRev: Schema.Finite,
-  lastRetrievalOpId: Schema.optionalKey(Schema.String),
-  lastRetrievalBy: Schema.optionalKey(Schema.String),
-  lastRetrievalRev: Schema.optionalKey(Schema.Finite),
-  lastMoveId: Schema.optionalKey(Schema.String),
-  lastMoveOpId: Schema.optionalKey(Schema.String),
-  lastMoveBy: Schema.optionalKey(Schema.String),
-  lastMoveRev: Schema.optionalKey(Schema.Finite),
-  updatedBy: Schema.String
-});
+const isGear = (v: unknown): v is SharedGearRecord =>
+  isRec(v) &&
+  isStr(v.gearId) &&
+  isOpt(v.code, isStr) &&
+  isOpt(v.codeKey, isStr) &&
+  isKind(v.kind) &&
+  isNum(v.number) &&
+  isBool(v.inRoster) &&
+  isBool(v.deleted) &&
+  isNum(v.kindRev) &&
+  isNum(v.rev) &&
+  isStr(v.updatedBy);
 
-const EditDropPatchSchema = Schema.Struct({
-  label: Schema.optionalKey(Schema.String),
-  bait: Schema.optionalKey(Schema.String),
-  depthFt: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
-  notes: Schema.optionalKey(Schema.String),
-  catch: Schema.optionalKey(Schema.NullOr(Catch))
-});
+const isDrop = (v: unknown): v is SharedDropRecord =>
+  isRec(v) &&
+  isStr(v.dropId) &&
+  isStr(v.gearId) &&
+  isNum(v.placedAt) &&
+  isNullOr(v.position, isPos) &&
+  isNoPos(v.noPosition) &&
+  isStr(v.label) &&
+  isStr(v.bait) &&
+  isNullOr(v.depthFt, isNum) &&
+  isStr(v.notes) &&
+  isOpt(v.liftId, isStr) &&
+  isOpt(v.liftedAt, isNum) &&
+  isNullOr(v.collectedAt, isNum) &&
+  isNullOr(v.catch, isCatchVal) &&
+  (v.undoneLiftIds === undefined || isArr(v.undoneLiftIds, isStr)) &&
+  (v.moves === undefined || isArr(v.moves, isMove)) &&
+  isBool(v.deleted) &&
+  isBool(v.active) &&
+  isFieldRevs(v.fieldRevs) &&
+  isNum(v.rev) &&
+  isStr(v.createdBy) &&
+  isStr(v.createdOpId) &&
+  isNum(v.createdRev) &&
+  isOpt(v.lastRetrievalOpId, isStr) &&
+  isOpt(v.lastRetrievalBy, isStr) &&
+  isOpt(v.lastRetrievalRev, isNum) &&
+  isOpt(v.lastMoveId, isStr) &&
+  isOpt(v.lastMoveOpId, isStr) &&
+  isOpt(v.lastMoveBy, isStr) &&
+  isOpt(v.lastMoveRev, isNum) &&
+  isStr(v.updatedBy);
 
-const EditDropBaseRevsSchema = Schema.Struct({
-  label: Schema.optionalKey(Schema.Finite),
-  bait: Schema.optionalKey(Schema.Finite),
-  depthFt: Schema.optionalKey(Schema.Finite),
-  notes: Schema.optionalKey(Schema.Finite),
-  catch: Schema.optionalKey(Schema.Finite)
-});
+const isEditPatch = (v: unknown): v is EditDropPatch =>
+  isRec(v) &&
+  isOpt(v.label, isStr) &&
+  isOpt(v.bait, isStr) &&
+  (v.depthFt === undefined || isNullOr(v.depthFt, isNum)) &&
+  isOpt(v.notes, isStr) &&
+  (v.catch === undefined || isNullOr(v.catch, isCatchVal));
 
-export const SharedOpSchema = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal('placeDrop'),
-    dropId: Schema.String,
-    gearId: Schema.String,
-    kind: KindSchema,
-    code: Schema.optionalKey(Schema.String),
-    expectedNumber: Schema.optionalKey(Schema.Finite),
-    placedAt: Schema.Finite,
-    position: Schema.NullOr(PositionSchema),
-    noPosition: NoPositionSchema,
-    label: Schema.String,
-    bait: Schema.String,
-    depthFt: Schema.NullOr(Schema.Finite),
-    notes: Schema.String
-  }),
-  Schema.Struct({
-    type: Schema.Literal('editDrop'),
-    dropId: Schema.String,
-    patch: EditDropPatchSchema,
-    baseFieldRevs: EditDropBaseRevsSchema
-  }),
-  Schema.Struct({
-    type: Schema.Literal('changeKind'),
-    dropId: Schema.String,
-    kind: KindSchema,
-    expectedKindRev: Schema.Finite
-  }),
-  Schema.Struct({
-    type: Schema.Literal('reassignDrop'),
-    dropId: Schema.String,
-    targetCode: Schema.String,
-    swapDropId: Schema.NullOr(Schema.String),
-    newGearId: Schema.optionalKey(Schema.String)
-  }),
-  Schema.Struct({
-    type: Schema.Literal('collectDrop'),
-    dropId: Schema.String,
-    at: Schema.Finite
-  }),
-  Schema.Struct({
-    type: Schema.Literal('bringAboard'),
-    dropId: Schema.String,
-    liftId: Schema.String,
-    at: Schema.Finite
-  }),
-  Schema.Struct({
-    type: Schema.Literal('moveDrop'),
-    dropId: Schema.String,
-    moveId: Schema.String,
-    at: Schema.Finite,
-    position: PositionSchema
-  }),
-  Schema.Struct({
-    type: Schema.Literal('deleteDrop'),
-    dropId: Schema.String
-  }),
-  Schema.Struct({
-    type: Schema.Literal('restoreDrop'),
-    dropId: Schema.String
-  }),
-  Schema.Struct({
-    type: Schema.Literal('undoDrop'),
-    dropId: Schema.String,
-    originalOpId: Schema.String
-  }),
-  Schema.Struct({
-    type: Schema.Literal('undoRetrieval'),
-    dropId: Schema.String,
-    originalOpId: Schema.String
-  }),
-  Schema.Struct({
-    type: Schema.Literal('undoMove'),
-    dropId: Schema.String,
-    originalOpId: Schema.String,
-    moveId: Schema.String
-  }),
-  Schema.Struct({
-    type: Schema.Literal('upsertRosterGear'),
-    gearId: Schema.String,
-    code: Schema.String,
-    kind: KindSchema
-  }),
-  Schema.Struct({
-    type: Schema.Literal('renameRosterGear'),
-    gearId: Schema.String,
-    code: Schema.String,
-    kind: Schema.optionalKey(KindSchema),
-    expectedRev: Schema.optionalKey(Schema.Finite)
-  }),
-  Schema.Struct({
-    type: Schema.Literal('removeRosterGear'),
-    gearId: Schema.String
-  }),
-  Schema.Struct({
-    type: Schema.Literal('endSession'),
-    endedAt: Schema.Finite
-  })
-]);
+const isEditBaseRevs = (v: unknown): v is EditDropBaseRevs =>
+  isRec(v) &&
+  isOpt(v.label, isNum) &&
+  isOpt(v.bait, isNum) &&
+  isOpt(v.depthFt, isNum) &&
+  isOpt(v.notes, isNum) &&
+  isOpt(v.catch, isNum);
 
-export const SharedRemoteOpSchema = Schema.Struct({
-  rev: Schema.Finite,
-  opId: Schema.String,
-  actorId: Schema.String,
-  op: SharedOpSchema
-});
+const isOp = (v: unknown): v is SharedOp => {
+  if (!isRec(v) || !isStr(v.type)) return false;
+  switch (v.type) {
+    case 'placeDrop':
+      return (
+        isStr(v.dropId) &&
+        isStr(v.gearId) &&
+        isKind(v.kind) &&
+        isOpt(v.code, isStr) &&
+        isOpt(v.expectedNumber, isNum) &&
+        isNum(v.placedAt) &&
+        isNullOr(v.position, isPos) &&
+        isNoPos(v.noPosition) &&
+        isStr(v.label) &&
+        isStr(v.bait) &&
+        isNullOr(v.depthFt, isNum) &&
+        isStr(v.notes)
+      );
+    case 'editDrop':
+      return (
+        isStr(v.dropId) &&
+        isEditPatch(v.patch) &&
+        isEditBaseRevs(v.baseFieldRevs)
+      );
+    case 'changeKind':
+      return isStr(v.dropId) && isKind(v.kind) && isNum(v.expectedKindRev);
+    case 'reassignDrop':
+      return (
+        isStr(v.dropId) &&
+        isStr(v.targetCode) &&
+        isNullOr(v.swapDropId, isStr) &&
+        isOpt(v.newGearId, isStr)
+      );
+    case 'collectDrop':
+      return isStr(v.dropId) && isNum(v.at);
+    case 'bringAboard':
+      return isStr(v.dropId) && isStr(v.liftId) && isNum(v.at);
+    case 'moveDrop':
+      return (
+        isStr(v.dropId) && isStr(v.moveId) && isNum(v.at) && isPos(v.position)
+      );
+    case 'deleteDrop':
+    case 'restoreDrop':
+      return isStr(v.dropId);
+    case 'undoDrop':
+    case 'undoRetrieval':
+      return isStr(v.dropId) && isStr(v.originalOpId);
+    case 'undoMove':
+      return isStr(v.dropId) && isStr(v.originalOpId) && isStr(v.moveId);
+    case 'upsertRosterGear':
+      return isStr(v.gearId) && isStr(v.code) && isKind(v.kind);
+    case 'renameRosterGear':
+      return (
+        isStr(v.gearId) &&
+        isStr(v.code) &&
+        isOpt(v.kind, isKind) &&
+        isOpt(v.expectedRev, isNum)
+      );
+    case 'removeRosterGear':
+      return isStr(v.gearId);
+    case 'endSession':
+      return isNum(v.endedAt);
+    default:
+      return false;
+  }
+};
 
-export const SharedOpResultSchema = Schema.Union([
-  Schema.Struct({
-    opId: Schema.String,
-    kind: Schema.Literal('ok'),
-    rev: Schema.Finite,
-    dropId: Schema.optionalKey(Schema.String),
-    gearId: Schema.optionalKey(Schema.String),
-    number: Schema.optionalKey(Schema.Finite),
-    renumbered: Schema.optionalKey(Schema.Boolean),
-    detached: Schema.optionalKey(Schema.Boolean),
-    noop: Schema.optionalKey(Schema.Boolean)
-  }),
-  Schema.Struct({
-    opId: Schema.String,
-    kind: Schema.Literal('conflict'),
-    conflictedFields: Schema.Array(Schema.String),
-    serverDrop: Schema.optionalKey(SharedDropSchema),
-    serverGear: Schema.optionalKey(SharedGearSchema)
-  }),
-  Schema.Struct({
-    opId: Schema.String,
-    kind: Schema.Literal('deleted'),
-    serverDrop: Schema.optionalKey(SharedDropSchema),
-    serverGear: Schema.optionalKey(SharedGearSchema)
-  }),
-  Schema.Struct({ opId: Schema.String, kind: Schema.Literal('changed') }),
-  Schema.Struct({ opId: Schema.String, kind: Schema.Literal('not-found') }),
-  Schema.Struct({ opId: Schema.String, kind: Schema.Literal('ended') }),
-  Schema.Struct({
-    opId: Schema.String,
-    kind: Schema.Literal('invalid'),
-    reason: Schema.String
-  }),
-  Schema.Struct({
-    opId: Schema.String,
-    kind: Schema.Literal('dependency-failed'),
-    failedOpId: Schema.String
-  })
-]);
+export const isSharedRemoteOp = (v: unknown): v is SharedRemoteOp =>
+  isRec(v) && isNum(v.rev) && isStr(v.opId) && isStr(v.actorId) && isOp(v.op);
 
-export const SharedMemberSchema = Schema.Struct({
-  userId: Schema.String,
-  displayName: Schema.String,
-  role: RoleSchema,
-  joinedAt: Schema.Finite
-});
+const isOpResult = (v: unknown): v is SharedOpResult => {
+  if (!isRec(v) || !isStr(v.opId) || !isStr(v.kind)) return false;
+  switch (v.kind) {
+    case 'ok':
+      return (
+        isNum(v.rev) &&
+        isOpt(v.dropId, isStr) &&
+        isOpt(v.gearId, isStr) &&
+        isOpt(v.number, isNum) &&
+        isOpt(v.renumbered, isBool) &&
+        isOpt(v.detached, isBool) &&
+        isOpt(v.noop, isBool)
+      );
+    case 'conflict':
+      return (
+        isArr(v.conflictedFields, isStr) &&
+        isOpt(v.serverDrop, isDrop) &&
+        isOpt(v.serverGear, isGear)
+      );
+    case 'deleted':
+      return isOpt(v.serverDrop, isDrop) && isOpt(v.serverGear, isGear);
+    case 'changed':
+    case 'not-found':
+    case 'ended':
+      return true;
+    case 'invalid':
+      return isStr(v.reason);
+    case 'dependency-failed':
+      return isStr(v.failedOpId);
+    default:
+      return false;
+  }
+};
 
-export const SharedSnapshotSessionSchema = Schema.Struct({
-  sessionId: Schema.String,
-  hostUserId: Schema.String,
-  startedAt: Schema.Finite,
-  endedAt: Schema.NullOr(Schema.Finite),
-  rev: Schema.Finite,
-  memberRev: Schema.Finite,
-  rosterRev: Schema.Finite,
-  inviteCode: Schema.String,
-  inviteExpiresAt: Schema.Finite,
-  nextPot: Schema.Finite,
-  nextNet: Schema.Finite,
-  approxBytes: Schema.Finite,
-  role: RoleSchema,
-  membershipGen: Schema.Finite,
-  displayName: Schema.String
-});
+export const isSharedMember = (v: unknown): v is SharedMember =>
+  isRec(v) &&
+  isStr(v.userId) &&
+  isStr(v.displayName) &&
+  isRole(v.role) &&
+  isNum(v.joinedAt);
 
-export const SharedSnapshotOkSchema = Schema.Struct({
-  kind: Schema.Literal('ok'),
-  session: SharedSnapshotSessionSchema,
-  gear: Schema.Array(SharedGearSchema),
-  drops: Schema.Array(SharedDropSchema),
-  nextCursor: Schema.NullOr(Schema.String),
-  hasMore: Schema.Boolean
-});
+const isSnapshotSession = (v: unknown): v is SharedSnapshotSession =>
+  isRec(v) &&
+  isStr(v.sessionId) &&
+  isStr(v.hostUserId) &&
+  isNum(v.startedAt) &&
+  isNullOr(v.endedAt, isNum) &&
+  isNum(v.rev) &&
+  isNum(v.memberRev) &&
+  isNum(v.rosterRev) &&
+  isStr(v.inviteCode) &&
+  isNum(v.inviteExpiresAt) &&
+  isNum(v.nextPot) &&
+  isNum(v.nextNet) &&
+  isNum(v.approxBytes) &&
+  isRole(v.role) &&
+  isNum(v.membershipGen) &&
+  isStr(v.displayName);
 
-export const SharedSnapshotPageSchema = Schema.Union([
-  SharedSnapshotOkSchema,
-  Schema.Struct({ kind: Schema.Literal('stale'), rev: Schema.Finite }),
-  Schema.Struct({ kind: Schema.Literal('expired') }),
-  Schema.Struct({ kind: Schema.Literal('removed') }),
-  Schema.Struct({ kind: Schema.Literal('left') }),
-  Schema.Struct({ kind: Schema.Literal('not-found') }),
-  Schema.Struct({ kind: Schema.Literal('unauthenticated') })
-]);
+export const isSharedSnapshotOk = (v: unknown): v is SharedSnapshotOk =>
+  isRec(v) &&
+  v.kind === 'ok' &&
+  isSnapshotSession(v.session) &&
+  isArr(v.gear, isGear) &&
+  isArr(v.drops, isDrop) &&
+  isNullOr(v.nextCursor, isStr) &&
+  isBool(v.hasMore);
 
-export const SharedHeadSchema = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal('ok'),
-    sessionId: Schema.String,
-    rev: Schema.Finite,
-    memberRev: Schema.Finite,
-    rosterRev: Schema.Finite,
-    endedAt: Schema.NullOr(Schema.Finite),
-    memberCount: Schema.Finite,
-    role: RoleSchema,
-    membershipGen: Schema.Finite,
-    inviteCode: Schema.String,
-    inviteExpiresAt: Schema.Finite,
-    latestOp: Schema.NullOr(SharedRemoteOpSchema)
-  }),
-  Schema.Struct({ kind: Schema.Literal('removed') }),
-  Schema.Struct({ kind: Schema.Literal('left') }),
-  Schema.Struct({ kind: Schema.Literal('not-found') }),
-  Schema.Struct({ kind: Schema.Literal('unauthenticated') })
-]);
+const isSessionMeta = (v: unknown): v is SharedSessionMeta =>
+  isRec(v) &&
+  isStr(v.sessionId) &&
+  isStr(v.hostUserId) &&
+  isNum(v.startedAt) &&
+  isNullOr(v.endedAt, isNum) &&
+  isNum(v.rev) &&
+  isNum(v.memberRev) &&
+  isNum(v.rosterRev) &&
+  isStr(v.inviteCode) &&
+  isNum(v.inviteExpiresAt) &&
+  isRole(v.role) &&
+  isNum(v.membershipGen) &&
+  isStr(v.displayName) &&
+  isNum(v.memberCount);
 
-export const SharedApplyResultSchema = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal('ok'),
-    rev: Schema.Finite,
-    results: Schema.Array(SharedOpResultSchema)
-  }),
-  Schema.Struct({ kind: Schema.Literal('ended'), rev: Schema.Finite }),
-  Schema.Struct({
-    kind: Schema.Literal('stale-membership'),
-    membershipGen: Schema.Finite
-  }),
-  Schema.Struct({ kind: Schema.Literal('removed') }),
-  Schema.Struct({ kind: Schema.Literal('left') }),
-  Schema.Struct({ kind: Schema.Literal('not-found') }),
-  Schema.Struct({ kind: Schema.Literal('invalid'), reason: Schema.String }),
-  Schema.Struct({ kind: Schema.Literal('unauthenticated') })
-]);
+const isConfirmed = (v: unknown): v is SharedConfirmedState =>
+  isRec(v) &&
+  isStr(v.sessionId) &&
+  isStr(v.hostUserId) &&
+  isNum(v.startedAt) &&
+  isNullOr(v.endedAt, isNum) &&
+  isNum(v.rev) &&
+  isNum(v.rosterRev) &&
+  isNum(v.nextPot) &&
+  isNum(v.nextNet) &&
+  isNum(v.dropCount) &&
+  isNum(v.totalDrops) &&
+  isNum(v.totalGear) &&
+  isNum(v.approxBytes) &&
+  isRecordOf(v.gear, isGear) &&
+  isRecordOf(v.drops, isDrop);
 
-const SharedSessionMetaSchema = Schema.Struct({
-  sessionId: Schema.String,
-  hostUserId: Schema.String,
-  startedAt: Schema.Finite,
-  endedAt: Schema.NullOr(Schema.Finite),
-  rev: Schema.Finite,
-  memberRev: Schema.Finite,
-  rosterRev: Schema.Finite,
-  inviteCode: Schema.String,
-  inviteExpiresAt: Schema.Finite,
-  role: RoleSchema,
-  membershipGen: Schema.Finite,
-  displayName: Schema.String,
-  memberCount: Schema.Finite
-});
+const isOutboxOp = (v: unknown): v is SharedOutboxOp =>
+  isRec(v) &&
+  isStr(v.opId) &&
+  isStr(v.owner) &&
+  isStr(v.sessionId) &&
+  isNum(v.membershipGen) &&
+  isOp(v.op) &&
+  isNum(v.createdAt) &&
+  isOpt(v.ackedRev, isNum) &&
+  isOpt(v.supersededAtRev, isNum);
 
-const SharedConfirmedStateSchema = Schema.Struct({
-  sessionId: Schema.String,
-  hostUserId: Schema.String,
-  startedAt: Schema.Finite,
-  endedAt: Schema.NullOr(Schema.Finite),
-  rev: Schema.Finite,
-  rosterRev: Schema.Finite,
-  nextPot: Schema.Finite,
-  nextNet: Schema.Finite,
-  dropCount: Schema.Finite,
-  totalDrops: Schema.Finite,
-  totalGear: Schema.Finite,
-  approxBytes: Schema.Finite,
-  gear: Schema.Record(Schema.String, SharedGearSchema),
-  drops: Schema.Record(Schema.String, SharedDropSchema)
-});
+const isConflict = (v: unknown): v is SharedConflict =>
+  isRec(v) &&
+  isStr(v.id) &&
+  isStr(v.owner) &&
+  isStr(v.sessionId) &&
+  isStr(v.opId) &&
+  isOpt(v.dropId, isStr) &&
+  isOpt(v.gearId, isStr) &&
+  isOp(v.op) &&
+  isOpt(v.localPatch, isEditPatch) &&
+  isArr(v.conflictedFields, isStr) &&
+  isOpt(v.serverDrop, isDrop) &&
+  isOpt(v.serverGear, isGear) &&
+  isNum(v.createdAt);
 
-const SharedOutboxOpSchema = Schema.Struct({
-  opId: Schema.String,
-  owner: Schema.String,
-  sessionId: Schema.String,
-  membershipGen: Schema.Finite,
-  op: SharedOpSchema,
-  createdAt: Schema.Finite,
-  ackedRev: Schema.optionalKey(Schema.Finite),
-  supersededAtRev: Schema.optionalKey(Schema.Finite)
-});
-
-const SharedConflictSchema = Schema.Struct({
-  id: Schema.String,
-  owner: Schema.String,
-  sessionId: Schema.String,
-  opId: Schema.String,
-  dropId: Schema.optionalKey(Schema.String),
-  gearId: Schema.optionalKey(Schema.String),
-  op: SharedOpSchema,
-  localPatch: Schema.optionalKey(EditDropPatchSchema),
-  conflictedFields: Schema.Array(Schema.String),
-  serverDrop: Schema.optionalKey(SharedDropSchema),
-  serverGear: Schema.optionalKey(SharedGearSchema),
-  createdAt: Schema.Finite
-});
-
-const SharedRecoveryReasonSchema = Schema.Literals([
+const RECOVERY_REASONS = new Set([
   'ended',
   'left',
   'removed',
@@ -926,48 +817,130 @@ const SharedRecoveryReasonSchema = Schema.Literals([
   'rejected'
 ]);
 
-const SharedRecoveryItemSchema = Schema.Struct({
-  id: Schema.String,
-  owner: Schema.String,
-  sessionId: Schema.String,
-  reason: SharedRecoveryReasonSchema,
-  opId: Schema.String,
-  op: SharedOpSchema,
-  detail: Schema.optionalKey(Schema.String),
-  createdAt: Schema.Finite
-});
+const isRecovery = (v: unknown): v is SharedRecoveryItem =>
+  isRec(v) &&
+  isStr(v.id) &&
+  isStr(v.owner) &&
+  isStr(v.sessionId) &&
+  isStr(v.reason) &&
+  RECOVERY_REASONS.has(v.reason) &&
+  isStr(v.opId) &&
+  isOp(v.op) &&
+  isOpt(v.detail, isStr) &&
+  isNum(v.createdAt);
 
-const SharedTransitionIntentSchema = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal('promote'),
-    owner: Schema.String,
-    opId: Schema.String,
-    sessionId: Schema.String,
-    sourceSoloTripId: Schema.NullOr(Schema.String),
-    createdAt: Schema.Finite
-  }),
-  Schema.Struct({
-    kind: Schema.Literal('join'),
-    owner: Schema.String,
-    sessionId: Schema.String,
-    endSoloTripId: Schema.NullOr(Schema.String),
-    replaceSessionId: Schema.NullOr(Schema.String),
-    createdAt: Schema.Finite
-  })
-]);
+const isTransition = (v: unknown): v is SharedTransitionIntent => {
+  if (
+    !isRec(v) ||
+    !isStr(v.owner) ||
+    !isStr(v.sessionId) ||
+    !isNum(v.createdAt)
+  )
+    return false;
+  if (v.kind === 'promote') {
+    return isStr(v.opId) && isNullOr(v.sourceSoloTripId, isStr);
+  }
+  if (v.kind === 'join') {
+    return (
+      isNullOr(v.endSoloTripId, isStr) && isNullOr(v.replaceSessionId, isStr)
+    );
+  }
+  return false;
+};
 
-export const SharedLocalStateSchema = Schema.Struct({
-  owner: Schema.NullOr(Schema.String),
-  session: Schema.NullOr(SharedSessionMetaSchema),
-  confirmed: Schema.NullOr(SharedConfirmedStateSchema),
-  outbox: Schema.Array(SharedOutboxOpSchema),
-  pendingTransition: Schema.NullOr(SharedTransitionIntentSchema),
-  conflicts: Schema.Array(SharedConflictSchema),
-  recovery: Schema.Array(SharedRecoveryItemSchema),
-  archivedByOwner: Schema.Record(Schema.String, Schema.Array(Schema.String)),
-  ownedArchives: Schema.Record(Schema.String, Schema.Array(Schema.String))
-});
+const isStrArr = (v: unknown): v is string[] => isArr(v, isStr);
 
-export const decodeSharedLocalState = Schema.decodeUnknownResult(
-  SharedLocalStateSchema
-);
+const isLocalState = (v: unknown): v is SharedLocalState =>
+  isRec(v) &&
+  isNullOr(v.owner, isStr) &&
+  isNullOr(v.session, isSessionMeta) &&
+  isNullOr(v.confirmed, isConfirmed) &&
+  isArr(v.outbox, isOutboxOp) &&
+  isNullOr(v.pendingTransition, isTransition) &&
+  isArr(v.conflicts, isConflict) &&
+  isArr(v.recovery, isRecovery) &&
+  isRecordOf(v.archivedByOwner, isStrArr) &&
+  isRecordOf(v.ownedArchives, isStrArr);
+
+export const decodeSharedLocalState = (
+  raw: unknown
+): Result.Result<SharedLocalState, string> =>
+  isLocalState(raw) ? Result.succeed(raw) : Result.fail('invalid-shared-state');
+
+export const decodeSharedHead = (
+  raw: unknown
+): Result.Result<SharedHead, string> => {
+  if (!isRec(raw) || !isStr(raw.kind)) return Result.fail('invalid-head');
+  if (
+    raw.kind === 'removed' ||
+    raw.kind === 'left' ||
+    raw.kind === 'not-found' ||
+    raw.kind === 'unauthenticated'
+  ) {
+    return Result.succeed(raw as SharedHead);
+  }
+  if (
+    raw.kind === 'ok' &&
+    isStr(raw.sessionId) &&
+    isNum(raw.rev) &&
+    isNum(raw.memberRev) &&
+    isNum(raw.rosterRev) &&
+    isNullOr(raw.endedAt, isNum) &&
+    isNum(raw.memberCount) &&
+    isRole(raw.role) &&
+    isNum(raw.membershipGen) &&
+    isStr(raw.inviteCode) &&
+    isNum(raw.inviteExpiresAt) &&
+    isNullOr(raw.latestOp, isSharedRemoteOp)
+  ) {
+    return Result.succeed(raw as SharedHead);
+  }
+  return Result.fail('invalid-head');
+};
+
+export const decodeSharedSnapshotPage = (
+  raw: unknown
+): Result.Result<SharedSnapshotPage, string> => {
+  if (!isRec(raw) || !isStr(raw.kind)) return Result.fail('invalid-snapshot');
+  if (isSharedSnapshotOk(raw)) return Result.succeed(raw);
+  if (raw.kind === 'stale' && isNum(raw.rev)) {
+    return Result.succeed(raw as SharedSnapshotPage);
+  }
+  if (
+    raw.kind === 'expired' ||
+    raw.kind === 'removed' ||
+    raw.kind === 'left' ||
+    raw.kind === 'not-found' ||
+    raw.kind === 'unauthenticated'
+  ) {
+    return Result.succeed(raw as SharedSnapshotPage);
+  }
+  return Result.fail('invalid-snapshot');
+};
+
+export const decodeSharedApplyResult = (
+  raw: unknown
+): Result.Result<SharedApplyResult, string> => {
+  if (!isRec(raw) || !isStr(raw.kind)) return Result.fail('invalid-apply');
+  if (raw.kind === 'ok' && isNum(raw.rev) && isArr(raw.results, isOpResult)) {
+    return Result.succeed(raw as SharedApplyResult);
+  }
+  if (raw.kind === 'ended' && isNum(raw.rev)) {
+    return Result.succeed(raw as SharedApplyResult);
+  }
+  if (raw.kind === 'stale-membership' && isNum(raw.membershipGen)) {
+    return Result.succeed(raw as SharedApplyResult);
+  }
+  if (raw.kind === 'invalid' && isStr(raw.reason)) {
+    return Result.succeed(raw as SharedApplyResult);
+  }
+  if (
+    raw.kind === 'removed' ||
+    raw.kind === 'left' ||
+    raw.kind === 'not-found' ||
+    raw.kind === 'unauthenticated'
+  ) {
+    return Result.succeed(raw as SharedApplyResult);
+  }
+  return Result.fail('invalid-apply');
+};

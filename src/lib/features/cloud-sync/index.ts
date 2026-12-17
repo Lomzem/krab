@@ -11,36 +11,35 @@ export {
   savePendingJoin,
   type PendingJoin
 } from './pending-join';
-export {
-  fetchFullSnapshot,
-  liveConvexTransport,
-  type CreateSessionResponse,
-  type EndSessionResponse,
-  type FullSnapshotResult,
-  type InitialRosterEntry,
-  type InviteUpdateResponse,
-  type JoinSessionResponse,
-  type LeaveSessionResponse,
-  type ListActiveSessionResponse,
-  type PreviewInviteResponse,
-  type PullOpsResponse,
-  type SharedConnectionState,
-  type SharedTransport,
-  type UpdateDisplayNameResponse,
-  type WatchMembersResponse
-} from './live-convex';
-export {
+export type {
+  CreateSessionResponse,
+  EndSessionResponse,
+  FullSnapshotResult,
+  InitialRosterEntry,
+  InviteUpdateResponse,
+  JoinSessionResponse,
+  LeaveSessionResponse,
+  ListActiveSessionResponse,
+  PreviewInviteResponse,
+  PullOpsResponse,
+  SharedConnectionState,
+  SharedTransport,
+  UpdateDisplayNameResponse,
+  WatchMembersResponse
+} from './shared-transport';
+export { loadSharedController } from './shared-loader';
+export type {
+  CreateSharedOutcome,
+  EndSharedOutcome,
+  JoinSharedOutcome,
+  LeaveSharedOutcome,
+  PreviewSharedOutcome,
+  ReapplyConflictOutcome,
+  SharedAuthSource,
+  SharedControllerDeps,
+  SharedLockRequest,
+  SharedRemoteEvent,
   SharedSessionController,
-  type CreateSharedOutcome,
-  type EndSharedOutcome,
-  type JoinSharedOutcome,
-  type LeaveSharedOutcome,
-  type PreviewSharedOutcome,
-  type ReapplyConflictOutcome,
-  type SharedAuthSource,
-  type SharedControllerDeps,
-  type SharedLockRequest,
-  type SharedRemoteEvent,
-  type SharedStatus,
-  type SignOutSharedOutcome
+  SharedStatus,
+  SignOutSharedOutcome
 } from './shared-controller.svelte';

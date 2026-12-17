@@ -1,7 +1,7 @@
 import { gearCodeKey } from './gear';
+import { normalizeInviteCode, sanitizeDisplayName } from './shared-projection';
 import {
   EDITABLE_FIELDS,
-  INVITE_ALPHABET,
   SESSION_BASE_BYTES,
   SHARED_LIMITS,
   ZERO_FIELD_REVS,
@@ -47,35 +47,7 @@ import type {
   Trip
 } from './types';
 
-export const normalizeInviteCode = (raw: string): string | null => {
-  const cleaned = raw.replaceAll(/[\s-]+/g, '').toUpperCase();
-  if (cleaned.length !== SHARED_LIMITS.inviteCodeLength) return null;
-  for (let i = 0; i < cleaned.length; i += 1) {
-    if (!INVITE_ALPHABET.includes(cleaned.charAt(i))) return null;
-  }
-  return cleaned;
-};
-
-const hasControlChar = (value: string): boolean => {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-};
-
-export const sanitizeDisplayName = (raw: string): string | null => {
-  const trimmed = raw.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > SHARED_LIMITS.maxDisplayNameChars ||
-    trimmed.includes('@') ||
-    hasControlChar(trimmed)
-  ) {
-    return null;
-  }
-  return trimmed;
-};
+export { normalizeInviteCode, sanitizeDisplayName };
 
 export const utf8ByteLength = (text: string): number => {
   let bytes = 0;
