@@ -7,25 +7,13 @@ import { findDrop, gearName, type DropCommand } from './rules';
 import {
   applySharedOp,
   buildConfirmedState,
-  dropRecordBytes,
   entityKeysOf,
   estimateSessionBytes,
-  firstPlacedAtOf,
-  gearRecordBytes,
-  isDropActive,
   isValidCatch,
-  isValidDepth,
-  isValidId,
-  isValidLocated,
-  isValidMove,
-  isValidPosition,
-  isValidRetrievalState,
   projectSharedTrip,
   replaySharedState,
-  sameSharedOp,
   soakEndedAtOf,
-  stripSharedArchiveTrip,
-  utf8ByteLength
+  stripSharedArchiveTrip
 } from './shared-reducer';
 import { sharedTripStore, type SharedTripStore } from './shared-store';
 import {
@@ -240,25 +228,12 @@ export type SharedTripRuntime = {
   readonly isSharedSnapshotOk: typeof isSharedSnapshotOk;
   readonly applySharedOp: typeof applySharedOp;
   readonly buildConfirmedState: typeof buildConfirmedState;
-  readonly dropRecordBytes: typeof dropRecordBytes;
   readonly entityKeysOf: typeof entityKeysOf;
   readonly estimateSessionBytes: typeof estimateSessionBytes;
-  readonly firstPlacedAtOf: typeof firstPlacedAtOf;
-  readonly gearRecordBytes: typeof gearRecordBytes;
-  readonly isDropActive: typeof isDropActive;
   readonly isValidCatch: typeof isValidCatch;
-  readonly isValidDepth: typeof isValidDepth;
-  readonly isValidId: typeof isValidId;
-  readonly isValidLocated: typeof isValidLocated;
-  readonly isValidMove: typeof isValidMove;
-  readonly isValidPosition: typeof isValidPosition;
-  readonly isValidRetrievalState: typeof isValidRetrievalState;
   readonly projectSharedTrip: typeof projectSharedTrip;
   readonly replaySharedState: typeof replaySharedState;
-  readonly sameSharedOp: typeof sameSharedOp;
-  readonly soakEndedAtOf: typeof soakEndedAtOf;
   readonly stripSharedArchiveTrip: typeof stripSharedArchiveTrip;
-  readonly utf8ByteLength: typeof utf8ByteLength;
   readonly placeInShared: typeof placeInShared;
   readonly projectActive: typeof projectActive;
   readonly createSharedStore: (storage: TripStorage) => SharedTripStore;
@@ -274,25 +249,12 @@ export const sharedTripRuntime: SharedTripRuntime = {
   isSharedSnapshotOk,
   applySharedOp,
   buildConfirmedState,
-  dropRecordBytes,
   entityKeysOf,
   estimateSessionBytes,
-  firstPlacedAtOf,
-  gearRecordBytes,
-  isDropActive,
   isValidCatch,
-  isValidDepth,
-  isValidId,
-  isValidLocated,
-  isValidMove,
-  isValidPosition,
-  isValidRetrievalState,
   projectSharedTrip,
   replaySharedState,
-  sameSharedOp,
-  soakEndedAtOf,
   stripSharedArchiveTrip,
-  utf8ByteLength,
   placeInShared,
   projectActive,
   createSharedStore: sharedTripStore

@@ -49,7 +49,7 @@ import type {
 
 export { normalizeInviteCode, sanitizeDisplayName };
 
-export const utf8ByteLength = (text: string): number => {
+const utf8ByteLength = (text: string): number => {
   let bytes = 0;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
@@ -66,10 +66,10 @@ export const utf8ByteLength = (text: string): number => {
   return bytes;
 };
 
-export const gearRecordBytes = (gear: SharedGearRecord): number =>
+const gearRecordBytes = (gear: SharedGearRecord): number =>
   utf8ByteLength(JSON.stringify(gear)) + 1;
 
-export const dropRecordBytes = (drop: SharedDropRecord): number =>
+const dropRecordBytes = (drop: SharedDropRecord): number =>
   utf8ByteLength(JSON.stringify(drop)) + 1;
 
 const definedGear = (state: SharedConfirmedState): SharedGearRecord[] =>
@@ -89,27 +89,10 @@ export const estimateSessionBytes = (state: SharedConfirmedState): number => {
   return total;
 };
 
-const canonicalize = (value: unknown): string => {
-  if (value === null) return 'null';
-  if (typeof value === 'number')
-    return Object.is(value, -0) ? '0' : JSON.stringify(value);
-  if (typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value))
-    return `[${value.map((item) => canonicalize(item)).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, entry]) => entry !== undefined)
-    .toSorted(([a], [b]) => a.localeCompare(b))
-    .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalize(entry)}`);
-  return `{${entries.join(',')}}`;
-};
-
-export const sameSharedOp = (a: SharedOp, b: SharedOp): boolean =>
-  canonicalize(a) === canonicalize(b);
-
-export const isValidId = (value: string): boolean =>
+const isValidId = (value: string): boolean =>
   value.length > 0 && value.length <= SHARED_LIMITS.maxIdChars;
 
-export const isValidClientId = (value: string): boolean =>
+const isValidClientId = (value: string): boolean =>
   isValidId(value) && !value.includes(':');
 
 const isFiniteNum = (value: number): boolean => Number.isFinite(value);
@@ -117,7 +100,7 @@ const isFiniteNum = (value: number): boolean => Number.isFinite(value);
 const isNonNegInt = (value: number): boolean =>
   Number.isInteger(value) && value >= 0;
 
-export const isValidPosition = (position: Position): boolean =>
+const isValidPosition = (position: Position): boolean =>
   isFiniteNum(position.lat) &&
   position.lat >= -90 &&
   position.lat <= 90 &&
@@ -127,7 +110,7 @@ export const isValidPosition = (position: Position): boolean =>
   isFiniteNum(position.accuracyM) &&
   position.accuracyM >= 0;
 
-export const isValidLocated = (
+const isValidLocated = (
   position: Position | null,
   noPosition: SharedNoPosition
 ): boolean => {
@@ -140,7 +123,7 @@ export const isValidLocated = (
   );
 };
 
-export const isValidDepth = (depthFt: number | null): boolean =>
+const isValidDepth = (depthFt: number | null): boolean =>
   depthFt === null || (isFiniteNum(depthFt) && depthFt >= 0);
 
 const isValidSpeciesCatch = (species: SpeciesCatch): boolean =>
@@ -153,52 +136,14 @@ export const isValidCatch = (value: Catch | null): boolean =>
     (value.unspecified === undefined ||
       isValidSpeciesCatch(value.unspecified)));
 
-export const isValidMove = (move: SharedMove): boolean =>
-  isValidId(move.moveId) &&
-  isFiniteNum(move.placedAt) &&
-  isValidLocated(move.position, move.noPosition) &&
-  (move.bait === undefined || move.bait.length <= SHARED_LIMITS.maxBaitChars) &&
-  (move.depthFt === undefined || isValidDepth(move.depthFt));
-
-export const isValidRetrievalState = (drop: {
-  placedAt: number;
-  liftId?: string;
-  liftedAt?: number;
-  collectedAt: number | null;
-  catch: Catch | null;
-  undoneLiftIds?: readonly string[];
-}): boolean => {
-  if (!isFiniteNum(drop.placedAt)) return false;
-  if (drop.undoneLiftIds) {
-    if (drop.undoneLiftIds.length > SHARED_LIMITS.maxUndoneLiftIds)
-      return false;
-    if (drop.undoneLiftIds.some((id) => !isValidId(id))) return false;
-  }
-  if (!isValidCatch(drop.catch)) return false;
-  if (drop.liftedAt === undefined) {
-    if (drop.liftId !== undefined) return false;
-    if (drop.collectedAt === null) return drop.catch === null;
-    return isFiniteNum(drop.collectedAt) && drop.collectedAt >= drop.placedAt;
-  }
-  return (
-    drop.liftId !== undefined &&
-    isValidId(drop.liftId) &&
-    !drop.undoneLiftIds?.includes(drop.liftId) &&
-    isFiniteNum(drop.liftedAt) &&
-    drop.liftedAt >= drop.placedAt &&
-    drop.collectedAt === null &&
-    drop.catch === null
-  );
-};
-
-export const isDropActive = (drop: {
+const isDropActive = (drop: {
   deleted: boolean;
   liftedAt?: number;
   collectedAt: number | null;
 }): boolean =>
   !drop.deleted && drop.liftedAt === undefined && drop.collectedAt === null;
 
-export const firstPlacedAtOf = (drop: {
+const firstPlacedAtOf = (drop: {
   placedAt: number;
   moves?: readonly SharedMove[];
 }): number => drop.moves?.[0]?.placedAt ?? drop.placedAt;

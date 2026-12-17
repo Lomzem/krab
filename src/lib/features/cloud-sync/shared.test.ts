@@ -48,162 +48,12 @@ import {
   SharedSessionController,
   type SharedAuthSource
 } from './shared-controller.svelte';
+import { createFakeConvexDb, handlerOf } from './fake-convex-db';
 import { syncFailed } from './transport';
 
 const T0 = Date.UTC(2026, 7, 1, 14, 0, 0);
 const POS_A = { lat: 47.6101, lon: -122.4021, accuracyM: 5 };
 const POS_B = { lat: 47.6202, lon: -122.4122, accuracyM: 6 };
-
-type Value = string | number | boolean | null | object | undefined;
-type Row = { _id: string; _creationTime: number } & Record<string, Value>;
-type Condition = { field: string; op: 'eq' | 'gt' | 'lt'; value: Value };
-
-const INDEXES: Record<string, readonly string[]> = {
-  by_session: ['sessionId'],
-  by_invite: ['inviteCode'],
-  by_session_user: ['sessionId', 'userId'],
-  by_user_status: ['userId', 'status'],
-  by_session_gear: ['sessionId', 'gearId'],
-  by_session_code: ['sessionId', 'codeKey'],
-  by_session_drop: ['sessionId', 'dropId'],
-  by_session_gear_active: ['sessionId', 'gearId', 'active'],
-  by_session_rev: ['sessionId', 'rev'],
-  by_session_op: ['sessionId', 'opId'],
-  by_user: ['userId'],
-  by_prefix: ['codePrefix']
-};
-
-const stripUndefined = (doc: Record<string, Value>): Record<string, Value> => {
-  const cleaned: Record<string, Value> = {};
-  for (const [key, val] of Object.entries(doc)) {
-    if (val !== undefined) cleaned[key] = val;
-  }
-  return cleaned;
-};
-
-const compareVal = (a: Value, b: Value): number => {
-  if (a === b) return 0;
-  if (a === undefined) return -1;
-  if (b === undefined) return 1;
-  if (a === null) return -1;
-  if (b === null) return 1;
-  if (typeof a === 'boolean' && typeof b === 'boolean') {
-    return Number(a) - Number(b);
-  }
-  if (typeof a === 'number' && typeof b === 'number') return a - b;
-  if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : 1;
-  return 0;
-};
-
-const holds = (row: Row, { field, op, value }: Condition): boolean => {
-  if (op === 'eq') return row[field] === value;
-  const order = compareVal(row[field], value);
-  return op === 'gt' ? order > 0 : order < 0;
-};
-
-const createFakeDb = () => {
-  const tables = new Map<string, Row[]>();
-  let seq = 0;
-  const rowsOf = (table: string) => tables.get(table) ?? [];
-  const sorter = (index: string) => (a: Row, b: Row) => {
-    for (const field of INDEXES[index] ?? []) {
-      const diff = compareVal(a[field], b[field]);
-      if (diff !== 0) return diff;
-    }
-    return a._creationTime - b._creationTime;
-  };
-  const matching = (table: string, index: string, conditions: Condition[]) =>
-    rowsOf(table)
-      .filter((row) => conditions.every((cond) => holds(row, cond)))
-      .toSorted(sorter(index));
-  const query = (table: string) => ({
-    withIndex: (index: string, build: (q: unknown) => unknown) => {
-      const conditions: Condition[] = [];
-      const range = {
-        eq: (field: string, value: Value) => {
-          conditions.push({ field, op: 'eq', value });
-          return range;
-        },
-        gt: (field: string, value: Value) => {
-          conditions.push({ field, op: 'gt', value });
-          return range;
-        },
-        lt: (field: string, value: Value) => {
-          conditions.push({ field, op: 'lt', value });
-          return range;
-        }
-      };
-      build(range);
-      const found = () => matching(table, index, conditions);
-      return {
-        unique: () => Promise.resolve(found()[0] ?? null),
-        take: (count: number) => Promise.resolve(found().slice(0, count)),
-        collect: () => Promise.resolve(found())
-      };
-    }
-  });
-  const replaceRow = (table: string, id: string, next: Row | null) => {
-    tables.set(
-      table,
-      rowsOf(table).flatMap((row) => {
-        if (row._id !== id) return [row];
-        return next ? [next] : [];
-      })
-    );
-    return Promise.resolve();
-  };
-  const find = (table: string, id: string) =>
-    rowsOf(table).find((row) => row._id === id);
-
-  return {
-    rowsOf,
-    db: {
-      query,
-      insert: (table: string, document: Record<string, Value>) => {
-        seq += 1;
-        const row = {
-          ...stripUndefined(document),
-          _id: `${table}:${String(seq)}`,
-          _creationTime: seq
-        };
-        tables.set(table, [...rowsOf(table), row]);
-        return Promise.resolve(row._id);
-      },
-      replace: (table: string, id: string, document: Record<string, Value>) => {
-        const row = find(table, id);
-        return replaceRow(
-          table,
-          id,
-          row
-            ? {
-                ...stripUndefined(document),
-                _id: id,
-                _creationTime: row._creationTime
-              }
-            : null
-        );
-      },
-      patch: (table: string, id: string, value: Record<string, Value>) => {
-        const row = find(table, id);
-        if (!row) return Promise.resolve();
-        const merged: Record<string, Value> = { ...row };
-        for (const [key, val] of Object.entries(value)) {
-          merged[key] = val;
-        }
-        return replaceRow(table, id, {
-          ...stripUndefined(merged),
-          _id: id,
-          _creationTime: row._creationTime
-        });
-      },
-      delete: (table: string, id: string) => replaceRow(table, id, null)
-    }
-  };
-};
-
-type Handler = (ctx: unknown, args: unknown) => Promise<unknown>;
-const handlerOf = (fn: unknown): Handler =>
-  Reflect.get(fn as object, '_handler') as Handler;
 
 type HeadSub = {
   readonly userId: () => string | null;
@@ -221,7 +71,7 @@ type MembersSub = {
 };
 
 const createFakeServer = () => {
-  const store = createFakeDb();
+  const store = createFakeConvexDb();
   const headSubs = new Set<HeadSub>();
   const memberSubs = new Set<MembersSub>();
 

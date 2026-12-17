@@ -4,7 +4,6 @@ import {
   applySharedOp as serverApplySharedOp,
   entityKeysOf as serverEntityKeysOf,
   estimateSessionBytes as serverEstimateSessionBytes,
-  sameSharedOp as serverSameSharedOp,
   SESSION_BASE_BYTES,
   type SharedConfirmedState as ServerState
 } from '../../../../convex/sharedReducer';
@@ -24,7 +23,6 @@ const {
   entityKeysOf: clientEntityKeysOf,
   estimateSessionBytes: clientEstimateSessionBytes,
   projectSharedTrip,
-  sameSharedOp: clientSameSharedOp,
   stripSharedArchiveTrip
 } = await loadSharedRuntime();
 
@@ -361,7 +359,6 @@ it('matches convex/sharedReducer.ts identically across 500 randomized op sequenc
       totalOps += 1;
 
       expect(clientEntityKeysOf(op)).toEqual(serverEntityKeysOf(op));
-      expect(clientSameSharedOp(op, op)).toBe(serverSameSharedOp(op, op));
 
       const clientOutcome = clientApplySharedOp(clientState, op, meta);
       const serverOutcome = serverApplySharedOp(serverState, op, meta);
