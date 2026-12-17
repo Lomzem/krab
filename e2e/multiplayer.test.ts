@@ -12,6 +12,7 @@ import {
   type RelayUser
 } from './convex-relay';
 import { expect, test as base, toastOf } from './fixtures';
+import { animationsSettled } from './settled';
 
 const HOST: RelayUser = {
   userId: 'user_host',
@@ -115,6 +116,11 @@ const hasDropWithBait = (
   relay: ReturnType<typeof createConvexRelay>,
   bait: string
 ) => relay.rowsOf('sharedDrops').some((row) => row['bait'] === bait);
+
+const hasDropInSession = (
+  relay: ReturnType<typeof createConvexRelay>,
+  sessionId: string
+) => relay.rowsOf('sharedDrops').some((row) => row['sessionId'] === sessionId);
 
 const flushUpdatesIfShown = async (page: Page) => {
   const updates = page.getByRole('button', { name: 'Show updates' });
@@ -735,6 +741,55 @@ test('converges offline bursts, enforces host remove rotation with two-account i
   await expect(endDialog).toBeHidden();
   await expect(crewButton(hostPage)).toHaveCount(0);
   await expect(toastOf(hostPage)).toContainText('Trip ended');
+
+  await crewPage.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(crewPage)).toContainText('Pot 1 dropped');
+  await expect.poll(() => hasDropInSession(relay, 'sess_fourth')).toBe(true);
+
+  crewHandle.setOffline(true);
+  await crewContext.setOffline(true);
+  await expect(crewButton(crewPage)).toHaveAccessibleName('Crew 2, offline');
+  await crewPage.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(crewPage)).toContainText('Pot 2 dropped');
+  await tabOf(crewPage, 'Gear').click();
+  await clickGearRow(crewPage, 'Pot 1');
+  await fillNotes(crewPage.getByRole('dialog'), 'Unsent offline note');
+  await crewPage
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Save', exact: true })
+    .click();
+  await expect(crewPage.getByRole('dialog')).toBeHidden();
+
+  await relay.runMutation(FOURTH.userId, 'shared:endSession', {
+    sessionId: 'sess_fourth',
+    opId: 'op_fourth_end',
+    endedAt: Date.now()
+  });
+  crewHandle.setOffline(false);
+  await crewContext.setOffline(false);
+  await expect(crewPage.getByRole('main')).toContainText('Unsent edits · 2', {
+    timeout: 10_000
+  });
+  await expect(crewButton(crewPage)).toHaveCount(0);
+
+  await crewPage.getByRole('button', { name: 'Share trip' }).click();
+  await expect(crewDialog(crewPage)).toBeVisible();
+  await expect(crewDialog(crewPage)).toContainText('Unsent edits');
+  await expect(crewDialog(crewPage)).toContainText('2 unsent');
+  const recoveryItems = crewDialog(crewPage).locator('[data-recovery-item]');
+  await expect(recoveryItems).toHaveCount(2);
+  await expect(
+    recoveryItems.filter({ hasText: 'Pot 1' }).filter({ hasText: 'Notes' })
+  ).toHaveCount(1);
+  await expect(
+    recoveryItems.filter({ hasText: 'Pot 2' }).filter({ hasText: 'Drop' })
+  ).toHaveCount(1);
+  await crewDialog(crewPage)
+    .getByRole('button', { name: 'Dismiss', exact: true })
+    .click();
+  await expect(recoveryItems).toHaveCount(0);
+  await expect(crewDialog(crewPage)).not.toContainText('Unsent edits');
+  await closeSheet(crewDialog(crewPage));
 });
 
 test('passes WCAG 2.2 AA, focus trap, and responsive geometry on CrewSheet, JoinTripSheet, and compact viewports', async ({
@@ -814,4 +869,41 @@ test('passes WCAG 2.2 AA, focus trap, and responsive geometry on CrewSheet, Join
   await soloPage.keyboard.press('Escape');
   await expect(joinDialog(soloPage)).toBeHidden();
   await expect(joinBtn).toBeFocused();
+
+  await soloPage.goto(`/?join=${code}`);
+  await expect(joinDialog(soloPage)).toBeVisible();
+  await expect(joinDialog(soloPage)).toContainText('Code not found');
+  await animationsSettled(soloPage);
+  const copyBtn = joinDialog(soloPage).getByRole('button', {
+    name: 'Copy code'
+  });
+  const changeBtn = joinDialog(soloPage).getByRole('button', {
+    name: 'Change code'
+  });
+  await expect(copyBtn).toBeVisible();
+  await expect(changeBtn).toBeVisible();
+  const copyNarrow = await copyBtn.boundingBox();
+  const changeNarrow = await changeBtn.boundingBox();
+  expect(copyNarrow?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(copyNarrow?.height ?? 0).toBeLessThanOrEqual(52);
+  expect(changeNarrow?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(changeNarrow?.height ?? 0).toBeLessThanOrEqual(52);
+  expect((copyNarrow?.y ?? 0) + (copyNarrow?.height ?? 0)).toBeLessThanOrEqual(
+    (changeNarrow?.y ?? 0) + 1
+  );
+
+  await soloPage.setViewportSize({ width: 393, height: 852 });
+  await animationsSettled(soloPage);
+  const copyPhone = await copyBtn.boundingBox();
+  const changePhone = await changeBtn.boundingBox();
+  expect(copyPhone?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(copyPhone?.height ?? 0).toBeLessThanOrEqual(52);
+  expect(changePhone?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(changePhone?.height ?? 0).toBeLessThanOrEqual(52);
+  expect(
+    Math.abs((copyPhone?.y ?? 0) - (changePhone?.y ?? 0))
+  ).toBeLessThanOrEqual(1);
+  expect((copyPhone?.x ?? 0) + (copyPhone?.width ?? 0)).toBeLessThanOrEqual(
+    (changePhone?.x ?? 0) + 1
+  );
 });

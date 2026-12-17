@@ -1444,6 +1444,9 @@ it('auto-flushes book.placeDrop into shared outbox, rebases chained same-field o
 const hasAckedRev = (state: SharedLocalState, rev: number) =>
   state.outbox.some((entry) => entry.ackedRev === rev);
 
+const hasAnyAcked = (state: SharedLocalState) =>
+  state.outbox.some((entry) => entry.ackedRev !== undefined);
+
 const settle = () =>
   new Promise<void>((resolve) => {
     setTimeout(resolve, 30);
@@ -1618,4 +1621,112 @@ it('attaches to the replacement session when the old session reports left after 
   hostA.disconnect();
   hostB.disconnect();
   phone1.disconnect();
+});
+
+it('adopts the replacement session when applyOps, pullOps, or snapshot restore observes left before watchHead', async () => {
+  const hostA = createDevice(server, timers, 'host-a');
+  const hostB = createDevice(server, timers, 'host-b');
+  await hostA.controller.createSession();
+  await hostB.controller.createSession();
+  await hostA.controller.enqueueSharedOp(placeOp('d1', 'g1'));
+  await vi.waitFor(() => {
+    expect(hostA.controller.session?.rev).toBe(1);
+  });
+  const sessionA = hostA.controller.session?.sessionId ?? '';
+  const sessionB = hostB.controller.session?.sessionId ?? '';
+  const codeA = hostA.controller.session?.inviteCode ?? '';
+  const codeB = hostB.controller.session?.inviteCode ?? '';
+
+  const viaFlush = createDevice(server, timers, 'crew-flush');
+  await viaFlush.controller.joinSession({ code: codeA });
+  await vi.waitFor(() => {
+    expect(viaFlush.controller.status).toBe('live');
+  });
+  viaFlush.net.setPushPaused(true);
+  const switchedFlush = await server.call<{ kind: string }>(
+    joinSession,
+    'crew-flush',
+    { code: codeB, replaceSessionId: sessionA }
+  );
+  expect(switchedFlush.kind).toBe('ok');
+  await viaFlush.controller.enqueueSharedOp(placeOp('d-flush', 'g-flush'));
+  await vi.waitFor(() => {
+    expect(viaFlush.controller.session?.sessionId).toBe(sessionB);
+  });
+  expect(viaFlush.controller.recovery.map((item) => item.op.type)).toEqual([
+    'placeDrop'
+  ]);
+  viaFlush.net.setPushPaused(false);
+  await server.broadcastSession(sessionB);
+  await vi.waitFor(() => {
+    expect(viaFlush.controller.status).toBe('live');
+  });
+
+  const viaPull = createDevice(server, timers, 'crew-pull');
+  await viaPull.controller.joinSession({ code: codeA });
+  await vi.waitFor(() => {
+    expect(viaPull.controller.status).toBe('live');
+  });
+  viaPull.net.setPushPaused(true);
+  viaPull.net.setFailPulls(true);
+  await viaPull.controller.enqueueSharedOp({
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'first' },
+    baseFieldRevs: { notes: 0 }
+  });
+  await vi.waitFor(async () => {
+    expect(hasAnyAcked(await run(viaPull.book.shared.read()))).toBe(true);
+  });
+  await viaPull.controller.enqueueSharedOp({
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'second' },
+    baseFieldRevs: { notes: 0 }
+  });
+  await vi.waitFor(() => {
+    expect(viaPull.controller.status).toBe('reconnecting');
+  });
+  const switchedPull = await server.call<{ kind: string }>(
+    joinSession,
+    'crew-pull',
+    { code: codeB, replaceSessionId: sessionA }
+  );
+  expect(switchedPull.kind).toBe('ok');
+  viaPull.net.setFailPulls(false);
+  timers.advance(60_000);
+  await vi.waitFor(() => {
+    expect(viaPull.controller.session?.sessionId).toBe(sessionB);
+  });
+
+  const viaRestore = createDevice(server, timers, 'crew-restore');
+  await viaRestore.controller.joinSession({ code: codeA });
+  await vi.waitFor(() => {
+    expect(viaRestore.controller.status).toBe('live');
+  });
+  viaRestore.net.setPushPaused(true);
+  await server.call(leaveSession, 'crew-restore', { sessionId: sessionA });
+  await server.call(joinSession, 'crew-restore', { code: codeA });
+  let switchedDuringRestore = false;
+  viaRestore.net.setOnSnapshotPage(async (callIndex) => {
+    if (callIndex !== 1 || switchedDuringRestore) return;
+    switchedDuringRestore = true;
+    await server.call(joinSession, 'crew-restore', {
+      code: codeB,
+      replaceSessionId: sessionA
+    });
+  });
+  await viaRestore.controller.enqueueSharedOp(
+    placeOp('d-restore', 'g-restore')
+  );
+  await vi.waitFor(() => {
+    expect(viaRestore.controller.session?.sessionId).toBe(sessionB);
+  });
+  expect(switchedDuringRestore).toBe(true);
+
+  hostA.disconnect();
+  hostB.disconnect();
+  viaFlush.disconnect();
+  viaPull.disconnect();
+  viaRestore.disconnect();
 });

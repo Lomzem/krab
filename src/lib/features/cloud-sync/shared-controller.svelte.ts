@@ -1304,7 +1304,11 @@ export class SharedSessionController {
     await this.#adoptServerSession(userId);
   }
 
-  async #adoptServerSession(userId: string): Promise<void> {
+  async #adoptServerSession(
+    userId: string,
+    excludeSessionId?: string
+  ): Promise<void> {
+    if (!this.#deps.auth.verified || this.#deps.auth.userId !== userId) return;
     const activeRes = await resultOf(this.#deps.transport.listActiveSession());
     if (Result.isFailure(activeRes)) {
       if (activeRes.failure.reason === 'offline') this.status = 'offline';
@@ -1312,9 +1316,21 @@ export class SharedSessionController {
     }
     if (
       activeRes.success.kind === 'ok' &&
-      activeRes.success.sessionId !== null
+      activeRes.success.sessionId !== null &&
+      activeRes.success.sessionId !== excludeSessionId
     ) {
       await this.#restoreSessionFromServer(userId, activeRes.success.sessionId);
+    }
+  }
+
+  async #exitRemoteSession(
+    userId: string,
+    sessionId: string,
+    reason: 'expired' | 'removed' | 'left'
+  ): Promise<void> {
+    await this.#finalizeAndDetach(userId, sessionId, reason, this.#now());
+    if (reason === 'left') {
+      await this.#adoptServerSession(userId, sessionId);
     }
   }
 
@@ -1419,7 +1435,7 @@ export class SharedSessionController {
       page.kind === 'removed' ||
       page.kind === 'left'
     ) {
-      await this.#finalizeAndDetach(userId, sessionId, page.kind, this.#now());
+      await this.#exitRemoteSession(userId, sessionId, page.kind);
       return STOPPED;
     }
     if (page.kind !== 'ok') {
@@ -1530,16 +1546,15 @@ export class SharedSessionController {
   ): Promise<void> {
     if (this.#sessionGen !== gen) return;
     if (head.kind === 'removed') {
-      await this.#finalizeAndDetach(userId, sessionId, 'removed', this.#now());
+      await this.#exitRemoteSession(userId, sessionId, 'removed');
       return;
     }
     if (head.kind === 'left') {
-      await this.#finalizeAndDetach(userId, sessionId, 'left', this.#now());
-      await this.#adoptServerSession(userId);
+      await this.#exitRemoteSession(userId, sessionId, 'left');
       return;
     }
     if (head.kind === 'not-found' || head.kind === 'expired') {
-      await this.#finalizeAndDetach(userId, sessionId, 'expired', this.#now());
+      await this.#exitRemoteSession(userId, sessionId, 'expired');
       return;
     }
     if (head.kind === 'unauthenticated') {
@@ -1673,12 +1688,7 @@ export class SharedSessionController {
         page.kind === 'removed' ||
         page.kind === 'left'
       ) {
-        await this.#finalizeAndDetach(
-          userId,
-          sessionId,
-          page.kind,
-          this.#now()
-        );
+        await this.#exitRemoteSession(userId, sessionId, page.kind);
         return STOPPED;
       }
       if (page.kind !== 'ok') {
@@ -1931,7 +1941,7 @@ export class SharedSessionController {
     const res = sent.success;
 
     if (res.kind === 'removed' || res.kind === 'left') {
-      await this.#finalizeAndDetach(userId, sessionId, res.kind, this.#now());
+      await this.#exitRemoteSession(userId, sessionId, res.kind);
       return false;
     }
     if (res.kind === 'ended') {

@@ -154,11 +154,11 @@
   });
 
   let painted = $state(false);
-  let fontProbe = $state<HTMLElement>();
-  let systemProbe = $state<HTMLElement>();
+  let fontProbe = $state<HTMLSpanElement | null>(null);
+  let systemProbe = $state<HTMLSpanElement | null>(null);
   const fonts = document.fonts as FontFaceSet | undefined;
   const showShell = (font: 'inter' | 'fallback') => {
-    if (painted) return;
+    if (destroyed || painted) return;
     clearTimeout(fontDeadline);
     document.documentElement.dataset.font = font;
     painted = true;
@@ -175,15 +175,18 @@
     });
     return loaded;
   };
-  const interRendered = () =>
-    fontProbe !== undefined &&
-    systemProbe !== undefined &&
-    fontProbe.getBoundingClientRect().width !==
-      systemProbe.getBoundingClientRect().width;
+  const interRendered = () => {
+    if (destroyed || painted || !fontProbe || !systemProbe) return false;
+    return (
+      fontProbe.getBoundingClientRect().width !==
+      systemProbe.getBoundingClientRect().width
+    );
+  };
   if (fonts && interLoaded(fonts)) showShell('inter');
   else
     void fonts?.load(`1em "${INTER}"`).then(
       () => {
+        if (destroyed || painted) return;
         if (interRendered()) showShell('inter');
       },
       () => undefined
@@ -434,6 +437,7 @@
     return () => {
       destroyed = true;
       mounted = false;
+      clearTimeout(fontDeadline);
       cancelAnimationFrame(frame);
       if (idle !== null) window.cancelIdleCallback(idle);
       clearTimeout(prefetchTimer);

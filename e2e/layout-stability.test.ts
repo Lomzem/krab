@@ -212,10 +212,15 @@ for (const viewport of VIEWPORTS) {
     page
   }) => {
     await page.setViewportSize(viewport);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => {
+      pageErrors.push(error.message);
+    });
     await boot(page);
     const report = await layoutReport(page);
     expect(report.interLoaded).toBe(true);
     expect(report.interRendered).toBe(true);
+    expect(pageErrors).toEqual([]);
     await expect(page.getByRole('button', { name: 'Drop pot' })).toHaveCSS(
       'font-family',
       /^"?Inter Variable Web"?,/
@@ -231,6 +236,10 @@ for (const viewport of VIEWPORTS) {
       page
     }) => {
       await page.setViewportSize(viewport);
+      const pageErrors: string[] = [];
+      page.on('pageerror', (error) => {
+        pageErrors.push(error.message);
+      });
       let requests = 0;
       const answer = async (route: Route) => {
         requests += 1;
@@ -244,6 +253,7 @@ for (const viewport of VIEWPORTS) {
       await page.waitForTimeout((delay ?? 0) + 300);
       const report = await layoutReport(page);
       expect(report.interRendered).toBe(false);
+      expect(pageErrors).toEqual([]);
       steady(report, name);
     });
 

@@ -238,7 +238,9 @@
         >
           {displayCode}
         </p>
-        <div class={['grid gap-2', cloud.verified && 'grid-cols-2']}>
+        <div
+          class={['grid gap-2', cloud.verified && 'min-[23rem]:grid-cols-2']}
+        >
           <UiButton
             size="compact"
             variant="outline"
