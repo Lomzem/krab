@@ -383,6 +383,9 @@ export default defineSchema({
       v.literal('removed')
     ),
     membershipGen: v.number(),
+    principalKind: v.optional(
+      v.union(v.literal('account'), v.literal('guest'))
+    ),
     joinedAt: v.number(),
     leftAt: v.optional(v.number())
   })
@@ -422,5 +425,26 @@ export default defineSchema({
   sharedCodeLimits: defineTable({
     codePrefix: v.string(),
     attempts: v.array(v.number())
-  }).index('by_prefix', ['codePrefix'])
+  }).index('by_prefix', ['codePrefix']),
+  sharedGuestCredentials: defineTable({
+    guestId: v.string(),
+    sessionId: v.string(),
+    membershipGen: v.number(),
+    inviteCode: v.string(),
+    tokenHash: v.string(),
+    joinOpId: v.string(),
+    replacedGuestId: v.optional(v.string()),
+    issuedAt: v.number(),
+    revokedAt: v.optional(v.number()),
+    revokedReason: v.optional(v.union(v.literal('left'), v.literal('removed')))
+  })
+    .index('by_hash', ['tokenHash'])
+    .index('by_join_op', ['joinOpId'])
+    .index('by_session', ['sessionId'])
+    .index('by_guest_session', ['guestId', 'sessionId']),
+  sharedAnonLimits: defineTable({
+    key: v.string(),
+    windowStart: v.number(),
+    count: v.number()
+  }).index('by_key', ['key'])
 });

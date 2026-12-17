@@ -52,15 +52,405 @@ type SessionRow = DataModel['sharedSessions']['document'];
 type MemberRow = DataModel['sharedMembers']['document'];
 type GearRow = DataModel['sharedGear']['document'];
 type DropRow = DataModel['sharedDrops']['document'];
+type GuestCredRow = DataModel['sharedGuestCredentials']['document'];
 
 const query: QueryBuilder<DataModel, 'public'> = queryGeneric;
 const mutation: MutationBuilder<DataModel, 'public'> = mutationGeneric;
 
 const UNAUTHENTICATED = { kind: 'unauthenticated' } as const;
 const MAX_INVITE_ATTEMPTS = 16;
+const GUEST_PREFIX = 'guest:';
+const GUEST_ID_RE = /^guest:[0-9a-f]{32}$/;
+const GUEST_TOKEN_RE = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const BASE64URL_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const GUEST_TOKEN_DOMAIN = 'krab-guest-v1\0';
+const GUEST_MEMBERSHIP_GEN = 1;
+const ANON_GLOBAL_FAIL_MAX = 600;
+const ANON_PREFIX_FAIL_MAX = 20;
+const ANON_SESSION_FAIL_MAX = 20;
+const ANON_SESSION_TOTAL_MAX = 60;
+const ANON_GUEST_OPS_MAX = 300;
+const GUEST_CREDS_PER_CODE_MAX = 32;
+const GUEST_CREDS_PER_SESSION_MAX = 128;
 
-const userIdOf = async (ctx: Reader) =>
-  (await ctx.auth.getUserIdentity())?.subject ?? null;
+const BASE64URL_LUT = (() => {
+  const lut = new Int8Array(128).fill(-1);
+  for (let i = 0; i < BASE64URL_ALPHABET.length; i += 1) {
+    lut[BASE64URL_ALPHABET.charCodeAt(i)] = i;
+  }
+  return lut;
+})();
+
+const guestAuthValidator = v.object({
+  memberId: v.string(),
+  sessionId: v.string(),
+  membershipGen: v.number(),
+  token: v.string()
+});
+
+const guestJoinValidator = v.object({
+  guestId: v.string(),
+  token: v.string(),
+  joinOpId: v.string(),
+  targetSessionId: v.optional(v.string()),
+  replaceGuest: v.optional(guestAuthValidator)
+});
+
+type GuestAuth = Infer<typeof guestAuthValidator>;
+type GuestJoinArgs = Infer<typeof guestJoinValidator>;
+
+const clerkIdentityState = async (
+  ctx: Reader
+): Promise<
+  | { readonly kind: 'account'; readonly userId: string }
+  | { readonly kind: 'anonymous' }
+  | { readonly kind: 'invalid' }
+> => {
+  const identity = await ctx.auth.getUserIdentity();
+  if (!identity) return { kind: 'anonymous' as const };
+  if (identity.subject.startsWith(GUEST_PREFIX)) {
+    return { kind: 'invalid' as const };
+  }
+  return { kind: 'account' as const, userId: identity.subject };
+};
+
+const accountUserIdOf = async (ctx: Reader): Promise<string | null> => {
+  const state = await clerkIdentityState(ctx);
+  return state.kind === 'account' ? state.userId : null;
+};
+
+const isValidGuestId = (value: string): boolean => GUEST_ID_RE.test(value);
+
+const hashGuestToken = async (token: string): Promise<string | null> => {
+  if (!GUEST_TOKEN_RE.test(token)) return null;
+  const payload = new Uint8Array(GUEST_TOKEN_DOMAIN.length + 32);
+  for (let i = 0; i < GUEST_TOKEN_DOMAIN.length; i += 1) {
+    payload[i] = GUEST_TOKEN_DOMAIN.charCodeAt(i);
+  }
+  let out = GUEST_TOKEN_DOMAIN.length;
+  for (let i = 0; i < 40; i += 4) {
+    const a = BASE64URL_LUT[token.charCodeAt(i)] ?? -1;
+    const b = BASE64URL_LUT[token.charCodeAt(i + 1)] ?? -1;
+    const c = BASE64URL_LUT[token.charCodeAt(i + 2)] ?? -1;
+    const d = BASE64URL_LUT[token.charCodeAt(i + 3)] ?? -1;
+    payload[out] = (a << 2) | (b >> 4);
+    payload[out + 1] = ((b & 0x0f) << 4) | (c >> 2);
+    payload[out + 2] = ((c & 0x03) << 6) | d;
+    out += 3;
+  }
+  const a = BASE64URL_LUT[token.charCodeAt(40)] ?? -1;
+  const b = BASE64URL_LUT[token.charCodeAt(41)] ?? -1;
+  const c = BASE64URL_LUT[token.charCodeAt(42)] ?? -1;
+  payload[out] = (a << 2) | (b >> 4);
+  payload[out + 1] = ((b & 0x0f) << 4) | (c >> 2);
+  const digest = await crypto.subtle.digest('SHA-256', payload);
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+};
+
+const guestCredByHash = (ctx: Reader, tokenHash: string) =>
+  ctx.db
+    .query('sharedGuestCredentials')
+    .withIndex('by_hash', (q) => q.eq('tokenHash', tokenHash))
+    .unique();
+
+const guestCredByJoinOp = (ctx: Reader, joinOpId: string) =>
+  ctx.db
+    .query('sharedGuestCredentials')
+    .withIndex('by_join_op', (q) => q.eq('joinOpId', joinOpId))
+    .unique();
+
+const guestCredsBySession = (ctx: Reader, sessionId: string) =>
+  ctx.db
+    .query('sharedGuestCredentials')
+    .withIndex('by_session', (q) => q.eq('sessionId', sessionId))
+    .collect();
+
+const guestCredsByGuestSession = (
+  ctx: Reader,
+  guestId: string,
+  sessionId: string
+) =>
+  ctx.db
+    .query('sharedGuestCredentials')
+    .withIndex('by_guest_session', (q) =>
+      q.eq('guestId', guestId).eq('sessionId', sessionId)
+    )
+    .collect();
+
+const hasAnyMemberRow = async (ctx: Reader, userId: string): Promise<boolean> =>
+  (
+    await ctx.db
+      .query('sharedMembers')
+      .withIndex('by_user_status', (q) => q.eq('userId', userId))
+      .take(1)
+  ).length > 0;
+
+const hasAnyGuestCred = async (
+  ctx: Reader,
+  guestId: string
+): Promise<boolean> =>
+  (
+    await ctx.db
+      .query('sharedGuestCredentials')
+      .withIndex('by_guest_session', (q) => q.eq('guestId', guestId))
+      .take(1)
+  ).length > 0;
+
+const anonLimitByKey = (ctx: Reader, key: string) =>
+  ctx.db
+    .query('sharedAnonLimits')
+    .withIndex('by_key', (q) => q.eq('key', key))
+    .unique();
+
+type RateLimitBlocked = {
+  readonly kind: 'rate-limited';
+  readonly retryAfterMs: number;
+};
+
+const anonGlobalKey = 'anon:global';
+const anonPrefixKey = (prefix: string) => `anon:prefix:${prefix}`;
+const anonSessionFailKey = (sessionId: string, inviteCode: string) =>
+  `anon:session:fail:${sessionId}:${inviteCode}`;
+const anonSessionTotalKey = (sessionId: string, inviteCode: string) =>
+  `anon:session:total:${sessionId}:${inviteCode}`;
+const anonOpsKey = (guestId: string) => `anon:ops:${guestId}`;
+
+const maxBlocked = (
+  a: RateLimitBlocked | null,
+  b: RateLimitBlocked | null
+): RateLimitBlocked | null => {
+  if (!a) return b;
+  if (!b) return a;
+  return a.retryAfterMs >= b.retryAfterMs ? a : b;
+};
+
+const checkAnonBucket = async (
+  ctx: Reader,
+  key: string,
+  max: number,
+  now: number,
+  incoming = 1
+): Promise<RateLimitBlocked | null> => {
+  const row = await anonLimitByKey(ctx, key);
+  if (!row || now - row.windowStart >= SHARED_LIMITS.rateLimitWindowMs) {
+    if (incoming > max) {
+      return {
+        kind: 'rate-limited' as const,
+        retryAfterMs: SHARED_LIMITS.rateLimitWindowMs
+      };
+    }
+    return null;
+  }
+  if (row.count + incoming > max) {
+    return {
+      kind: 'rate-limited' as const,
+      retryAfterMs: Math.max(
+        1,
+        row.windowStart + SHARED_LIMITS.rateLimitWindowMs - now
+      )
+    };
+  }
+  return null;
+};
+
+const chargeAnonBucket = async (
+  ctx: Writer,
+  key: string,
+  now: number,
+  delta = 1
+): Promise<void> => {
+  const row = await anonLimitByKey(ctx, key);
+  if (!row) {
+    await ctx.db.insert('sharedAnonLimits', {
+      key,
+      windowStart: now,
+      count: delta
+    });
+    return;
+  }
+  if (now - row.windowStart >= SHARED_LIMITS.rateLimitWindowMs) {
+    await ctx.db.patch('sharedAnonLimits', row._id, {
+      windowStart: now,
+      count: delta
+    });
+    return;
+  }
+  await ctx.db.patch('sharedAnonLimits', row._id, {
+    count: row.count + delta
+  });
+};
+
+const checkAnonPreLookupLimits = async (
+  ctx: Reader,
+  rawCode: string,
+  now: number
+): Promise<RateLimitBlocked | null> => {
+  const prefix = codePrefixOf(rawCode);
+  const [globalBlocked, prefixBlocked] = await Promise.all([
+    checkAnonBucket(ctx, anonGlobalKey, ANON_GLOBAL_FAIL_MAX, now),
+    prefix !== null
+      ? checkAnonBucket(ctx, anonPrefixKey(prefix), ANON_PREFIX_FAIL_MAX, now)
+      : Promise.resolve(null)
+  ]);
+  return maxBlocked(globalBlocked, prefixBlocked);
+};
+
+const chargeAnonLookupFailure = async (
+  ctx: Writer,
+  rawCode: string,
+  now: number
+): Promise<void> => {
+  await chargeAnonBucket(ctx, anonGlobalKey, now);
+  const prefix = codePrefixOf(rawCode);
+  if (prefix !== null) {
+    await chargeAnonBucket(ctx, anonPrefixKey(prefix), now);
+  }
+};
+
+const checkAnonSessionLimits = async (
+  ctx: Reader,
+  session: SessionRow,
+  now: number,
+  includeFailures: boolean
+): Promise<RateLimitBlocked | null> => {
+  const [totalBlocked, failBlocked] = await Promise.all([
+    checkAnonBucket(
+      ctx,
+      anonSessionTotalKey(session.sessionId, session.inviteCode),
+      ANON_SESSION_TOTAL_MAX,
+      now
+    ),
+    includeFailures
+      ? checkAnonBucket(
+          ctx,
+          anonSessionFailKey(session.sessionId, session.inviteCode),
+          ANON_SESSION_FAIL_MAX,
+          now
+        )
+      : Promise.resolve(null)
+  ]);
+  return maxBlocked(totalBlocked, failBlocked);
+};
+
+type GuestCredentialResolution =
+  | {
+      readonly kind: 'ok';
+      readonly userId: string;
+      readonly member: MemberRow;
+      readonly cred: GuestCredRow;
+    }
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'removed' }
+  | { readonly kind: 'left' };
+
+const resolveGuestCredential = async (
+  ctx: Reader,
+  guest: GuestAuth,
+  expectedSessionId?: string
+): Promise<GuestCredentialResolution> => {
+  if (
+    expectedSessionId !== undefined &&
+    guest.sessionId !== expectedSessionId
+  ) {
+    return UNAUTHENTICATED;
+  }
+  if (
+    !isValidGuestId(guest.memberId) ||
+    !isValidId(guest.sessionId) ||
+    !Number.isInteger(guest.membershipGen) ||
+    guest.membershipGen < 1
+  ) {
+    return UNAUTHENTICATED;
+  }
+  const tokenHash = await hashGuestToken(guest.token);
+  if (tokenHash === null) return UNAUTHENTICATED;
+  const cred = await guestCredByHash(ctx, tokenHash);
+  if (
+    !cred ||
+    cred.guestId !== guest.memberId ||
+    cred.sessionId !== guest.sessionId
+  ) {
+    return UNAUTHENTICATED;
+  }
+  if (cred.revokedAt !== undefined) {
+    return cred.revokedReason === 'removed'
+      ? { kind: 'removed' as const }
+      : { kind: 'left' as const };
+  }
+  if (cred.membershipGen !== guest.membershipGen) return UNAUTHENTICATED;
+  const member = await memberOf(ctx, cred.sessionId, cred.guestId);
+  if (!member) return UNAUTHENTICATED;
+  if (member.status === 'removed') return { kind: 'removed' as const };
+  if (member.status === 'left') return { kind: 'left' as const };
+  if (member.membershipGen !== cred.membershipGen) return UNAUTHENTICATED;
+  return { kind: 'ok' as const, userId: cred.guestId, member, cred };
+};
+
+const resolveActiveGuestOptional = async (
+  ctx: Reader,
+  guest: GuestAuth | undefined
+): Promise<{ readonly guestId: string; readonly sessionId: string } | null> => {
+  if (!guest) return null;
+  const resolved = await resolveGuestCredential(ctx, guest);
+  if (resolved.kind !== 'ok') return null;
+  return { guestId: resolved.userId, sessionId: resolved.member.sessionId };
+};
+
+type SessionPrincipalResolution =
+  | {
+      readonly kind: 'ok';
+      readonly userId: string;
+      readonly principalKind: 'account' | 'guest';
+      readonly member: MemberRow;
+    }
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'not-found' }
+  | { readonly kind: 'removed' }
+  | { readonly kind: 'left' };
+
+const resolveSessionPrincipal = async (
+  ctx: Reader,
+  sessionId: string,
+  guest: GuestAuth | undefined
+): Promise<SessionPrincipalResolution> => {
+  if (guest !== undefined) {
+    const resolved = await resolveGuestCredential(ctx, guest, sessionId);
+    if (resolved.kind !== 'ok') return resolved;
+    return {
+      kind: 'ok' as const,
+      userId: resolved.userId,
+      principalKind: 'guest' as const,
+      member: resolved.member
+    };
+  }
+  const userId = await accountUserIdOf(ctx);
+  if (userId === null) return UNAUTHENTICATED;
+  const member = await memberOf(ctx, sessionId, userId);
+  if (!member) return { kind: 'not-found' as const };
+  if (member.status === 'removed') return { kind: 'removed' as const };
+  if (member.status === 'left') return { kind: 'left' as const };
+  return {
+    kind: 'ok' as const,
+    userId,
+    principalKind: 'account' as const,
+    member
+  };
+};
+
+const isGuestCredCapReached = async (
+  ctx: Reader,
+  session: SessionRow
+): Promise<boolean> => {
+  const creds = await guestCredsBySession(ctx, session.sessionId);
+  if (creds.length >= GUEST_CREDS_PER_SESSION_MAX) return true;
+  const activeCodeCount = creds.filter(
+    (cred) => cred.inviteCode === session.inviteCode
+  ).length;
+  return activeCodeCount >= GUEST_CREDS_PER_CODE_MAX;
+};
 
 const sessionById = (ctx: Reader, sessionId: string) =>
   ctx.db
@@ -814,7 +1204,7 @@ export const createSession = mutation({
     displayName: v.optional(v.string())
   },
   handler: async (ctx, args) => {
-    const userId = await userIdOf(ctx);
+    const userId = await accountUserIdOf(ctx);
     if (userId === null) return UNAUTHENTICATED;
     if (!isValidId(args.opId) || !isValidId(args.sessionId)) {
       return { kind: 'invalid' as const, reason: 'invalid-id' };
@@ -905,6 +1295,7 @@ export const createSession = mutation({
       role: 'host' as const,
       status: 'active' as const,
       membershipGen: 1,
+      principalKind: 'account' as const,
       joinedAt: now
     };
     const hostRowId = await ctx.db.insert('sharedMembers', hostDoc);
@@ -943,71 +1334,471 @@ export const createSession = mutation({
   }
 });
 
-export const previewInvite = mutation({
-  args: { code: v.string() },
-  handler: async (ctx, { code }) => {
-    const userId = await userIdOf(ctx);
-    if (userId === null) return UNAUTHENTICATED;
-    const now = Date.now();
-    const limits = await loadRateLimits(ctx, userId, code, now);
-    if (limits.blocked) return limits.blocked;
+const previewInviteAccount = async (
+  ctx: Writer,
+  userId: string,
+  code: string,
+  now: number
+) => {
+  const limits = await loadRateLimits(ctx, userId, code, now);
+  if (limits.blocked) return limits.blocked;
 
-    const normalized = normalizeInviteCode(code);
-    if (normalized === null) {
-      await limits.recordFailure();
-      return { kind: 'not-found' as const };
-    }
-    const session = await sessionByInvite(ctx, normalized);
-    if (!session) {
-      await limits.recordFailure();
-      return { kind: 'not-found' as const };
-    }
-    const member = await memberOf(ctx, session.sessionId, userId);
-    if (member?.status === 'removed') {
-      return { kind: 'removed' as const };
-    }
-    const ended = effectiveEndedAt(session, now);
-    if (ended !== null) {
-      await persistIdleEnd(ctx, session, ended);
-      return { kind: 'ended' as const };
-    }
-    const members = await sessionMembers(ctx, session.sessionId);
-    const memberCount = members.filter(
-      (item) => item.status === 'active'
-    ).length;
-    if (member?.status === 'active') {
-      return {
-        kind: 'ok' as const,
-        sessionId: session.sessionId,
-        memberCount,
-        dropCount: session.dropCount,
-        alreadyMember: true
-      };
-    }
-    if (now > session.inviteExpiresAt) {
-      return { kind: 'expired' as const };
-    }
-    if (memberCount >= SHARED_LIMITS.maxMembers) {
-      return { kind: 'full' as const };
-    }
+  const normalized = normalizeInviteCode(code);
+  if (normalized === null) {
+    await limits.recordFailure();
+    return { kind: 'not-found' as const };
+  }
+  const session = await sessionByInvite(ctx, normalized);
+  if (!session) {
+    await limits.recordFailure();
+    return { kind: 'not-found' as const };
+  }
+  const member = await memberOf(ctx, session.sessionId, userId);
+  if (member?.status === 'removed') {
+    return { kind: 'removed' as const };
+  }
+  const ended = effectiveEndedAt(session, now);
+  if (ended !== null) {
+    await persistIdleEnd(ctx, session, ended);
+    return { kind: 'ended' as const };
+  }
+  const members = await sessionMembers(ctx, session.sessionId);
+  const memberCount = members.filter((item) => item.status === 'active').length;
+  if (member?.status === 'active') {
     return {
       kind: 'ok' as const,
       sessionId: session.sessionId,
       memberCount,
       dropCount: session.dropCount,
-      alreadyMember: false
+      alreadyMember: true
     };
   }
+  if (now > session.inviteExpiresAt) {
+    return { kind: 'expired' as const };
+  }
+  if (memberCount >= SHARED_LIMITS.maxMembers) {
+    return { kind: 'full' as const };
+  }
+  return {
+    kind: 'ok' as const,
+    sessionId: session.sessionId,
+    memberCount,
+    dropCount: session.dropCount,
+    alreadyMember: false
+  };
+};
+
+const previewInviteAnon = async (
+  ctx: Writer,
+  code: string,
+  guest: GuestAuth | undefined,
+  now: number
+) => {
+  const preBlocked = await checkAnonPreLookupLimits(ctx, code, now);
+  if (preBlocked) return preBlocked;
+
+  const normalized = normalizeInviteCode(code);
+  if (normalized === null) {
+    await chargeAnonLookupFailure(ctx, code, now);
+    return { kind: 'not-found' as const };
+  }
+  const session = await sessionByInvite(ctx, normalized);
+  if (!session) {
+    await chargeAnonLookupFailure(ctx, code, now);
+    return { kind: 'not-found' as const };
+  }
+  const ended = effectiveEndedAt(session, now);
+  if (ended !== null) {
+    await persistIdleEnd(ctx, session, ended);
+    await chargeAnonLookupFailure(ctx, code, now);
+    return { kind: 'not-found' as const };
+  }
+  const activeGuest = await resolveActiveGuestOptional(ctx, guest);
+  const alreadyMember = activeGuest?.sessionId === session.sessionId;
+  if (!alreadyMember && now > session.inviteExpiresAt) {
+    await chargeAnonLookupFailure(ctx, code, now);
+    return { kind: 'not-found' as const };
+  }
+  const sessionBlocked = await checkAnonSessionLimits(ctx, session, now, false);
+  if (sessionBlocked) return sessionBlocked;
+  await chargeAnonBucket(
+    ctx,
+    anonSessionTotalKey(session.sessionId, session.inviteCode),
+    now
+  );
+
+  const members = await sessionMembers(ctx, session.sessionId);
+  const memberCount = members.filter((item) => item.status === 'active').length;
+  if (alreadyMember) {
+    return {
+      kind: 'ok' as const,
+      sessionId: session.sessionId,
+      memberCount,
+      dropCount: session.dropCount,
+      alreadyMember: true
+    };
+  }
+  if (
+    memberCount >= SHARED_LIMITS.maxMembers ||
+    (await isGuestCredCapReached(ctx, session))
+  ) {
+    return { kind: 'full' as const };
+  }
+  return {
+    kind: 'ok' as const,
+    sessionId: session.sessionId,
+    memberCount,
+    dropCount: session.dropCount,
+    alreadyMember: false
+  };
+};
+
+export const previewInvite = mutation({
+  args: {
+    code: v.string(),
+    guest: v.optional(guestAuthValidator)
+  },
+  handler: async (ctx, { code, guest }) => {
+    const now = Date.now();
+    if (guest !== undefined) {
+      return previewInviteAnon(ctx, code, guest, now);
+    }
+    const auth = await clerkIdentityState(ctx);
+    if (auth.kind === 'invalid') return UNAUTHENTICATED;
+    if (auth.kind === 'account') {
+      return previewInviteAccount(ctx, auth.userId, code, now);
+    }
+    return previewInviteAnon(ctx, code, undefined, now);
+  }
 });
+
+const replayGuestJoin = async (
+  ctx: Reader,
+  existing: GuestCredRow,
+  guestJoin: GuestJoinArgs,
+  tokenHash: string
+) => {
+  if (
+    existing.guestId !== guestJoin.guestId ||
+    existing.tokenHash !== tokenHash ||
+    (guestJoin.targetSessionId !== undefined &&
+      existing.sessionId !== guestJoin.targetSessionId)
+  ) {
+    return { kind: 'invalid' as const, reason: 'join-op-mismatch' };
+  }
+  if (existing.revokedAt !== undefined) {
+    return existing.revokedReason === 'removed'
+      ? { kind: 'removed' as const }
+      : { kind: 'left' as const };
+  }
+  const [member, session] = await Promise.all([
+    memberOf(ctx, existing.sessionId, existing.guestId),
+    sessionById(ctx, existing.sessionId)
+  ]);
+  if (member?.status === 'removed') return { kind: 'removed' as const };
+  if (member?.status === 'left') return { kind: 'left' as const };
+  if (!member || !session || isSessionExpired(session, Date.now())) {
+    return { kind: 'not-found' as const };
+  }
+  return {
+    kind: 'ok' as const,
+    sessionId: existing.sessionId,
+    membershipGen: existing.membershipGen,
+    role: member.role,
+    rev: session.rev,
+    alreadyMember: true
+  };
+};
+
+type ValidatedReplaceGuest =
+  | {
+      readonly kind: 'ok';
+      readonly oldCred: GuestCredRow;
+      readonly oldMember: MemberRow | null;
+      readonly oldSession: SessionRow | null;
+    }
+  | { readonly kind: 'unauthenticated' }
+  | { readonly kind: 'invalid'; readonly reason: string };
+
+const validateReplaceGuest = async (
+  ctx: Reader,
+  replaceGuest: GuestAuth,
+  replaceSessionId: string | undefined,
+  targetSessionId: string
+): Promise<ValidatedReplaceGuest> => {
+  if (
+    replaceSessionId !== undefined &&
+    replaceSessionId !== replaceGuest.sessionId
+  ) {
+    return { kind: 'invalid' as const, reason: 'replace-mismatch' };
+  }
+  if (
+    !isValidGuestId(replaceGuest.memberId) ||
+    !isValidId(replaceGuest.sessionId) ||
+    !Number.isInteger(replaceGuest.membershipGen) ||
+    replaceGuest.membershipGen < 1
+  ) {
+    return UNAUTHENTICATED;
+  }
+  const oldHash = await hashGuestToken(replaceGuest.token);
+  if (oldHash === null) return UNAUTHENTICATED;
+  const oldCred = await guestCredByHash(ctx, oldHash);
+  if (
+    !oldCred ||
+    oldCred.guestId !== replaceGuest.memberId ||
+    oldCred.sessionId !== replaceGuest.sessionId ||
+    oldCred.membershipGen !== replaceGuest.membershipGen
+  ) {
+    return UNAUTHENTICATED;
+  }
+  const [oldMember, oldSession] = await Promise.all([
+    memberOf(ctx, oldCred.sessionId, oldCred.guestId),
+    sessionById(ctx, oldCred.sessionId)
+  ]);
+  if (
+    replaceGuest.sessionId === targetSessionId &&
+    oldMember?.status === 'active' &&
+    oldCred.revokedAt === undefined
+  ) {
+    return { kind: 'invalid' as const, reason: 'same-session' };
+  }
+  return { kind: 'ok' as const, oldCred, oldMember, oldSession };
+};
+
+const applyReplaceGuest = async (
+  ctx: Writer,
+  oldCred: GuestCredRow,
+  oldMember: MemberRow | null,
+  oldSession: SessionRow | null,
+  now: number
+): Promise<void> => {
+  if (oldMember?.status === 'active') {
+    await ctx.db.patch('sharedMembers', oldMember._id, {
+      status: 'left',
+      leftAt: now
+    });
+    if (oldCred.revokedAt === undefined) {
+      await ctx.db.patch('sharedGuestCredentials', oldCred._id, {
+        revokedAt: now,
+        revokedReason: 'left'
+      });
+    }
+    if (oldSession) {
+      const oldEnded = effectiveEndedAt(oldSession, now);
+      await ctx.db.patch('sharedSessions', oldSession._id, {
+        memberRev: oldSession.memberRev + 1,
+        ...(oldEnded === null ? { updatedAt: now } : { endedAt: oldEnded })
+      });
+    }
+    return;
+  }
+  if (oldCred.revokedAt === undefined) {
+    await ctx.db.patch('sharedGuestCredentials', oldCred._id, {
+      revokedAt: now,
+      revokedReason: oldMember?.status === 'removed' ? 'removed' : 'left'
+    });
+  }
+};
+
+const joinSessionGuest = async (
+  ctx: Writer,
+  args: {
+    readonly code: string;
+    readonly displayName?: string;
+    readonly replaceSessionId?: string;
+    readonly guestJoin: GuestJoinArgs;
+  }
+) => {
+  const { guestJoin } = args;
+  if (
+    !isValidGuestId(guestJoin.guestId) ||
+    !isValidClientId(guestJoin.joinOpId) ||
+    (guestJoin.targetSessionId !== undefined &&
+      !isValidId(guestJoin.targetSessionId))
+  ) {
+    return { kind: 'invalid' as const, reason: 'invalid-guest' };
+  }
+  const tokenHash = await hashGuestToken(guestJoin.token);
+  if (tokenHash === null) {
+    return { kind: 'invalid' as const, reason: 'invalid-guest' };
+  }
+
+  const existingByOp = await guestCredByJoinOp(ctx, guestJoin.joinOpId);
+  if (existingByOp) {
+    return replayGuestJoin(ctx, existingByOp, guestJoin, tokenHash);
+  }
+
+  const now = Date.now();
+  const preBlocked = await checkAnonPreLookupLimits(ctx, args.code, now);
+  if (preBlocked) return preBlocked;
+
+  const normalized = normalizeInviteCode(args.code);
+  if (normalized === null) {
+    await chargeAnonLookupFailure(ctx, args.code, now);
+    return { kind: 'not-found' as const };
+  }
+  const session = await sessionByInvite(ctx, normalized);
+  if (!session) {
+    await chargeAnonLookupFailure(ctx, args.code, now);
+    return { kind: 'not-found' as const };
+  }
+  if (
+    guestJoin.targetSessionId !== undefined &&
+    session.sessionId !== guestJoin.targetSessionId
+  ) {
+    await chargeAnonLookupFailure(ctx, args.code, now);
+    return { kind: 'not-found' as const };
+  }
+  const ended = effectiveEndedAt(session, now);
+  if (ended !== null) {
+    await persistIdleEnd(ctx, session, ended);
+    await chargeAnonLookupFailure(ctx, args.code, now);
+    return { kind: 'not-found' as const };
+  }
+  if (now > session.inviteExpiresAt) {
+    await chargeAnonLookupFailure(ctx, args.code, now);
+    return { kind: 'not-found' as const };
+  }
+
+  const sessionBlocked = await checkAnonSessionLimits(ctx, session, now, true);
+  if (sessionBlocked) return sessionBlocked;
+  await chargeAnonBucket(
+    ctx,
+    anonSessionTotalKey(session.sessionId, session.inviteCode),
+    now
+  );
+  const recordSessionFailure = () =>
+    chargeAnonBucket(
+      ctx,
+      anonSessionFailKey(session.sessionId, session.inviteCode),
+      now
+    );
+
+  const customName =
+    args.displayName !== undefined
+      ? sanitizeDisplayName(args.displayName)
+      : undefined;
+  if (customName === null) {
+    await recordSessionFailure();
+    return { kind: 'invalid' as const, reason: 'display-name' };
+  }
+
+  const existingByHash = await guestCredByHash(ctx, tokenHash);
+  if (existingByHash) {
+    if (
+      existingByHash.revokedAt !== undefined &&
+      existingByHash.guestId === guestJoin.guestId &&
+      existingByHash.sessionId === session.sessionId
+    ) {
+      return existingByHash.revokedReason === 'removed'
+        ? { kind: 'removed' as const }
+        : { kind: 'left' as const };
+    }
+    await recordSessionFailure();
+    return { kind: 'invalid' as const, reason: 'token-reuse' };
+  }
+  if (
+    (await hasAnyMemberRow(ctx, guestJoin.guestId)) ||
+    (await hasAnyGuestCred(ctx, guestJoin.guestId))
+  ) {
+    await recordSessionFailure();
+    return { kind: 'invalid' as const, reason: 'guest-id-reuse' };
+  }
+
+  const members = await sessionMembers(ctx, session.sessionId);
+  const activeCount = members.filter((item) => item.status === 'active').length;
+  if (
+    activeCount >= SHARED_LIMITS.maxMembers ||
+    (await isGuestCredCapReached(ctx, session))
+  ) {
+    await recordSessionFailure();
+    return { kind: 'full' as const };
+  }
+
+  if (args.replaceSessionId !== undefined && !guestJoin.replaceGuest) {
+    await recordSessionFailure();
+    return { kind: 'invalid' as const, reason: 'replace-guest-required' };
+  }
+  let validatedReplace: Extract<ValidatedReplaceGuest, { kind: 'ok' }> | null =
+    null;
+  if (guestJoin.replaceGuest) {
+    const checked = await validateReplaceGuest(
+      ctx,
+      guestJoin.replaceGuest,
+      args.replaceSessionId,
+      session.sessionId
+    );
+    if (checked.kind !== 'ok') {
+      await recordSessionFailure();
+      return checked;
+    }
+    validatedReplace = checked;
+  }
+
+  if (validatedReplace) {
+    await applyReplaceGuest(
+      ctx,
+      validatedReplace.oldCred,
+      validatedReplace.oldMember,
+      validatedReplace.oldSession,
+      now
+    );
+  }
+
+  const displayName = customName ?? nextCrewDisplayName(members);
+  await ctx.db.insert('sharedMembers', {
+    sessionId: session.sessionId,
+    userId: guestJoin.guestId,
+    displayName,
+    role: 'member',
+    status: 'active',
+    membershipGen: GUEST_MEMBERSHIP_GEN,
+    principalKind: 'guest',
+    joinedAt: now
+  });
+  await ctx.db.insert('sharedGuestCredentials', {
+    guestId: guestJoin.guestId,
+    sessionId: session.sessionId,
+    membershipGen: GUEST_MEMBERSHIP_GEN,
+    inviteCode: session.inviteCode,
+    tokenHash,
+    joinOpId: guestJoin.joinOpId,
+    ...(validatedReplace
+      ? { replacedGuestId: validatedReplace.oldCred.guestId }
+      : {}),
+    issuedAt: now
+  });
+  await ctx.db.patch('sharedSessions', session._id, {
+    memberRev: session.memberRev + 1,
+    updatedAt: now
+  });
+  return {
+    kind: 'ok' as const,
+    sessionId: session.sessionId,
+    membershipGen: GUEST_MEMBERSHIP_GEN,
+    role: 'member' as const,
+    rev: session.rev,
+    alreadyMember: false
+  };
+};
 
 export const joinSession = mutation({
   args: {
     code: v.string(),
     displayName: v.optional(v.string()),
-    replaceSessionId: v.optional(v.string())
+    replaceSessionId: v.optional(v.string()),
+    guestJoin: v.optional(guestJoinValidator)
   },
   handler: async (ctx, args) => {
-    const userId = await userIdOf(ctx);
+    if (args.guestJoin !== undefined) {
+      return joinSessionGuest(ctx, {
+        code: args.code,
+        displayName: args.displayName,
+        replaceSessionId: args.replaceSessionId,
+        guestJoin: args.guestJoin
+      });
+    }
+    const userId = await accountUserIdOf(ctx);
     if (userId === null) return UNAUTHENTICATED;
     const now = Date.now();
     const limits = await loadRateLimits(ctx, userId, args.code, now);
@@ -1098,14 +1889,14 @@ export const joinSession = mutation({
     const displayName = customName ?? nextCrewDisplayName(members);
     const membershipGen = existingMember ? existingMember.membershipGen + 1 : 1;
     if (existingMember) {
-      await ctx.db.replace('sharedMembers', existingMember._id, {
-        sessionId: session.sessionId,
-        userId,
+      await ctx.db.patch('sharedMembers', existingMember._id, {
         displayName,
         role: 'member',
         status: 'active',
         membershipGen,
-        joinedAt: now
+        principalKind: 'account',
+        joinedAt: now,
+        leftAt: undefined
       });
     } else {
       await ctx.db.insert('sharedMembers', {
@@ -1115,6 +1906,7 @@ export const joinSession = mutation({
         role: 'member',
         status: 'active',
         membershipGen,
+        principalKind: 'account',
         joinedAt: now
       });
     }
@@ -1136,7 +1928,7 @@ export const joinSession = mutation({
 export const listActiveSession = query({
   args: {},
   handler: async (ctx) => {
-    const userId = await userIdOf(ctx);
+    const userId = await accountUserIdOf(ctx);
     if (userId === null) return UNAUTHENTICATED;
     const now = Date.now();
     const memberships = await activeUserMemberships(ctx, userId);
@@ -1161,15 +1953,16 @@ export const getSnapshot = query({
     sessionId: v.string(),
     cursor: v.optional(v.string()),
     limit: v.optional(v.number()),
-    expectedRev: v.optional(v.number())
+    expectedRev: v.optional(v.number()),
+    guest: v.optional(guestAuthValidator)
   },
   handler: async (ctx, args) => {
-    const userId = await userIdOf(ctx);
-    if (userId === null) return UNAUTHENTICATED;
-    const member = await memberOf(ctx, args.sessionId, userId);
-    if (!member) return { kind: 'not-found' as const };
-    if (member.status === 'removed') return { kind: 'removed' as const };
-    if (member.status === 'left') return { kind: 'left' as const };
+    const principal = await resolveSessionPrincipal(
+      ctx,
+      args.sessionId,
+      args.guest
+    );
+    if (principal.kind !== 'ok') return principal;
     const session = await sessionById(ctx, args.sessionId);
     if (!session) return { kind: 'not-found' as const };
     const now = Date.now();
@@ -1180,7 +1973,7 @@ export const getSnapshot = query({
     return buildSnapshotPage(
       ctx,
       session,
-      member,
+      principal.member,
       now,
       args.cursor,
       args.limit
@@ -1189,14 +1982,13 @@ export const getSnapshot = query({
 });
 
 export const watchHead = query({
-  args: { sessionId: v.string() },
-  handler: async (ctx, { sessionId }) => {
-    const userId = await userIdOf(ctx);
-    if (userId === null) return UNAUTHENTICATED;
-    const member = await memberOf(ctx, sessionId, userId);
-    if (!member) return { kind: 'not-found' as const };
-    if (member.status === 'removed') return { kind: 'removed' as const };
-    if (member.status === 'left') return { kind: 'left' as const };
+  args: {
+    sessionId: v.string(),
+    guest: v.optional(guestAuthValidator)
+  },
+  handler: async (ctx, { sessionId, guest }) => {
+    const principal = await resolveSessionPrincipal(ctx, sessionId, guest);
+    if (principal.kind !== 'ok') return principal;
     const session = await sessionById(ctx, sessionId);
     if (!session) return { kind: 'not-found' as const };
     const now = Date.now();
@@ -1214,8 +2006,8 @@ export const watchHead = query({
       rosterRev: session.rosterRev,
       endedAt,
       memberCount,
-      role: member.role,
-      membershipGen: member.membershipGen,
+      role: principal.member.role,
+      membershipGen: principal.member.membershipGen,
       inviteCode: session.inviteCode,
       inviteExpiresAt: session.inviteExpiresAt,
       latestOp: session.latestOp ?? null
@@ -1224,14 +2016,17 @@ export const watchHead = query({
 });
 
 export const watchMembers = query({
-  args: { sessionId: v.string() },
-  handler: async (ctx, { sessionId }) => {
-    const userId = await userIdOf(ctx);
-    if (userId === null) return UNAUTHENTICATED;
-    const member = await memberOf(ctx, sessionId, userId);
-    if (!member) return { kind: 'not-found' as const };
-    if (member.status === 'removed') return { kind: 'removed' as const };
-    if (member.status === 'left') return { kind: 'left' as const };
+  args: {
+    sessionId: v.string(),
+    guest: v.optional(guestAuthValidator)
+  },
+  handler: async (ctx, { sessionId, guest }) => {
+    const principal = await resolveSessionPrincipal(ctx, sessionId, guest);
+    if (principal.kind !== 'ok') return principal;
+    const session = await sessionById(ctx, sessionId);
+    if (!session || isSessionExpired(session, Date.now())) {
+      return { kind: 'not-found' as const };
+    }
     const members = await sessionMembers(ctx, sessionId);
     const active = members
       .filter((item) => item.status === 'active')
@@ -1253,15 +2048,16 @@ export const pullOps = query({
   args: {
     sessionId: v.string(),
     afterRev: v.number(),
-    limit: v.optional(v.number())
+    limit: v.optional(v.number()),
+    guest: v.optional(guestAuthValidator)
   },
   handler: async (ctx, args) => {
-    const userId = await userIdOf(ctx);
-    if (userId === null) return UNAUTHENTICATED;
-    const member = await memberOf(ctx, args.sessionId, userId);
-    if (!member) return { kind: 'not-found' as const };
-    if (member.status === 'removed') return { kind: 'removed' as const };
-    if (member.status === 'left') return { kind: 'left' as const };
+    const principal = await resolveSessionPrincipal(
+      ctx,
+      args.sessionId,
+      args.guest
+    );
+    if (principal.kind !== 'ok') return principal;
     const session = await sessionById(ctx, args.sessionId);
     if (!session) return { kind: 'not-found' as const };
     const now = Date.now();
@@ -1425,26 +2221,44 @@ const processSingleOp = async (
   return { result: outcome.result, mutated: false };
 };
 
+const countUnreceiptedOps = async (
+  ctx: Reader,
+  sessionId: string,
+  ops: readonly { readonly opId: string }[]
+): Promise<number> => {
+  let count = 0;
+  for (const entry of ops) {
+    if (!isValidId(entry.opId)) {
+      count += 1;
+      continue;
+    }
+    const existing = await opById(ctx, sessionId, entry.opId);
+    if (!existing) count += 1;
+  }
+  return count;
+};
+
 export const applyOps = mutation({
   args: {
     sessionId: v.string(),
     membershipGen: v.number(),
-    ops: v.array(batchOpEntry)
+    ops: v.array(batchOpEntry),
+    guest: v.optional(guestAuthValidator)
   },
   handler: async (ctx, args) => {
-    const userId = await userIdOf(ctx);
-    if (userId === null) return UNAUTHENTICATED;
+    const principal = await resolveSessionPrincipal(
+      ctx,
+      args.sessionId,
+      args.guest
+    );
+    if (principal.kind !== 'ok') return principal;
     if (args.ops.length === 0 || args.ops.length > SHARED_LIMITS.maxBatchOps) {
       return { kind: 'invalid' as const, reason: 'batch-size' };
     }
-    const member = await memberOf(ctx, args.sessionId, userId);
-    if (!member) return { kind: 'not-found' as const };
-    if (member.status === 'removed') return { kind: 'removed' as const };
-    if (member.status === 'left') return { kind: 'left' as const };
-    if (member.membershipGen !== args.membershipGen) {
+    if (principal.member.membershipGen !== args.membershipGen) {
       return {
         kind: 'stale-membership' as const,
-        membershipGen: member.membershipGen
+        membershipGen: principal.member.membershipGen
       };
     }
     const session = await sessionById(ctx, args.sessionId);
@@ -1454,6 +2268,26 @@ export const applyOps = mutation({
     if (ended !== null) {
       await persistIdleEnd(ctx, session, ended);
       return { kind: 'ended' as const, rev: session.rev };
+    }
+
+    if (principal.principalKind === 'guest') {
+      const unreceipted = await countUnreceiptedOps(
+        ctx,
+        args.sessionId,
+        args.ops
+      );
+      if (unreceipted > 0) {
+        const key = anonOpsKey(principal.userId);
+        const blocked = await checkAnonBucket(
+          ctx,
+          key,
+          ANON_GUEST_OPS_MAX,
+          now,
+          unreceipted
+        );
+        if (blocked) return blocked;
+        await chargeAnonBucket(ctx, key, now, unreceipted);
+      }
     }
 
     const counters: LiveSessionCounters = {
@@ -1477,7 +2311,7 @@ export const applyOps = mutation({
         ctx,
         session,
         counters,
-        userId,
+        principal.userId,
         args.membershipGen,
         now,
         entry,
@@ -1513,7 +2347,7 @@ export const endSession = mutation({
     endedAt: v.number()
   },
   handler: async (ctx, args) => {
-    const userId = await userIdOf(ctx);
+    const userId = await accountUserIdOf(ctx);
     if (userId === null) return UNAUTHENTICATED;
     if (!isValidId(args.opId) || !Number.isFinite(args.endedAt)) {
       return { kind: 'invalid' as const, reason: 'invalid-args' };
@@ -1581,10 +2415,165 @@ export const endSession = mutation({
   }
 });
 
+const revokeExistingGuestCred = async (
+  ctx: Writer,
+  cred: GuestCredRow,
+  sessionId: string,
+  now: number
+) => {
+  const member = await memberOf(ctx, sessionId, cred.guestId);
+  if (member?.status === 'removed' || cred.revokedReason === 'removed') {
+    if (cred.revokedAt === undefined || cred.revokedReason !== 'removed') {
+      await ctx.db.patch('sharedGuestCredentials', cred._id, {
+        revokedAt: cred.revokedAt ?? now,
+        revokedReason: 'removed'
+      });
+    }
+    return { kind: 'removed' as const };
+  }
+  if (cred.revokedAt !== undefined) {
+    if (member?.status === 'active') {
+      await ctx.db.patch('sharedMembers', member._id, {
+        status: 'left',
+        leftAt: now
+      });
+    }
+    return member ? { kind: 'ok' as const } : { kind: 'left' as const };
+  }
+  await ctx.db.patch('sharedGuestCredentials', cred._id, {
+    revokedAt: now,
+    revokedReason: 'left'
+  });
+  if (member?.status === 'active') {
+    await ctx.db.patch('sharedMembers', member._id, {
+      status: 'left',
+      leftAt: now
+    });
+    const session = await sessionById(ctx, sessionId);
+    if (session) {
+      const ended = effectiveEndedAt(session, now);
+      await ctx.db.patch('sharedSessions', session._id, {
+        memberRev: session.memberRev + 1,
+        ...(ended === null ? { updatedAt: now } : { endedAt: ended })
+      });
+    }
+  }
+  return { kind: 'ok' as const };
+};
+
+const insertPreRevokedTombstone = async (
+  ctx: Writer,
+  sessionId: string,
+  guest: GuestAuth,
+  tokenHash: string,
+  cancelJoinOpId: string,
+  now: number
+) => {
+  const session = await sessionById(ctx, sessionId);
+  if (!session || isSessionExpired(session, now)) {
+    return { kind: 'not-found' as const };
+  }
+  const ended = effectiveEndedAt(session, now);
+  if (ended !== null) {
+    await persistIdleEnd(ctx, session, ended);
+    return { kind: 'ended' as const };
+  }
+  if (
+    (await hasAnyMemberRow(ctx, guest.memberId)) ||
+    (await hasAnyGuestCred(ctx, guest.memberId))
+  ) {
+    return UNAUTHENTICATED;
+  }
+  const sessionBlocked = await checkAnonSessionLimits(ctx, session, now, false);
+  if (sessionBlocked) return sessionBlocked;
+  const creds = await guestCredsBySession(ctx, session.sessionId);
+  if (creds.length >= GUEST_CREDS_PER_SESSION_MAX) {
+    return { kind: 'left' as const };
+  }
+  await chargeAnonBucket(
+    ctx,
+    anonSessionTotalKey(session.sessionId, session.inviteCode),
+    now
+  );
+  await ctx.db.insert('sharedGuestCredentials', {
+    guestId: guest.memberId,
+    sessionId,
+    membershipGen: GUEST_MEMBERSHIP_GEN,
+    inviteCode: session.inviteCode,
+    tokenHash,
+    joinOpId: cancelJoinOpId,
+    issuedAt: now,
+    revokedAt: now,
+    revokedReason: 'left'
+  });
+  return { kind: 'left' as const };
+};
+
+const leaveSessionGuest = async (
+  ctx: Writer,
+  sessionId: string,
+  guest: GuestAuth,
+  cancelJoinOpId: string | undefined
+) => {
+  if (
+    guest.sessionId !== sessionId ||
+    !isValidGuestId(guest.memberId) ||
+    !isValidId(guest.sessionId) ||
+    guest.membershipGen !== GUEST_MEMBERSHIP_GEN
+  ) {
+    return UNAUTHENTICATED;
+  }
+  if (cancelJoinOpId !== undefined && !isValidClientId(cancelJoinOpId)) {
+    return UNAUTHENTICATED;
+  }
+  const tokenHash = await hashGuestToken(guest.token);
+  if (tokenHash === null) return UNAUTHENTICATED;
+
+  const [byHash, byOp] = await Promise.all([
+    guestCredByHash(ctx, tokenHash),
+    cancelJoinOpId !== undefined
+      ? guestCredByJoinOp(ctx, cancelJoinOpId)
+      : Promise.resolve(null)
+  ]);
+  if (byHash && byOp && byHash._id !== byOp._id) {
+    return UNAUTHENTICATED;
+  }
+  const cred = byHash ?? byOp;
+  const now = Date.now();
+  if (cred) {
+    if (
+      cred.guestId !== guest.memberId ||
+      cred.sessionId !== sessionId ||
+      cred.tokenHash !== tokenHash ||
+      cred.membershipGen !== guest.membershipGen ||
+      (cancelJoinOpId !== undefined && cred.joinOpId !== cancelJoinOpId)
+    ) {
+      return UNAUTHENTICATED;
+    }
+    return revokeExistingGuestCred(ctx, cred, sessionId, now);
+  }
+  if (cancelJoinOpId === undefined) return UNAUTHENTICATED;
+  return insertPreRevokedTombstone(
+    ctx,
+    sessionId,
+    guest,
+    tokenHash,
+    cancelJoinOpId,
+    now
+  );
+};
+
 export const leaveSession = mutation({
-  args: { sessionId: v.string() },
-  handler: async (ctx, { sessionId }) => {
-    const userId = await userIdOf(ctx);
+  args: {
+    sessionId: v.string(),
+    guest: v.optional(guestAuthValidator),
+    cancelJoinOpId: v.optional(v.string())
+  },
+  handler: async (ctx, { sessionId, guest, cancelJoinOpId }) => {
+    if (guest !== undefined) {
+      return leaveSessionGuest(ctx, sessionId, guest, cancelJoinOpId);
+    }
+    const userId = await accountUserIdOf(ctx);
     if (userId === null) return UNAUTHENTICATED;
     const member = await memberOf(ctx, sessionId, userId);
     if (!member) return { kind: 'not-found' as const };
@@ -1607,10 +2596,27 @@ export const leaveSession = mutation({
   }
 });
 
+const revokeGuestCredentialsRemoved = async (
+  ctx: Writer,
+  targetUserId: string,
+  sessionId: string,
+  now: number
+): Promise<void> => {
+  const creds = await guestCredsByGuestSession(ctx, targetUserId, sessionId);
+  for (const cred of creds) {
+    if (cred.revokedAt === undefined || cred.revokedReason !== 'removed') {
+      await ctx.db.patch('sharedGuestCredentials', cred._id, {
+        revokedAt: cred.revokedAt ?? now,
+        revokedReason: 'removed'
+      });
+    }
+  }
+};
+
 export const removeMember = mutation({
   args: { sessionId: v.string(), targetUserId: v.string() },
   handler: async (ctx, { sessionId, targetUserId }) => {
-    const userId = await userIdOf(ctx);
+    const userId = await accountUserIdOf(ctx);
     if (userId === null) return UNAUTHENTICATED;
     const caller = await memberOf(ctx, sessionId, userId);
     if (!caller) return { kind: 'not-found' as const };
@@ -1629,6 +2635,7 @@ export const removeMember = mutation({
     const target = await memberOf(ctx, sessionId, targetUserId);
     if (!target) return { kind: 'not-found' as const };
     if (target.status === 'removed') {
+      await revokeGuestCredentialsRemoved(ctx, targetUserId, sessionId, now);
       return {
         kind: 'ok' as const,
         inviteCode: session.inviteCode,
@@ -1644,6 +2651,7 @@ export const removeMember = mutation({
       status: 'removed',
       leftAt: now
     });
+    await revokeGuestCredentialsRemoved(ctx, targetUserId, sessionId, now);
     await ctx.db.patch('sharedSessions', session._id, {
       inviteCode,
       inviteExpiresAt,
@@ -1657,7 +2665,7 @@ export const removeMember = mutation({
 export const rotateInvite = mutation({
   args: { sessionId: v.string() },
   handler: async (ctx, { sessionId }) => {
-    const userId = await userIdOf(ctx);
+    const userId = await accountUserIdOf(ctx);
     if (userId === null) return UNAUTHENTICATED;
     const caller = await memberOf(ctx, sessionId, userId);
     if (!caller) return { kind: 'not-found' as const };
@@ -1686,28 +2694,28 @@ export const rotateInvite = mutation({
 });
 
 export const updateDisplayName = mutation({
-  args: { sessionId: v.string(), displayName: v.string() },
-  handler: async (ctx, { sessionId, displayName }) => {
-    const userId = await userIdOf(ctx);
-    if (userId === null) return UNAUTHENTICATED;
+  args: {
+    sessionId: v.string(),
+    displayName: v.string(),
+    guest: v.optional(guestAuthValidator)
+  },
+  handler: async (ctx, { sessionId, displayName, guest }) => {
+    const principal = await resolveSessionPrincipal(ctx, sessionId, guest);
+    if (principal.kind !== 'ok') return principal;
     const sanitized = sanitizeDisplayName(displayName);
     if (sanitized === null) {
       return { kind: 'invalid' as const, reason: 'display-name' };
     }
-    const member = await memberOf(ctx, sessionId, userId);
-    if (!member) return { kind: 'not-found' as const };
-    if (member.status === 'removed') return { kind: 'removed' as const };
-    if (member.status === 'left') return { kind: 'left' as const };
     const session = await sessionById(ctx, sessionId);
     if (!session) return { kind: 'not-found' as const };
     const now = Date.now();
     if (effectiveEndedAt(session, now) !== null) {
       return { kind: 'ended' as const };
     }
-    if (member.displayName === sanitized) {
+    if (principal.member.displayName === sanitized) {
       return { kind: 'ok' as const, displayName: sanitized };
     }
-    await ctx.db.patch('sharedMembers', member._id, {
+    await ctx.db.patch('sharedMembers', principal.member._id, {
       displayName: sanitized
     });
     await ctx.db.patch('sharedSessions', session._id, {

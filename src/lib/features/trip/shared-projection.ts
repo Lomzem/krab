@@ -75,21 +75,15 @@ export const normalizeInviteCode = (raw: string): string | null => {
   return cleaned;
 };
 
-const hasControlChar = (value: string): boolean => {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-};
+const DISALLOWED_DISPLAY_NAME_RE = /[\p{Cc}\p{Cf}]/u;
 
 export const sanitizeDisplayName = (raw: string): string | null => {
+  if (DISALLOWED_DISPLAY_NAME_RE.test(raw)) return null;
   const trimmed = raw.trim();
   if (
     trimmed.length === 0 ||
     trimmed.length > SHARED_LIMITS.maxDisplayNameChars ||
-    trimmed.includes('@') ||
-    hasControlChar(trimmed)
+    trimmed.includes('@')
   ) {
     return null;
   }

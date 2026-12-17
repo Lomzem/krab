@@ -26,7 +26,11 @@ const INDEXES: Record<string, readonly string[]> = {
   by_session_gear_active: ['sessionId', 'gearId', 'active'],
   by_session_rev: ['sessionId', 'rev'],
   by_session_op: ['sessionId', 'opId'],
-  by_prefix: ['codePrefix']
+  by_prefix: ['codePrefix'],
+  by_hash: ['tokenHash'],
+  by_join_op: ['joinOpId'],
+  by_guest_session: ['guestId', 'sessionId'],
+  by_key: ['key']
 };
 
 const stripUndefined = (

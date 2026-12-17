@@ -66,7 +66,11 @@ const INDEXES: Record<string, readonly string[]> = {
   by_session_rev: ['sessionId', 'rev'],
   by_session_op: ['sessionId', 'opId'],
   by_user: ['userId'],
-  by_prefix: ['codePrefix']
+  by_prefix: ['codePrefix'],
+  by_hash: ['tokenHash'],
+  by_join_op: ['joinOpId'],
+  by_guest_session: ['guestId', 'sessionId'],
+  by_key: ['key']
 };
 
 const handlerOf = (fn: unknown): Handler =>

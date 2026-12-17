@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   applyOps,
@@ -21,6 +22,7 @@ import {
   isValidClientId,
   INVITE_ALPHABET,
   sameSharedOp,
+  sanitizeDisplayName as serverSanitizeDisplayName,
   SESSION_BASE_BYTES,
   SHARED_LIMITS,
   utf8ByteLength,
@@ -33,6 +35,7 @@ import {
   pull as soloPull,
   pushBatch as soloPushBatch
 } from '../../../../convex/trips';
+import { sanitizeDisplayName as clientSanitizeDisplayName } from '#lib/features/trip/index.js';
 import { createFakeConvexDb, handlerOf } from './fake-convex-db';
 
 const T0 = Date.UTC(2026, 6, 1, 14, 0, 0);
@@ -175,7 +178,11 @@ it('rejects unauthenticated callers and outsiders across all endpoints', async (
     await h.call(createSession, null, { opId: 'c1', sessionId: 's2' })
   ).toEqual({ kind: 'unauthenticated' });
   expect(await h.call(previewInvite, null, { code })).toEqual({
-    kind: 'unauthenticated'
+    kind: 'ok',
+    sessionId: 'sess-auth',
+    memberCount: 1,
+    dropCount: 0,
+    alreadyMember: false
   });
   expect(await h.call(joinSession, null, { code })).toEqual({
     kind: 'unauthenticated'
@@ -2102,4 +2109,1255 @@ it('counts only unknown codes toward join limits and stores no rows for rejected
   });
   expect(rejected.results.every((res) => res.kind !== 'ok')).toBe(true);
   expect(h.store.rowsOf('sharedOps')).toHaveLength(opsBefore);
+});
+
+const makeGuestIdentity = (seed: number) => {
+  const hex = seed.toString(16).padStart(32, '0');
+  const raw = Buffer.alloc(32);
+  raw.writeUInt32BE(seed, 0);
+  raw.writeUInt32BE(seed ^ 0x5a5a5a5a, 4);
+  for (let i = 8; i < 32; i += 1) {
+    raw[i] = (seed + i * 17) & 0xff;
+  }
+  const token = raw.toString('base64url');
+  const expectedHash = createHash('sha256')
+    .update(Buffer.concat([Buffer.from('krab-guest-v1\0'), raw]))
+    .digest('hex');
+  return {
+    guestId: `guest:${hex}`,
+    token,
+    joinOpId: `join-op-${String(seed)}`,
+    expectedHash
+  };
+};
+
+const guestCredOf = (
+  identity: ReturnType<typeof makeGuestIdentity>,
+  sessionId: string,
+  membershipGen = 1
+) => ({
+  memberId: identity.guestId,
+  sessionId,
+  membershipGen,
+  token: identity.token
+});
+
+it('admits guests with zero-input Crew N names, stores only domain-tagged SHA-256 digests, enforces canonical inputs before lookup, and rejects C1/bidi/format display names on client and server', async () => {
+  const disallowedNames = [
+    '\u0007Bell',
+    'Tab\tName',
+    'Del\u007fName',
+    'C1\u0080Name',
+    '\u0085NextLine',
+    'C1End\u009f',
+    'Bidi\u061cAlm',
+    'Lrm\u200eName',
+    'Rlm\u200fName',
+    'Lre\u202aName',
+    'Rlo\u202eName',
+    'Lri\u2066Name',
+    'Pdi\u2069Name',
+    'Zwsp\u200bName',
+    'Zwj\u200dName',
+    '\ufeffBomName'
+  ];
+  for (const bad of disallowedNames) {
+    expect(serverSanitizeDisplayName(bad)).toBeNull();
+    expect(clientSanitizeDisplayName(bad)).toBeNull();
+  }
+  for (const good of ['Crew 2', '  Deckhand  ', 'Åse 🦀']) {
+    expect(serverSanitizeDisplayName(good)).toBe(good.trim());
+    expect(clientSanitizeDisplayName(good)).toBe(good.trim());
+  }
+
+  const h = createHarness();
+  const created = await createBasicSession(h, 'host-1', 'sess-guest-1');
+  const code = created.snapshot.session.inviteCode;
+  const g1 = makeGuestIdentity(1);
+
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: 'guest:UPPERCASE00000000000000000000000',
+        token: g1.token,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-guest-1'
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'invalid-guest' });
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: `${'A'.repeat(42)}B`,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-guest-1'
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'invalid-guest' });
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: g1.token,
+        joinOpId: 'bad:op-id',
+        targetSessionId: 'sess-guest-1'
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'invalid-guest' });
+  expect(h.store.rowsOf('sharedAnonLimits')).toEqual([]);
+  expect(h.store.rowsOf('sharedGuestCredentials')).toEqual([]);
+
+  const joined = await h.call<{
+    kind: string;
+    sessionId?: string;
+    membershipGen?: number;
+    role?: string;
+    alreadyMember?: boolean;
+  }>(joinSession, null, {
+    code,
+    guestJoin: {
+      guestId: g1.guestId,
+      token: g1.token,
+      joinOpId: g1.joinOpId,
+      targetSessionId: 'sess-guest-1'
+    }
+  });
+  expect(joined).toEqual({
+    kind: 'ok',
+    sessionId: 'sess-guest-1',
+    membershipGen: 1,
+    role: 'member',
+    rev: 0,
+    alreadyMember: false
+  });
+
+  const credRows = h.store.rowsOf('sharedGuestCredentials');
+  expect(credRows).toHaveLength(1);
+  expect(credRows[0]?.tokenHash).toBe(g1.expectedHash);
+  expect(JSON.stringify(credRows[0])).not.toContain(g1.token);
+
+  const memberRow = h.store
+    .rowsOf('sharedMembers')
+    .find((row) => row.userId === g1.guestId);
+  expect(memberRow?.displayName).toBe('Crew 2');
+  expect(memberRow?.principalKind).toBe('guest');
+
+  const guest = guestCredOf(g1, 'sess-guest-1');
+  const membersRes = await h.call<{
+    kind: string;
+    members: Record<string, unknown>[];
+  }>(watchMembers, null, { sessionId: 'sess-guest-1', guest });
+  expect(membersRes.kind).toBe('ok');
+  expect(membersRes.members.map((m) => m.displayName)).toEqual([
+    'Host',
+    'Crew 2'
+  ]);
+  for (const member of membersRes.members) {
+    expect(Object.keys(member).toSorted((a, b) => a.localeCompare(b))).toEqual([
+      'displayName',
+      'joinedAt',
+      'role',
+      'userId'
+    ]);
+  }
+
+  expect(
+    await h.call(updateDisplayName, null, {
+      sessionId: 'sess-guest-1',
+      displayName: 'Mate\u202e2',
+      guest
+    })
+  ).toEqual({ kind: 'invalid', reason: 'display-name' });
+  expect(
+    await h.call(updateDisplayName, null, {
+      sessionId: 'sess-guest-1',
+      displayName: '  Deckhand  ',
+      guest
+    })
+  ).toEqual({ kind: 'ok', displayName: 'Deckhand' });
+
+  const applied = await h.call<ApplyOk>(applyOps, null, {
+    sessionId: 'sess-guest-1',
+    membershipGen: 1,
+    guest,
+    ops: [
+      { opId: 'g-drop-1', op: placeDropOp({ dropId: 'gd-1', gearId: 'gg-1' }) },
+      {
+        opId: 'g-sneak-end',
+        op: { type: 'endSession', endedAt: T0 + 2000 }
+      }
+    ]
+  });
+  expect(applied.kind).toBe('ok');
+  expect(applied.results[0]?.kind).toBe('ok');
+  expect(applied.results[1]).toEqual({
+    opId: 'g-sneak-end',
+    kind: 'invalid',
+    reason: 'use-end-session'
+  });
+
+  const snap = await h.call<SnapshotOk>(getSnapshot, null, {
+    sessionId: 'sess-guest-1',
+    guest
+  });
+  expect(snap.kind).toBe('ok');
+  expect(snap.session.displayName).toBe('Deckhand');
+  expect(snap.drops).toHaveLength(1);
+  const head = await h.call<{ kind: string; rev: number }>(watchHead, null, {
+    sessionId: 'sess-guest-1',
+    guest
+  });
+  expect(head).toMatchObject({ kind: 'ok', rev: 1 });
+  const pulled = await h.call<{ kind: string; ops: unknown[] }>(pullOps, null, {
+    sessionId: 'sess-guest-1',
+    afterRev: 0,
+    guest
+  });
+  expect(pulled.kind).toBe('ok');
+  expect(pulled.ops).toHaveLength(1);
+});
+
+it('keeps host endpoints Clerk-only, rejects guest:-prefixed Clerk subjects, and never falls back to Clerk JWT when guest arg is supplied', async () => {
+  const h = createHarness();
+  const created = await createBasicSession(h, 'host-1', 'sess-boundary');
+  const code = created.snapshot.session.inviteCode;
+  const g1 = makeGuestIdentity(10);
+  const g2 = makeGuestIdentity(11);
+
+  await h.call(joinSession, null, {
+    code,
+    guestJoin: {
+      guestId: g1.guestId,
+      token: g1.token,
+      joinOpId: g1.joinOpId,
+      targetSessionId: 'sess-boundary'
+    }
+  });
+
+  const forgedSubject = g1.guestId;
+  expect(
+    await h.call(createSession, forgedSubject, {
+      opId: 'c-forged',
+      sessionId: 's-forged'
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(await h.call(listActiveSession, forgedSubject, {})).toEqual({
+    kind: 'unauthenticated'
+  });
+  expect(
+    await h.call(endSession, forgedSubject, {
+      sessionId: 'sess-boundary',
+      opId: 'e-forged',
+      endedAt: T0 + 1000
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(removeMember, forgedSubject, {
+      sessionId: 'sess-boundary',
+      targetUserId: 'host-1'
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(rotateInvite, forgedSubject, { sessionId: 'sess-boundary' })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(await h.call(previewInvite, forgedSubject, { code })).toEqual({
+    kind: 'unauthenticated'
+  });
+  expect(await h.call(joinSession, forgedSubject, { code })).toEqual({
+    kind: 'unauthenticated'
+  });
+  expect(
+    await h.call(getSnapshot, forgedSubject, { sessionId: 'sess-boundary' })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(watchHead, forgedSubject, { sessionId: 'sess-boundary' })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(watchMembers, forgedSubject, { sessionId: 'sess-boundary' })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(pullOps, forgedSubject, {
+      sessionId: 'sess-boundary',
+      afterRev: 0
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(applyOps, forgedSubject, {
+      sessionId: 'sess-boundary',
+      membershipGen: 1,
+      ops: [{ opId: 'o1', op: placeDropOp() }]
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(leaveSession, forgedSubject, { sessionId: 'sess-boundary' })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(updateDisplayName, forgedSubject, {
+      sessionId: 'sess-boundary',
+      displayName: 'Spoof'
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+
+  const bogusGuest = guestCredOf(g2, 'sess-boundary');
+  expect(
+    await h.call(getSnapshot, 'host-1', {
+      sessionId: 'sess-boundary',
+      guest: bogusGuest
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(watchHead, 'host-1', {
+      sessionId: 'sess-boundary',
+      guest: bogusGuest
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(watchMembers, 'host-1', {
+      sessionId: 'sess-boundary',
+      guest: bogusGuest
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(pullOps, 'host-1', {
+      sessionId: 'sess-boundary',
+      afterRev: 0,
+      guest: bogusGuest
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(applyOps, 'host-1', {
+      sessionId: 'sess-boundary',
+      membershipGen: 1,
+      ops: [{ opId: 'o2', op: placeDropOp() }],
+      guest: bogusGuest
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(updateDisplayName, 'host-1', {
+      sessionId: 'sess-boundary',
+      displayName: 'Hijack',
+      guest: bogusGuest
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(leaveSession, 'host-1', {
+      sessionId: 'sess-boundary',
+      guest: bogusGuest
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(joinSession, 'host-1', {
+      code,
+      guestJoin: {
+        guestId: 'bad-id',
+        token: g2.token,
+        joinOpId: g2.joinOpId
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'invalid-guest' });
+  expect(
+    await h.call(watchHead, null, {
+      sessionId: 'sess-boundary',
+      guest: guestCredOf(g1, 'sess-other')
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+  expect(
+    await h.call(watchHead, null, {
+      sessionId: 'sess-boundary',
+      guest: guestCredOf(g1, 'sess-boundary', 2)
+    })
+  ).toEqual({ kind: 'unauthenticated' });
+});
+
+it('enforces by_join_op replay-first idempotency, targetSessionId binding, and fresh guestId/tokenHash uniqueness without reactivating revoked credentials', async () => {
+  const h = createHarness();
+  const s1 = await createBasicSession(h, 'host-1', 'sess-replay-1');
+  await createBasicSession(h, 'host-2', 'sess-replay-2');
+  const code1 = s1.snapshot.session.inviteCode;
+  const g1 = makeGuestIdentity(20);
+  const g2 = makeGuestIdentity(21);
+
+  expect(
+    await h.call(joinSession, null, {
+      code: code1,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: g1.token,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-replay-2'
+      }
+    })
+  ).toEqual({ kind: 'not-found' });
+  expect(h.store.rowsOf('sharedGuestCredentials')).toEqual([]);
+
+  const first = await h.call(joinSession, null, {
+    code: code1,
+    guestJoin: {
+      guestId: g1.guestId,
+      token: g1.token,
+      joinOpId: g1.joinOpId,
+      targetSessionId: 'sess-replay-1'
+    }
+  });
+  expect(first).toEqual({
+    kind: 'ok',
+    sessionId: 'sess-replay-1',
+    membershipGen: 1,
+    role: 'member',
+    rev: 0,
+    alreadyMember: false
+  });
+
+  const rotated = await h.call<{ kind: string; inviteCode: string }>(
+    rotateInvite,
+    'host-1',
+    { sessionId: 'sess-replay-1' }
+  );
+  for (let i = 3; i <= 8; i += 1) {
+    expect(
+      (await joinCrew(h, `crew-${String(i)}`, rotated.inviteCode)).kind
+    ).toBe('ok');
+  }
+
+  expect(
+    await h.call(joinSession, null, {
+      code: code1,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: g1.token,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-replay-1'
+      }
+    })
+  ).toEqual({
+    kind: 'ok',
+    sessionId: 'sess-replay-1',
+    membershipGen: 1,
+    role: 'member',
+    rev: 0,
+    alreadyMember: true
+  });
+
+  expect(
+    await h.call(joinSession, null, {
+      code: code1,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: g1.token,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-replay-2'
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'join-op-mismatch' });
+  expect(
+    await h.call(joinSession, null, {
+      code: code1,
+      guestJoin: {
+        guestId: g2.guestId,
+        token: g1.token,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-replay-1'
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'join-op-mismatch' });
+  expect(
+    await h.call(joinSession, null, {
+      code: code1,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: g2.token,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-replay-1'
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'join-op-mismatch' });
+
+  await h.call(leaveSession, 'crew-8', { sessionId: 'sess-replay-1' });
+  expect(
+    await h.call(joinSession, null, {
+      code: rotated.inviteCode,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: g2.token,
+        joinOpId: 'op-reuse-guest-id',
+        targetSessionId: 'sess-replay-1'
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'guest-id-reuse' });
+  expect(
+    await h.call(joinSession, null, {
+      code: rotated.inviteCode,
+      guestJoin: {
+        guestId: g2.guestId,
+        token: g1.token,
+        joinOpId: 'op-reuse-token',
+        targetSessionId: 'sess-replay-1'
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'token-reuse' });
+
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-replay-1',
+      guest: guestCredOf(g1, 'sess-replay-1')
+    })
+  ).toEqual({ kind: 'ok' });
+  expect(
+    await h.call(joinSession, null, {
+      code: rotated.inviteCode,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: g1.token,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-replay-1'
+      }
+    })
+  ).toEqual({ kind: 'left' });
+
+  const g3 = makeGuestIdentity(22);
+  expect(
+    await h.call(joinSession, null, {
+      code: rotated.inviteCode,
+      guestJoin: {
+        guestId: g3.guestId,
+        token: g3.token,
+        joinOpId: g3.joinOpId,
+        targetSessionId: 'sess-replay-1'
+      }
+    })
+  ).toMatchObject({ kind: 'ok', alreadyMember: false });
+  await h.call(removeMember, 'host-1', {
+    sessionId: 'sess-replay-1',
+    targetUserId: g3.guestId
+  });
+  expect(
+    await h.call(joinSession, null, {
+      code: rotated.inviteCode,
+      guestJoin: {
+        guestId: g3.guestId,
+        token: g3.token,
+        joinOpId: g3.joinOpId,
+        targetSessionId: 'sess-replay-1'
+      }
+    })
+  ).toEqual({ kind: 'removed' });
+});
+
+it('handles both commit orders for delayed joinSession vs pre-revocation leaveSession(cancelJoinOpId)', async () => {
+  const h = createHarness();
+  const created = await createBasicSession(h, 'host-1', 'sess-race');
+  const code = created.snapshot.session.inviteCode;
+
+  const gCommitFirst = makeGuestIdentity(30);
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: gCommitFirst.guestId,
+        token: gCommitFirst.token,
+        joinOpId: gCommitFirst.joinOpId,
+        targetSessionId: 'sess-race'
+      }
+    })
+  ).toMatchObject({ kind: 'ok', alreadyMember: false });
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-race',
+      guest: guestCredOf(gCommitFirst, 'sess-race'),
+      cancelJoinOpId: gCommitFirst.joinOpId
+    })
+  ).toEqual({ kind: 'ok' });
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-race',
+      guest: guestCredOf(gCommitFirst, 'sess-race'),
+      cancelJoinOpId: gCommitFirst.joinOpId
+    })
+  ).toEqual({ kind: 'ok' });
+  expect(
+    await h.call(watchHead, null, {
+      sessionId: 'sess-race',
+      guest: guestCredOf(gCommitFirst, 'sess-race')
+    })
+  ).toEqual({ kind: 'left' });
+
+  const gCancelFirst = makeGuestIdentity(31);
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-race',
+      guest: guestCredOf(gCancelFirst, 'sess-race'),
+      cancelJoinOpId: gCancelFirst.joinOpId
+    })
+  ).toEqual({ kind: 'left' });
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-race',
+      guest: guestCredOf(gCancelFirst, 'sess-race'),
+      cancelJoinOpId: gCancelFirst.joinOpId
+    })
+  ).toEqual({ kind: 'left' });
+  expect(
+    h.store
+      .rowsOf('sharedMembers')
+      .filter((row) => row.userId === gCancelFirst.guestId)
+  ).toEqual([]);
+
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: gCancelFirst.guestId,
+        token: gCancelFirst.token,
+        joinOpId: gCancelFirst.joinOpId,
+        targetSessionId: 'sess-race'
+      }
+    })
+  ).toEqual({ kind: 'left' });
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: gCancelFirst.guestId,
+        token: gCancelFirst.token,
+        joinOpId: 'different-op-same-token',
+        targetSessionId: 'sess-race'
+      }
+    })
+  ).toEqual({ kind: 'left' });
+  expect(
+    h.store
+      .rowsOf('sharedMembers')
+      .filter((row) => row.userId === gCancelFirst.guestId)
+  ).toEqual([]);
+  expect(
+    await h.call(watchHead, null, {
+      sessionId: 'sess-race',
+      guest: guestCredOf(gCancelFirst, 'sess-race')
+    })
+  ).toEqual({ kind: 'left' });
+
+  const gMissing = makeGuestIdentity(32);
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-does-not-exist',
+      guest: guestCredOf(gMissing, 'sess-does-not-exist'),
+      cancelJoinOpId: gMissing.joinOpId
+    })
+  ).toEqual({ kind: 'not-found' });
+
+  await h.call(endSession, 'host-1', {
+    sessionId: 'sess-race',
+    opId: 'end-race',
+    endedAt: T0 + 5000
+  });
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-race',
+      guest: guestCredOf(gMissing, 'sess-race'),
+      cancelJoinOpId: gMissing.joinOpId
+    })
+  ).toEqual({ kind: 'ended' });
+  now = T0 + 5000 + SHARED_LIMITS.endedRetentionMs + 1000;
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-race',
+      guest: guestCredOf(gMissing, 'sess-race'),
+      cancelJoinOpId: gMissing.joinOpId
+    })
+  ).toEqual({ kind: 'not-found' });
+});
+
+it('performs atomic replaceGuest crew switch while keeping source intact on failure and preserving concurrent host removal', async () => {
+  const h = createHarness();
+  const sA = await createBasicSession(h, 'host-a', 'sess-a');
+  const sB = await createBasicSession(h, 'host-b', 'sess-b');
+  const sC = await createBasicSession(h, 'host-c', 'sess-c');
+  const codeA = sA.snapshot.session.inviteCode;
+  const codeB = sB.snapshot.session.inviteCode;
+  const codeC = sC.snapshot.session.inviteCode;
+
+  const g1 = makeGuestIdentity(40);
+  const g2 = makeGuestIdentity(41);
+  const g3 = makeGuestIdentity(42);
+  await h.call(joinSession, null, {
+    code: codeA,
+    guestJoin: {
+      guestId: g1.guestId,
+      token: g1.token,
+      joinOpId: g1.joinOpId,
+      targetSessionId: 'sess-a'
+    }
+  });
+  const g1Auth = guestCredOf(g1, 'sess-a');
+
+  expect(
+    await h.call(joinSession, null, {
+      code: 'ZZZZZ2',
+      replaceSessionId: 'sess-a',
+      guestJoin: {
+        guestId: g2.guestId,
+        token: g2.token,
+        joinOpId: g2.joinOpId,
+        targetSessionId: 'sess-b',
+        replaceGuest: g1Auth
+      }
+    })
+  ).toEqual({ kind: 'not-found' });
+  expect(
+    await h.call(joinSession, null, {
+      code: codeA,
+      replaceSessionId: 'sess-a',
+      guestJoin: {
+        guestId: g2.guestId,
+        token: g2.token,
+        joinOpId: g2.joinOpId,
+        targetSessionId: 'sess-a',
+        replaceGuest: g1Auth
+      }
+    })
+  ).toEqual({ kind: 'invalid', reason: 'same-session' });
+  expect(
+    await h.call(watchHead, null, { sessionId: 'sess-a', guest: g1Auth })
+  ).toMatchObject({ kind: 'ok', sessionId: 'sess-a' });
+
+  expect(
+    await h.call(joinSession, null, {
+      code: codeB,
+      replaceSessionId: 'sess-a',
+      guestJoin: {
+        guestId: g2.guestId,
+        token: g2.token,
+        joinOpId: g2.joinOpId,
+        targetSessionId: 'sess-b',
+        replaceGuest: g1Auth
+      }
+    })
+  ).toEqual({
+    kind: 'ok',
+    sessionId: 'sess-b',
+    membershipGen: 1,
+    role: 'member',
+    rev: 0,
+    alreadyMember: false
+  });
+  expect(
+    await h.call(watchHead, null, { sessionId: 'sess-a', guest: g1Auth })
+  ).toEqual({ kind: 'left' });
+  const g2CredRow = h.store
+    .rowsOf('sharedGuestCredentials')
+    .find((row) => row.guestId === g2.guestId);
+  expect(g2CredRow?.replacedGuestId).toBe(g1.guestId);
+
+  await h.call(removeMember, 'host-b', {
+    sessionId: 'sess-b',
+    targetUserId: g2.guestId
+  });
+  const g2Auth = guestCredOf(g2, 'sess-b');
+  expect(
+    await h.call(joinSession, null, {
+      code: codeC,
+      replaceSessionId: 'sess-b',
+      guestJoin: {
+        guestId: g3.guestId,
+        token: g3.token,
+        joinOpId: g3.joinOpId,
+        targetSessionId: 'sess-c',
+        replaceGuest: g2Auth
+      }
+    })
+  ).toMatchObject({ kind: 'ok', sessionId: 'sess-c', alreadyMember: false });
+
+  const g2MemberAfter = h.store
+    .rowsOf('sharedMembers')
+    .find((row) => row.userId === g2.guestId);
+  const g2CredAfter = h.store
+    .rowsOf('sharedGuestCredentials')
+    .find((row) => row.guestId === g2.guestId);
+  expect(g2MemberAfter?.status).toBe('removed');
+  expect(g2CredAfter?.revokedReason).toBe('removed');
+  expect(
+    await h.call(watchHead, null, { sessionId: 'sess-b', guest: g2Auth })
+  ).toEqual({ kind: 'removed' });
+});
+
+it('handles anonymous and cross-session previewInvite, removeMember tombstone semantics, watchMembers not-found expiry, and endSession catch-up plus post-retention leaveSession', async () => {
+  const h = createHarness();
+  const s1 = await createBasicSession(h, 'host-1', 'sess-life-1');
+  const s2 = await createBasicSession(h, 'host-2', 'sess-life-2');
+  const code1 = s1.snapshot.session.inviteCode;
+  const code2 = s2.snapshot.session.inviteCode;
+
+  expect(await h.call(previewInvite, null, { code: 'bad' })).toEqual({
+    kind: 'not-found'
+  });
+  expect(await h.call(previewInvite, null, { code: code1 })).toEqual({
+    kind: 'ok',
+    sessionId: 'sess-life-1',
+    memberCount: 1,
+    dropCount: 0,
+    alreadyMember: false
+  });
+
+  const g1 = makeGuestIdentity(50);
+  const g2 = makeGuestIdentity(51);
+  await h.call(joinSession, null, {
+    code: code1,
+    guestJoin: {
+      guestId: g1.guestId,
+      token: g1.token,
+      joinOpId: g1.joinOpId,
+      targetSessionId: 'sess-life-1'
+    }
+  });
+  await h.call(joinSession, null, {
+    code: code1,
+    guestJoin: {
+      guestId: g2.guestId,
+      token: g2.token,
+      joinOpId: g2.joinOpId,
+      targetSessionId: 'sess-life-1'
+    }
+  });
+  const g1Auth = guestCredOf(g1, 'sess-life-1');
+  const g2Auth = guestCredOf(g2, 'sess-life-1');
+
+  expect(
+    await h.call(previewInvite, null, { code: code1, guest: g1Auth })
+  ).toEqual({
+    kind: 'ok',
+    sessionId: 'sess-life-1',
+    memberCount: 3,
+    dropCount: 0,
+    alreadyMember: true
+  });
+  expect(
+    await h.call(previewInvite, null, { code: code2, guest: g1Auth })
+  ).toEqual({
+    kind: 'ok',
+    sessionId: 'sess-life-2',
+    memberCount: 1,
+    dropCount: 0,
+    alreadyMember: false
+  });
+
+  const removed = await h.call<{ kind: string; inviteCode: string }>(
+    removeMember,
+    'host-1',
+    { sessionId: 'sess-life-1', targetUserId: g1.guestId }
+  );
+  expect(removed.kind).toBe('ok');
+  expect(removed.inviteCode).not.toBe(code1);
+  const g1Row = h.store
+    .rowsOf('sharedMembers')
+    .find((row) => row.userId === g1.guestId);
+  expect(g1Row?.principalKind).toBe('guest');
+  expect(g1Row?.status).toBe('removed');
+
+  expect(
+    await h.call(getSnapshot, null, {
+      sessionId: 'sess-life-1',
+      guest: g1Auth
+    })
+  ).toEqual({ kind: 'removed' });
+  expect(
+    await h.call(watchHead, null, { sessionId: 'sess-life-1', guest: g1Auth })
+  ).toEqual({ kind: 'removed' });
+  expect(
+    await h.call(watchMembers, null, {
+      sessionId: 'sess-life-1',
+      guest: g1Auth
+    })
+  ).toEqual({ kind: 'removed' });
+  expect(
+    await h.call(pullOps, null, {
+      sessionId: 'sess-life-1',
+      afterRev: 0,
+      guest: g1Auth
+    })
+  ).toEqual({ kind: 'removed' });
+  expect(
+    await h.call(applyOps, null, {
+      sessionId: 'sess-life-1',
+      membershipGen: 1,
+      ops: [{ opId: 'rem-op', op: placeDropOp() }],
+      guest: g1Auth
+    })
+  ).toEqual({ kind: 'removed' });
+  expect(
+    await h.call(updateDisplayName, null, {
+      sessionId: 'sess-life-1',
+      displayName: 'Still Removed',
+      guest: g1Auth
+    })
+  ).toEqual({ kind: 'removed' });
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-life-1',
+      guest: g1Auth
+    })
+  ).toEqual({ kind: 'removed' });
+  expect(
+    await h.call(previewInvite, null, {
+      code: removed.inviteCode,
+      guest: g1Auth
+    })
+  ).toEqual({
+    kind: 'ok',
+    sessionId: 'sess-life-1',
+    memberCount: 2,
+    dropCount: 0,
+    alreadyMember: false
+  });
+
+  await h.call(endSession, 'host-1', {
+    sessionId: 'sess-life-1',
+    opId: 'end-life-1',
+    endedAt: T0 + 10_000
+  });
+  expect(
+    await h.call(previewInvite, null, { code: removed.inviteCode })
+  ).toEqual({ kind: 'not-found' });
+  expect(
+    await h.call(applyOps, null, {
+      sessionId: 'sess-life-1',
+      membershipGen: 1,
+      ops: [{ opId: 'after-end', op: placeDropOp() }],
+      guest: g2Auth
+    })
+  ).toEqual({ kind: 'ended', rev: 1 });
+  expect(
+    await h.call(updateDisplayName, null, {
+      sessionId: 'sess-life-1',
+      displayName: 'Too Late',
+      guest: g2Auth
+    })
+  ).toEqual({ kind: 'ended' });
+  expect(
+    await h.call(getSnapshot, null, {
+      sessionId: 'sess-life-1',
+      guest: g2Auth
+    })
+  ).toMatchObject({ kind: 'ok' });
+  expect(
+    await h.call(watchHead, null, { sessionId: 'sess-life-1', guest: g2Auth })
+  ).toMatchObject({ kind: 'ok', endedAt: T0 + 10_000 });
+  expect(
+    await h.call(watchMembers, null, {
+      sessionId: 'sess-life-1',
+      guest: g2Auth
+    })
+  ).toMatchObject({ kind: 'ok' });
+  expect(
+    await h.call(pullOps, null, {
+      sessionId: 'sess-life-1',
+      afterRev: 0,
+      guest: g2Auth
+    })
+  ).toMatchObject({ kind: 'ok' });
+
+  now = T0 + SHARED_LIMITS.inviteTtlMs + 1000;
+  expect(await h.call(previewInvite, null, { code: code2 })).toEqual({
+    kind: 'not-found'
+  });
+
+  now = T0 + 10_000 + SHARED_LIMITS.endedRetentionMs + 1000;
+  expect(
+    await h.call(getSnapshot, null, {
+      sessionId: 'sess-life-1',
+      guest: g2Auth
+    })
+  ).toEqual({ kind: 'expired' });
+  expect(
+    await h.call(watchHead, null, { sessionId: 'sess-life-1', guest: g2Auth })
+  ).toEqual({ kind: 'expired' });
+  expect(
+    await h.call(pullOps, null, {
+      sessionId: 'sess-life-1',
+      afterRev: 0,
+      guest: g2Auth
+    })
+  ).toEqual({ kind: 'expired' });
+  expect(
+    await h.call(watchMembers, null, {
+      sessionId: 'sess-life-1',
+      guest: g2Auth
+    })
+  ).toEqual({ kind: 'not-found' });
+  expect(
+    await h.call(watchMembers, 'host-1', { sessionId: 'sess-life-1' })
+  ).toEqual({ kind: 'not-found' });
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-life-1',
+      guest: g2Auth
+    })
+  ).toEqual({ kind: 'ok' });
+});
+
+it('enforces anon:prefix, anon:global, anon:session (reset on rotateInvite), anon:ops un-receipted budget, and 32-per-code / 128-total guest credential caps without blocking account callers', async () => {
+  const h = createHarness();
+  const created = await createBasicSession(h, 'host-1', 'sess-anon-rl');
+  let activeCode = created.snapshot.session.inviteCode;
+  const blockedPrefix = activeCode.startsWith('234') ? '567' : '234';
+
+  for (let i = 0; i < 20; i += 1) {
+    const ch = INVITE_ALPHABET.charAt(i % INVITE_ALPHABET.length);
+    expect(
+      await h.call(previewInvite, null, { code: `${blockedPrefix}AA${ch}` })
+    ).toEqual({ kind: 'not-found' });
+  }
+  expect(
+    await h.call(previewInvite, null, { code: `${blockedPrefix}ZZZ` })
+  ).toMatchObject({ kind: 'rate-limited' });
+  expect(await h.call(previewInvite, null, { code: activeCode })).toMatchObject(
+    { kind: 'ok' }
+  );
+
+  for (let i = 0; i < 20; i += 1) {
+    const g = makeGuestIdentity(100 + i);
+    expect(
+      await h.call(joinSession, null, {
+        code: activeCode,
+        displayName: 'bad@mail',
+        guestJoin: {
+          guestId: g.guestId,
+          token: g.token,
+          joinOpId: g.joinOpId,
+          targetSessionId: 'sess-anon-rl'
+        }
+      })
+    ).toEqual({ kind: 'invalid', reason: 'display-name' });
+  }
+  const gBlockedSessionFail = makeGuestIdentity(199);
+  expect(
+    await h.call(joinSession, null, {
+      code: activeCode,
+      guestJoin: {
+        guestId: gBlockedSessionFail.guestId,
+        token: gBlockedSessionFail.token,
+        joinOpId: gBlockedSessionFail.joinOpId,
+        targetSessionId: 'sess-anon-rl'
+      }
+    })
+  ).toMatchObject({ kind: 'rate-limited' });
+
+  const rot1 = await h.call<{ kind: string; inviteCode: string }>(
+    rotateInvite,
+    'host-1',
+    { sessionId: 'sess-anon-rl' }
+  );
+  activeCode = rot1.inviteCode;
+
+  for (let i = 0; i < 60; i += 1) {
+    expect(
+      await h.call(previewInvite, null, { code: activeCode })
+    ).toMatchObject({ kind: 'ok' });
+  }
+  expect(await h.call(previewInvite, null, { code: activeCode })).toMatchObject(
+    { kind: 'rate-limited' }
+  );
+
+  const rot2 = await h.call<{ kind: string; inviteCode: string }>(
+    rotateInvite,
+    'host-1',
+    { sessionId: 'sess-anon-rl' }
+  );
+  activeCode = rot2.inviteCode;
+
+  const gOps = makeGuestIdentity(200);
+  expect(
+    await h.call(joinSession, null, {
+      code: activeCode,
+      guestJoin: {
+        guestId: gOps.guestId,
+        token: gOps.token,
+        joinOpId: gOps.joinOpId,
+        targetSessionId: 'sess-anon-rl'
+      }
+    })
+  ).toMatchObject({ kind: 'ok' });
+  const gOpsAuth = guestCredOf(gOps, 'sess-anon-rl');
+
+  const firstDrop = placeDropOp({ dropId: 'rl-d0', gearId: 'rl-g0' });
+  expect(
+    await h.call(applyOps, null, {
+      sessionId: 'sess-anon-rl',
+      membershipGen: 1,
+      guest: gOpsAuth,
+      ops: [{ opId: 'rl-op-init', op: firstDrop }]
+    })
+  ).toMatchObject({ kind: 'ok' });
+
+  let opSeq = 1;
+  for (let batchIdx = 0; batchIdx < 12; batchIdx += 1) {
+    const size = batchIdx === 11 ? 24 : 25;
+    const ops = Array.from({ length: size }, () => {
+      opSeq += 1;
+      return {
+        opId: `rl-edit-${String(opSeq)}`,
+        op: {
+          type: 'editDrop' as const,
+          dropId: 'missing-drop',
+          patch: { notes: 'x' },
+          baseFieldRevs: { notes: 0 }
+        }
+      };
+    });
+    expect(
+      await h.call(applyOps, null, {
+        sessionId: 'sess-anon-rl',
+        membershipGen: 1,
+        guest: gOpsAuth,
+        ops
+      })
+    ).toMatchObject({ kind: 'ok' });
+  }
+
+  expect(
+    await h.call(applyOps, null, {
+      sessionId: 'sess-anon-rl',
+      membershipGen: 1,
+      guest: gOpsAuth,
+      ops: [{ opId: 'rl-op-init', op: firstDrop }]
+    })
+  ).toMatchObject({ kind: 'ok' });
+  const opsBlocked = await h.call<{ kind: string; retryAfterMs?: number }>(
+    applyOps,
+    null,
+    {
+      sessionId: 'sess-anon-rl',
+      membershipGen: 1,
+      guest: gOpsAuth,
+      ops: [
+        {
+          opId: 'rl-op-301',
+          op: {
+            type: 'editDrop',
+            dropId: 'missing-drop',
+            patch: { notes: 'blocked' },
+            baseFieldRevs: { notes: 0 }
+          }
+        }
+      ]
+    }
+  );
+  expect(opsBlocked.kind).toBe('rate-limited');
+  expect(opsBlocked.retryAfterMs).toBeGreaterThan(0);
+
+  now += SHARED_LIMITS.rateLimitWindowMs + 1;
+  expect(
+    await h.call(applyOps, null, {
+      sessionId: 'sess-anon-rl',
+      membershipGen: 1,
+      guest: gOpsAuth,
+      ops: [
+        {
+          opId: 'rl-op-301',
+          op: {
+            type: 'editDrop',
+            dropId: 'missing-drop',
+            patch: { notes: 'allowed-after-window' },
+            baseFieldRevs: { notes: 0 }
+          }
+        }
+      ]
+    })
+  ).toMatchObject({ kind: 'ok' });
+  await h.call(leaveSession, null, {
+    sessionId: 'sess-anon-rl',
+    guest: gOpsAuth
+  });
+
+  const capSession = await createBasicSession(h, 'host-cap', 'sess-cap');
+  let capCode = capSession.snapshot.session.inviteCode;
+  let guestSeed = 500;
+  for (let round = 0; round < 4; round += 1) {
+    for (let i = 0; i < 32; i += 1) {
+      guestSeed += 1;
+      const g = makeGuestIdentity(guestSeed);
+      const res = await h.call<{ kind: string }>(joinSession, null, {
+        code: capCode,
+        guestJoin: {
+          guestId: g.guestId,
+          token: g.token,
+          joinOpId: g.joinOpId,
+          targetSessionId: 'sess-cap'
+        }
+      });
+      expect(res.kind).toBe('ok');
+      expect(
+        await h.call(leaveSession, null, {
+          sessionId: 'sess-cap',
+          guest: guestCredOf(g, 'sess-cap')
+        })
+      ).toEqual({ kind: 'ok' });
+    }
+    const overCode = makeGuestIdentity(900 + round);
+    expect(await h.call(previewInvite, null, { code: capCode })).toEqual({
+      kind: 'full'
+    });
+    expect(
+      await h.call(joinSession, null, {
+        code: capCode,
+        guestJoin: {
+          guestId: overCode.guestId,
+          token: overCode.token,
+          joinOpId: overCode.joinOpId,
+          targetSessionId: 'sess-cap'
+        }
+      })
+    ).toEqual({ kind: 'full' });
+    const rot = await h.call<{ kind: string; inviteCode: string }>(
+      rotateInvite,
+      'host-cap',
+      { sessionId: 'sess-cap' }
+    );
+    capCode = rot.inviteCode;
+    now += SHARED_LIMITS.rateLimitWindowMs + 1;
+  }
+
+  const overTotal = makeGuestIdentity(999);
+  expect(await h.call(previewInvite, null, { code: capCode })).toEqual({
+    kind: 'full'
+  });
+  expect(
+    await h.call(joinSession, null, {
+      code: capCode,
+      guestJoin: {
+        guestId: overTotal.guestId,
+        token: overTotal.token,
+        joinOpId: overTotal.joinOpId,
+        targetSessionId: 'sess-cap'
+      }
+    })
+  ).toEqual({ kind: 'full' });
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-cap',
+      guest: guestCredOf(overTotal, 'sess-cap'),
+      cancelJoinOpId: overTotal.joinOpId
+    })
+  ).toEqual({ kind: 'left' });
+  expect(
+    h.store
+      .rowsOf('sharedGuestCredentials')
+      .filter((row) => row.sessionId === 'sess-cap')
+  ).toHaveLength(128);
+  expect((await joinCrew(h, 'account-crew', capCode)).kind).toBe('ok');
+
+  for (let i = 0; i < 600; i += 1) {
+    expect(await h.call(previewInvite, null, { code: '!' })).toEqual({
+      kind: 'not-found'
+    });
+  }
+  expect(await h.call(previewInvite, null, { code: capCode })).toMatchObject({
+    kind: 'rate-limited'
+  });
+  expect(
+    await h.call(previewInvite, 'account-crew-2', { code: capCode })
+  ).toMatchObject({ kind: 'ok' });
 });
