@@ -6,10 +6,15 @@
     type SharedStatus
   } from '#lib/features/cloud-sync/index.js';
   import {
+    EDITABLE_FIELDS,
     KIND_NAMES,
     sanitizeDisplayName,
+    type Catch,
     type SharedConflict,
-    type SharedMember
+    type SharedEditableField,
+    type SharedMember,
+    type SharedOp,
+    type SharedRecoveryItem
   } from '#lib/features/trip/index.js';
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
@@ -49,6 +54,47 @@
     gearId: 'Gear label',
     code: 'Gear name',
     active: 'Status'
+  };
+
+  const OP_LABELS: Record<SharedOp['type'], string> = {
+    placeDrop: 'Drop',
+    editDrop: 'Details',
+    changeKind: 'Gear type',
+    reassignDrop: 'Gear label',
+    collectDrop: 'Collect',
+    bringAboard: 'Lift',
+    moveDrop: 'Move',
+    deleteDrop: 'Delete',
+    restoreDrop: 'Restore',
+    undoDrop: 'Undo',
+    undoRetrieval: 'Undo',
+    undoMove: 'Undo',
+    upsertRosterGear: 'Gear name',
+    renameRosterGear: 'Gear name',
+    removeRosterGear: 'Remove gear',
+    endSession: 'End trip'
+  };
+
+  const BORDERED = 'border border-input';
+
+  type FieldValue = string | number | Catch | null | undefined;
+
+  const catchText = (value: Catch): string => {
+    const species = [value.dungeness, value.rock, value.unspecified];
+    let kept = 0;
+    let released = 0;
+    for (const item of species) {
+      kept += item?.kept ?? 0;
+      released += item?.released ?? 0;
+    }
+    return `${String(kept)} kept · ${String(released)} released`;
+  };
+
+  const valueText = (field: SharedEditableField, value: FieldValue): string => {
+    if (value === undefined || value === null || value === '') return 'Empty';
+    if (typeof value === 'object') return catchText(value);
+    if (field === 'depthFt') return `${String(value)} ft`;
+    return String(value);
   };
 
   let {
@@ -265,16 +311,52 @@
     };
   };
 
-  const conflictGearName = (conflict: SharedConflict): string => {
-    const gear =
-      conflict.serverGear ??
-      (conflict.dropId
-        ? shared.replayed?.gear[
-            shared.replayed.drops[conflict.dropId]?.gearId ?? ''
-          ]
-        : undefined);
-    if (!gear) return 'Gear';
+  const gearNameFor = (dropId: string | undefined): string | null => {
+    if (dropId === undefined) return null;
+    const view = shared.replayed;
+    const gear = view?.gear[view.drops[dropId]?.gearId ?? ''];
+    if (!gear) return null;
     return gear.code ?? `${KIND_NAMES[gear.kind]} ${String(gear.number)}`;
+  };
+
+  const conflictGearName = (conflict: SharedConflict): string => {
+    const gear = conflict.serverGear;
+    if (gear) {
+      return gear.code ?? `${KIND_NAMES[gear.kind]} ${String(gear.number)}`;
+    }
+    return gearNameFor(conflict.dropId) ?? 'Gear';
+  };
+
+  const conflictValues = (conflict: SharedConflict) => {
+    const dropId = conflict.dropId;
+    const crewDrop =
+      (dropId === undefined ? undefined : shared.confirmed?.drops[dropId]) ??
+      conflict.serverDrop;
+    const patch = conflict.localPatch;
+    if (!patch || !crewDrop) return [];
+    return EDITABLE_FIELDS.filter(
+      (field) =>
+        conflict.conflictedFields.includes(field) && patch[field] !== undefined
+    ).map((field) => ({
+      field,
+      label: FIELD_LABELS[field] ?? 'Field',
+      draft: valueText(field, patch[field]),
+      crew: valueText(field, crewDrop[field])
+    }));
+  };
+
+  const recoveryName = (item: SharedRecoveryItem): string =>
+    item.dropName ??
+    gearNameFor('dropId' in item.op ? item.op.dropId : undefined) ??
+    'Gear';
+
+  const recoveryAction = (item: SharedRecoveryItem): string => {
+    const op = item.op;
+    if (op.type !== 'editDrop') return OP_LABELS[op.type];
+    const fields = EDITABLE_FIELDS.filter(
+      (field) => op.patch[field] !== undefined
+    ).map((field) => FIELD_LABELS[field] ?? 'Field');
+    return fields.length > 0 ? fields.join(', ') : OP_LABELS.editDrop;
   };
 
   const conflictFieldSummary = (conflict: SharedConflict): string => {
@@ -313,7 +395,7 @@
   {#snippet title()}Crew{/snippet}
 
   {#if session}
-    <div class="grid gap-5">
+    <div class="grid gap-4">
       <div
         class="flex min-h-6 items-center justify-between gap-2 text-base font-medium"
       >
@@ -329,12 +411,25 @@
         </p>
       </div>
 
-      <section aria-labelledby="crew-invite-heading" class="grid gap-2.5">
-        <h3 id="crew-invite-heading" class="text-base font-semibold">
-          Invite code
-        </h3>
+      <section aria-labelledby="crew-invite-heading" class="grid gap-2">
+        <div class="flex min-h-6 items-baseline justify-between gap-2">
+          <h3 id="crew-invite-heading" class="text-base font-semibold">
+            Invite code
+          </h3>
+          <p
+            role={inviteFeedback ? 'status' : undefined}
+            class={[
+              'truncate text-sm font-medium',
+              inviteFeedback?.error
+                ? 'text-destructive'
+                : 'text-muted-foreground'
+            ]}
+          >
+            {inviteFeedback?.text ?? ''}
+          </p>
+        </div>
         <div
-          class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-secondary px-3 py-2.5"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-card px-3 py-2"
         >
           <p
             data-invite-code
@@ -346,6 +441,7 @@
             <UiButton
               size="compact"
               variant="outline"
+              class={BORDERED}
               aria-disabled={inviteBusy}
               onclick={() => void rotateCode()}
             >
@@ -354,20 +450,20 @@
             </UiButton>
           {/if}
         </div>
-        <div class="flex flex-wrap gap-2">
-          <UiButton
-            size="compact"
-            variant="primary"
-            class="flex-1"
-            onclick={() => void shareLink()}
-          >
-            <Icon name="share" size={16} />
-            Share link
-          </UiButton>
+        <UiButton
+          size="compact"
+          variant="primary"
+          class="w-full"
+          onclick={() => void shareLink()}
+        >
+          <Icon name="share" size={16} />
+          Share link
+        </UiButton>
+        <div class="grid grid-cols-2 gap-2">
           <UiButton
             size="compact"
             variant="outline"
-            class="flex-1"
+            class={BORDERED}
             onclick={() => void copyLink()}
           >
             <Icon name="copy" size={16} />
@@ -376,31 +472,35 @@
           <UiButton
             size="compact"
             variant="outline"
-            class="flex-1"
+            class={BORDERED}
             onclick={() => void copyCode()}
           >
+            <Icon name="copy" size={16} />
             Copy code
           </UiButton>
         </div>
-        <p
-          role={inviteFeedback ? 'status' : undefined}
-          class={[
-            'min-h-5 text-sm font-medium',
-            inviteFeedback?.error ? 'text-destructive' : 'text-muted-foreground'
-          ]}
-        >
-          {inviteFeedback?.text ?? ''}
-        </p>
       </section>
 
       <form
-        class="grid gap-2 border-t border-border pt-4"
+        class="grid gap-2 border-t border-border pt-3"
         onsubmit={saveName}
         novalidate
       >
-        <label class="text-base font-semibold" for={NAME_ID}>Display name</label
-        >
-        <div class="flex flex-wrap gap-2">
+        <div class="flex min-h-6 items-baseline justify-between gap-2">
+          <label class="text-base font-semibold" for={NAME_ID}
+            >Display name</label
+          >
+          <p
+            role={nameFeedbackRole}
+            class={[
+              'truncate text-sm font-medium',
+              nameFeedback?.error ? 'text-destructive' : 'text-muted-foreground'
+            ]}
+          >
+            {nameFeedback?.text ?? ''}
+          </p>
+        </div>
+        <div class="flex gap-2">
           <UiInput
             id={NAME_ID}
             class="min-w-0 flex-1 text-control"
@@ -416,23 +516,15 @@
             type="submit"
             size="compact"
             variant="outline"
+            class="shrink-0 {BORDERED}"
             aria-disabled={nameBusy}>Save name</UiButton
           >
         </div>
-        <p
-          role={nameFeedbackRole}
-          class={[
-            'min-h-5 text-sm font-medium',
-            nameFeedback?.error ? 'text-destructive' : 'text-muted-foreground'
-          ]}
-        >
-          {nameFeedback?.text ?? ''}
-        </p>
       </form>
 
       <section
         aria-labelledby="crew-members-heading"
-        class="grid gap-2 border-t border-border pt-4"
+        class="grid gap-2 border-t border-border pt-3"
       >
         <h3
           id="crew-members-heading"
@@ -477,39 +569,57 @@
       {#if shared.conflicts.length > 0}
         <section
           aria-labelledby="crew-conflicts-heading"
-          class="grid gap-2.5 border-t border-border pt-4"
+          class="grid gap-2 border-t border-border pt-3"
         >
           <h3 id="crew-conflicts-heading" class="text-base font-semibold">
             Edit conflict
           </h3>
           <ul class="grid gap-2">
             {#each shared.conflicts as conflict (conflict.id)}
+              {@const values = conflictValues(conflict)}
               <li
-                class="grid gap-2 rounded-panel border border-border bg-secondary p-3"
+                class="grid gap-2 rounded-panel border border-border bg-card p-3"
               >
                 <div class="flex items-baseline justify-between gap-2">
-                  <p class="text-base font-semibold">
+                  <p class="truncate text-base font-semibold">
                     {conflictGearName(conflict)}
                   </p>
-                  <p class="text-sm text-muted-foreground">
+                  <p class="shrink-0 text-sm text-muted-foreground">
                     {conflictFieldSummary(conflict)}
                   </p>
                 </div>
-                <div class="flex flex-wrap gap-2">
+                {#each values as value (value.field)}
+                  {#if values.length > 1}
+                    <p class="text-sm font-semibold">{value.label}</p>
+                  {/if}
+                  <dl
+                    class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-sm"
+                    data-conflict-field={value.field}
+                  >
+                    <dt class="text-muted-foreground">Draft</dt>
+                    <dd class="truncate font-medium" data-conflict-draft>
+                      {value.draft}
+                    </dd>
+                    <dt class="text-muted-foreground">Crew</dt>
+                    <dd class="truncate font-medium" data-conflict-crew>
+                      {value.crew}
+                    </dd>
+                  </dl>
+                {/each}
+                <div class="grid grid-cols-2 gap-2">
                   <UiButton
                     size="compact"
                     variant="outline"
-                    class="flex-1"
+                    class={BORDERED}
                     aria-disabled={conflictBusyId !== null}
-                    onclick={() => void keepLatest(conflict.id)}
-                    >Keep latest</UiButton
+                    onclick={() => void reapply(conflict.id)}>Reapply</UiButton
                   >
                   <UiButton
                     size="compact"
                     variant="primary"
-                    class="flex-1"
                     aria-disabled={conflictBusyId !== null}
-                    onclick={() => void reapply(conflict.id)}>Reapply</UiButton
+                    onclick={() => void keepLatest(conflict.id)}
+                    >Keep latest</UiButton
                   >
                 </div>
               </li>
@@ -526,7 +636,7 @@
       {#if shared.recovery.length > 0}
         <section
           aria-labelledby="crew-recovery-heading"
-          class="grid gap-2 border-t border-border pt-4"
+          class="grid gap-2 border-t border-border pt-3"
         >
           <div class="flex items-center justify-between gap-2">
             <h3 id="crew-recovery-heading" class="text-base font-semibold">
@@ -535,12 +645,29 @@
             <UiButton
               size="compact"
               variant="outline"
+              class={BORDERED}
               onclick={() => void shared.dismissRecovery()}>Dismiss</UiButton
             >
           </div>
           <p role="status" class={PROBLEM}>
             {shared.recovery.length} unsent
           </p>
+          <ul
+            class="max-h-40 divide-y divide-border overflow-y-auto rounded-panel border border-border bg-card"
+          >
+            {#each shared.recovery as item (item.id)}
+              <li
+                class="flex min-h-10 items-center gap-2 px-3 py-1.5 text-sm"
+                data-recovery-item
+              >
+                <span class="truncate font-semibold">{recoveryName(item)}</span>
+                <span class="text-muted-foreground" aria-hidden="true">·</span>
+                <span class="truncate text-muted-foreground"
+                  >{recoveryAction(item)}</span
+                >
+              </li>
+            {/each}
+          </ul>
         </section>
       {/if}
     </div>

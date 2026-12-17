@@ -35,6 +35,7 @@
   import Icon from '#lib/shared/Icon.svelte';
   import { lazyView } from '#lib/shared/lazy-view.svelte.js';
   import Confirm from './Confirm.svelte';
+  import { crewAlertOf } from './controls';
   import DirectionCue from './DirectionCue.svelte';
   import DockRow from './DockRow.svelte';
   import DockStatus from './DockStatus.svelte';
@@ -74,6 +75,7 @@
   const TICK_MS = 15_000;
   const SAVING_SHOWN_AFTER_MS = 500;
   const FONT_WAIT_MS = 120;
+  const PREFETCH_MS = 1500;
   const TRIP_LOAD_FAILED = "Couldn't load the trip";
 
   const gearListView = lazyView(() => import('./GearList.svelte'));
@@ -398,6 +400,15 @@
     const frame = requestAnimationFrame(() => {
       void loadChartMap();
     });
+    const prefetch = () => {
+      void gearListView.request();
+    };
+    const idle =
+      typeof window.requestIdleCallback === 'function'
+        ? window.requestIdleCallback(prefetch, { timeout: PREFETCH_MS })
+        : null;
+    const prefetchTimer =
+      idle === null ? setTimeout(prefetch, PREFETCH_MS) : undefined;
     const disconnectCloud = cloud.connect();
     if (shared && !disconnectShared) {
       disconnectShared = shared.connect();
@@ -406,6 +417,8 @@
       destroyed = true;
       mounted = false;
       cancelAnimationFrame(frame);
+      if (idle !== null) window.cancelIdleCallback(idle);
+      clearTimeout(prefetchTimer);
       disconnectShared?.();
       disconnectShared = null;
       disconnectCloud();
@@ -691,7 +704,7 @@
       ? {
           count: shared.session.memberCount,
           status: shared.status,
-          hasAlert: shared.conflicts.length > 0 || shared.recovery.length > 0,
+          alert: crewAlertOf(shared.conflicts.length, shared.recovery.length),
           onopen: () => {
             crewOpen = true;
           },

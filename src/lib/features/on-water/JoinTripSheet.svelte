@@ -44,18 +44,24 @@
     notice: Notice | null;
   } = $props();
 
+  const FORM_ID = 'join-trip-form';
+  const BORDERED = 'border border-input';
+
   let rawCode = $state('');
   let preview = $state.raw<PreviewSharedOutcome | null>(null);
+  let previewCode = $state<string | null>(null);
   let busy = $state<'preview' | 'join' | null>(null);
   let problem = $state<string | null>(null);
   let copyMessage = $state('');
+  let changingCode = $state(false);
   let autoCheckedCode = '';
 
   const pendingCode = $derived(shared.pendingJoin?.code ?? null);
-  const effectiveCode = $derived(extractInviteCode(rawCode) ?? pendingCode);
+  const typedCode = $derived(extractInviteCode(rawCode));
   const displayCode = $derived(
     pendingCode ? formatInviteCode(pendingCode) : null
   );
+  const showInvite = $derived(displayCode !== null && !changingCode);
   const currentSession = $derived(shared.session);
   const isHostOfOther = $derived(
     shared.active && currentSession?.role === 'host'
@@ -63,6 +69,17 @@
   const isMemberOfOther = $derived(
     shared.active && currentSession?.role === 'member'
   );
+  const readyPreview = $derived(
+    preview?.kind === 'ok' && previewCode !== null && previewCode === typedCode
+      ? preview
+      : null
+  );
+  const hasFooter = $derived(
+    !cloud.verified || readyPreview === null || !blockedByUnsaved
+  );
+
+  const dropsText = (count: number) =>
+    `${String(count)} ${count === 1 ? 'drop' : 'drops'}`;
 
   const errorText = (kind: string): string => {
     if (kind === 'offline') return 'Offline';
@@ -77,6 +94,11 @@
     return "Couldn't join trip";
   };
 
+  const clearPreview = () => {
+    preview = null;
+    previewCode = null;
+  };
+
   const runPreview = async (code: string) => {
     if (busy !== null) return;
     const clean = extractInviteCode(code);
@@ -86,35 +108,35 @@
     }
     busy = 'preview';
     problem = null;
-    preview = null;
+    clearPreview();
     const res = await shared.previewInvite(clean);
     busy = null;
     if (res.kind === 'ok' && res.alreadyMember) {
       onjoined(true);
       return;
     }
-    if (res.kind === 'ok') {
-      preview = res;
-      return;
-    }
+    if (typedCode !== clean) return;
     preview = res;
-    problem = errorText(res.kind);
+    previewCode = clean;
+    if (res.kind !== 'ok') problem = errorText(res.kind);
   };
 
   $effect.pre(() => {
     if (!open) {
-      preview = null;
+      clearPreview();
       problem = null;
       copyMessage = '';
+      changingCode = false;
       autoCheckedCode = '';
       return;
     }
     const pending = shared.pendingJoin?.code ?? '';
     untrack(() => {
       rawCode = pending ? formatInviteCode(pending) : '';
-      preview = null;
+      clearPreview();
       problem = null;
       copyMessage = '';
+      changingCode = false;
     });
   });
 
@@ -137,9 +159,16 @@
     copyMessage = ok ? 'Code copied' : "Couldn't copy";
   };
 
+  const setRawCode = (next: string) => {
+    const extracted = extractInviteCode(next);
+    rawCode = extracted ? formatInviteCode(extracted) : next.toUpperCase();
+    if (extracted !== previewCode) clearPreview();
+    problem = null;
+  };
+
   const submitCode = (event: SubmitEvent) => {
     event.preventDefault();
-    const clean = extractInviteCode(rawCode);
+    const clean = typedCode;
     if (!clean) {
       problem = 'Enter 6-character code';
       return;
@@ -149,11 +178,12 @@
   };
 
   const confirmJoin = async () => {
-    if (busy !== null || blockedByUnsaved || !effectiveCode) return;
+    const code = readyPreview ? previewCode : null;
+    if (busy !== null || blockedByUnsaved || code === null) return;
     busy = 'join';
     problem = null;
     const res = await shared.joinSession({
-      code: effectiveCode,
+      code,
       endSoloTripId: !shared.active && hasActiveSolo ? soloTripId : null,
       replaceSessionId: isMemberOfOther
         ? (currentSession?.sessionId ?? null)
@@ -181,101 +211,100 @@
   };
 </script>
 
-<Sheet {open} onclose={handleClose} {returnFocus} {notice}>
+<Sheet
+  {open}
+  onclose={handleClose}
+  {returnFocus}
+  {notice}
+  footer={hasFooter ? actions : undefined}
+>
   {#snippet title()}Join trip{/snippet}
 
   <div class="grid gap-4">
-    {#if displayCode}
-      <div
-        class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-secondary px-3 py-2.5"
-      >
-        <div>
+    {#if showInvite}
+      <div class="grid gap-2 rounded-panel border border-border bg-card p-3">
+        <div class="flex min-h-5 items-baseline justify-between gap-2">
           <p class="text-sm text-muted-foreground">Invite code</p>
-          <p class="text-title font-semibold tracking-widest tabular-nums">
-            {displayCode}
+          <p
+            role="status"
+            class="truncate text-sm font-medium text-muted-foreground"
+          >
+            {copyMessage}
           </p>
         </div>
-        <UiButton
-          size="compact"
-          variant="outline"
-          onclick={() => void copyPendingCode()}
+        <p
+          data-invite-code
+          class="text-title font-semibold tracking-widest tabular-nums"
         >
-          <Icon name="copy" size={16} />
-          Copy code
-        </UiButton>
-      </div>
-      {#if copyMessage}
-        <p role="status" class="text-sm font-medium text-muted-foreground">
-          {copyMessage}
+          {displayCode}
         </p>
-      {/if}
+        <div class={['grid gap-2', cloud.verified && 'grid-cols-2']}>
+          <UiButton
+            size="compact"
+            variant="outline"
+            class={BORDERED}
+            onclick={() => void copyPendingCode()}
+          >
+            <Icon name="copy" size={16} />
+            Copy code
+          </UiButton>
+          {#if cloud.verified}
+            <UiButton
+              size="compact"
+              variant="outline"
+              class={BORDERED}
+              aria-disabled={busy !== null}
+              onclick={() => {
+                if (busy !== null) return;
+                changingCode = true;
+                rawCode = '';
+                clearPreview();
+                problem = null;
+              }}
+            >
+              <Icon name="edit" size={16} />
+              Change code
+            </UiButton>
+          {/if}
+        </div>
+      </div>
     {/if}
 
     {#if !cloud.verified}
-      <div class="grid gap-3">
-        <p class="text-base text-muted-foreground">Sign in to join</p>
-        <UiButton
-          variant="primary"
-          class="w-full"
-          onclick={() => {
-            onclose();
-            onsignin();
-          }}>Sign in</UiButton
-        >
-      </div>
+      <p class="text-base text-muted-foreground">Sign in to join</p>
     {:else}
-      <form class="grid gap-3" onsubmit={submitCode} novalidate>
-        <div class="grid gap-1.5">
+      {#if !showInvite}
+        <form
+          id={FORM_ID}
+          class="grid gap-1.5"
+          onsubmit={submitCode}
+          novalidate
+        >
           <label class="text-base font-semibold" for={CODE_ID}>Trip code</label>
           <UiInput
             id={CODE_ID}
             class="text-control tracking-widest uppercase tabular-nums"
             placeholder="ABC-DEF"
-            bind:value={
-              () => rawCode,
-              (next: string) => {
-                const extracted = extractInviteCode(next);
-                rawCode = extracted
-                  ? formatInviteCode(extracted)
-                  : next.toUpperCase();
-                problem = null;
-              }
-            }
+            bind:value={() => rawCode, setRawCode}
             autocomplete="off"
             autocapitalize="characters"
             spellcheck={false}
             enterkeyhint="go"
             readonly={busy !== null}
           />
-        </div>
-        {#if preview?.kind !== 'ok'}
-          <UiButton
-            type="submit"
-            variant="primary"
-            aria-disabled={busy !== null}
-            >{busy === 'preview' ? 'Checking' : 'Check code'}</UiButton
-          >
-        {/if}
-      </form>
+        </form>
+      {/if}
 
       {#if problem}
         <p role="alert" class={PROBLEM}>{problem}</p>
       {/if}
 
-      {#if preview?.kind === 'offline'}
-        <UiButton
-          variant="outline"
-          aria-disabled={busy !== null}
-          onclick={() => {
-            if (effectiveCode) void runPreview(effectiveCode);
-          }}>Try again</UiButton
-        >
-      {:else if preview?.kind === 'ok'}
-        <div
-          class="grid gap-3 rounded-panel border border-border bg-secondary p-3"
-        >
+      {#if readyPreview}
+        <div class="grid gap-2 rounded-panel border border-border bg-card p-3">
           <p class="text-base font-semibold tabular-nums">
-            {preview.memberCount} crew · {preview.dropCount} drops
+            {readyPreview.memberCount} crew · {dropsText(
+              readyPreview.dropCount
+            )}
           </p>
           {#if blockedByUnsaved}
             <p role="alert" class={PROBLEM}>Save drops first</p>
@@ -283,78 +312,108 @@
             <p class="text-base text-muted-foreground">
               End current trip first
             </p>
-            <div class="flex flex-wrap gap-2">
-              <UiButton variant="outline" class="flex-1" onclick={cancelInvite}
-                >Keep current trip</UiButton
-              >
-              <UiButton
-                variant="destructive"
-                class="flex-1"
-                onclick={() => {
-                  onclose();
-                  onendcurrent();
-                }}>End trip</UiButton
-              >
-            </div>
           {:else if isMemberOfOther}
             <p class="text-base text-muted-foreground">
               Leaves current shared trip
             </p>
-            <div class="flex flex-wrap gap-2">
-              <UiButton
-                variant="outline"
-                class="flex-1"
-                aria-disabled={busy !== null}
-                onclick={cancelInvite}>Keep current trip</UiButton
-              >
-              <UiButton
-                variant="primary"
-                class="flex-1"
-                aria-disabled={busy !== null}
-                onclick={() => void confirmJoin()}
-                >{busy === 'join' ? 'Switching' : 'Switch trip'}</UiButton
-              >
-            </div>
           {:else if hasActiveSolo}
             <p class="text-base text-muted-foreground">
               Current trip moves to Past
             </p>
-            <div class="flex flex-wrap gap-2">
-              <UiButton
-                variant="outline"
-                class="flex-1"
-                aria-disabled={busy !== null}
-                onclick={cancelInvite}>Keep current trip</UiButton
-              >
-              <UiButton
-                variant="primary"
-                class="flex-1"
-                aria-disabled={busy !== null}
-                onclick={() => void confirmJoin()}
-                >{busy === 'join'
-                  ? 'Joining'
-                  : 'End current trip and join'}</UiButton
-              >
-            </div>
-          {:else}
-            <div class="flex flex-wrap gap-2">
-              <UiButton
-                variant="outline"
-                class="flex-1"
-                aria-disabled={busy !== null}
-                onclick={cancelInvite}>Cancel</UiButton
-              >
-              <UiButton
-                variant="primary"
-                class="flex-1"
-                aria-disabled={busy !== null}
-                onclick={() => void confirmJoin()}
-                >{busy === 'join' ? 'Joining' : 'Join trip'}</UiButton
-              >
-            </div>
           {/if}
         </div>
       {/if}
     {/if}
   </div>
 </Sheet>
+
+{#snippet keepCurrent()}
+  <UiButton
+    variant="outline"
+    class="w-full {BORDERED}"
+    aria-disabled={busy !== null}
+    onclick={cancelInvite}>Keep current trip</UiButton
+  >
+{/snippet}
+
+{#snippet actions()}
+  {#if !cloud.verified}
+    <UiButton
+      variant="primary"
+      class="w-full"
+      onclick={() => {
+        onclose();
+        onsignin();
+      }}>Sign in</UiButton
+    >
+  {:else if preview?.kind === 'offline'}
+    <UiButton
+      variant="outline"
+      class="w-full {BORDERED}"
+      aria-disabled={busy !== null}
+      onclick={() => {
+        if (typedCode) void runPreview(typedCode);
+      }}>Try again</UiButton
+    >
+  {:else if readyPreview === null}
+    <UiButton
+      type={showInvite ? 'button' : 'submit'}
+      form={showInvite ? undefined : FORM_ID}
+      variant="primary"
+      class="w-full"
+      aria-disabled={busy !== null}
+      onclick={() => {
+        if (showInvite && typedCode) void runPreview(typedCode);
+      }}>{busy === 'preview' ? 'Checking' : 'Check code'}</UiButton
+    >
+  {:else if isHostOfOther}
+    <div class="grid w-full gap-2">
+      <UiButton
+        variant="destructive"
+        class="w-full"
+        onclick={() => {
+          onclose();
+          onendcurrent();
+        }}>End trip</UiButton
+      >
+      {@render keepCurrent()}
+    </div>
+  {:else if isMemberOfOther}
+    <div class="grid w-full gap-2">
+      <UiButton
+        variant="primary"
+        class="w-full"
+        aria-disabled={busy !== null}
+        onclick={() => void confirmJoin()}
+        >{busy === 'join' ? 'Switching' : 'Switch trip'}</UiButton
+      >
+      {@render keepCurrent()}
+    </div>
+  {:else if hasActiveSolo}
+    <div class="grid w-full gap-2">
+      <UiButton
+        variant="primary"
+        class="w-full"
+        aria-disabled={busy !== null}
+        onclick={() => void confirmJoin()}
+        >{busy === 'join' ? 'Joining' : 'End current trip and join'}</UiButton
+      >
+      {@render keepCurrent()}
+    </div>
+  {:else}
+    <div class="grid w-full grid-cols-2 gap-2">
+      <UiButton
+        variant="outline"
+        class={BORDERED}
+        aria-disabled={busy !== null}
+        onclick={cancelInvite}>Cancel</UiButton
+      >
+      <UiButton
+        variant="primary"
+        aria-disabled={busy !== null}
+        onclick={() => void confirmJoin()}
+        >{busy === 'join' ? 'Joining' : 'Join trip'}</UiButton
+      >
+    </div>
+  {/if}
+{/snippet}

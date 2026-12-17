@@ -275,7 +275,7 @@ test('shares an active solo trip through sign-in, joins via OAuth link with code
   await crewPage.getByRole('link', { name: 'Return to Krab' }).click();
 
   await expect(joinDialog(crewPage)).toBeVisible();
-  await expect(joinDialog(crewPage)).toContainText('1 crew · 1 drops');
+  await expect(joinDialog(crewPage)).toContainText(/1 crew · 1 drop(?!s)/);
   await joinDialog(crewPage).getByRole('button', { name: 'Join trip' }).click();
   await expect(joinDialog(crewPage)).toBeHidden();
   await expect(crewButton(crewPage)).toHaveAccessibleName('Crew 2, live');
@@ -496,13 +496,30 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
     'Crew 2, edit conflict',
     { timeout: 10_000 }
   );
+  await tabOf(crewPage, 'Map').click();
+  await expect(crewButton(crewPage)).toHaveAccessibleName(
+    'Crew 2, edit conflict'
+  );
+  await expect(
+    crewButton(crewPage).locator('[data-crew-alert="conflict"]')
+  ).toBeVisible();
   await crewButton(crewPage).click();
+  const baitConflict = crewDialog(crewPage).locator(
+    '[data-conflict-field="bait"]'
+  );
+  await expect(baitConflict.locator('[data-conflict-draft]')).toHaveText(
+    'Herring'
+  );
+  await expect(baitConflict.locator('[data-conflict-crew]')).toHaveText(
+    'Sardine'
+  );
   await crewDialog(crewPage)
     .getByRole('button', { name: 'Keep latest', exact: true })
     .click();
   await expect(crewDialog(crewPage)).not.toContainText('Edit conflict');
   await closeSheet(crewDialog(crewPage));
 
+  await tabOf(crewPage, 'Gear').click();
   await flushUpdatesIfShown(crewPage);
   await clickGearRow(crewPage, 'Pot 2');
   await expect(

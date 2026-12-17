@@ -71,7 +71,7 @@
     crew?: {
       readonly count: number;
       readonly status: SharedStatus;
-      readonly hasAlert: boolean;
+      readonly alert: 'conflict' | 'unsent' | null;
       readonly onopen: () => void;
       readonly attachButton?: Attachment<HTMLButtonElement>;
     } | null;
@@ -297,6 +297,8 @@
   const crewLabel = $derived.by(() => {
     if (!crew) return '';
     const base = `Crew ${String(crew.count)}`;
+    if (crew.alert === 'conflict') return `${base}, edit conflict`;
+    if (crew.alert === 'unsent') return `${base}, unsent edits`;
     if (crew.status === 'live') return `${base}, live`;
     if (crew.status === 'connecting' || crew.status === 'reconnecting') {
       return `${base}, reconnecting`;
@@ -310,7 +312,6 @@
   );
   const crewDot = $derived.by(() => {
     if (!crew) return '';
-    if (crew.hasAlert) return 'bg-action';
     if (crew.status === 'live') return 'bg-primary-ink';
     return 'bg-warning';
   });
@@ -382,10 +383,19 @@
       }}
     >
       <Icon name={crewIcon} />
-      <span
-        class="absolute top-2 right-2 size-2 rounded-full {crewDot}"
-        aria-hidden="true"
-      ></span>
+      {#if crew.alert}
+        <span
+          class="absolute top-1 right-1 rounded-full bg-card text-action"
+          data-crew-alert={crew.alert}
+        >
+          <Icon name="alert" size={14} />
+        </span>
+      {:else}
+        <span
+          class="absolute top-2 right-2 size-2 rounded-full {crewDot}"
+          aria-hidden="true"
+        ></span>
+      {/if}
     </Button>
   {/if}
 {/snippet}

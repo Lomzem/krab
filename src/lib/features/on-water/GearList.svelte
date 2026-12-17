@@ -22,7 +22,7 @@
   } from '#lib/features/trip/index.js';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import Confirm from './Confirm.svelte';
-  import { PROBLEM } from './controls';
+  import { crewAlertOf, PROBLEM } from './controls';
   import GearForm from './GearForm.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
@@ -183,14 +183,15 @@
       ? ('crew-offline' as const)
       : ('crew' as const)
   );
+  const crewAlert = $derived(crewAlertOf(conflictCount, recoveryCount));
   const crewDot = $derived.by(() => {
-    if (conflictCount > 0) return 'bg-action';
     if (crewStatus === 'live') return 'bg-primary-ink';
     return 'bg-warning';
   });
   const crewLabel = $derived.by(() => {
     const base = `Crew ${String(crewCount)}`;
-    if (conflictCount > 0) return `${base}, edit conflict`;
+    if (crewAlert === 'conflict') return `${base}, edit conflict`;
+    if (crewAlert === 'unsent') return `${base}, unsent edits`;
     if (crewStatus === 'live') return `${base}, live`;
     if (crewStatus === 'connecting' || crewStatus === 'reconnecting') {
       return `${base}, reconnecting`;
@@ -643,8 +644,14 @@
           >
             <Icon name={crewIcon} size={18} />
             <span class="tabular-nums">Crew {crewCount}</span>
-            <span class="size-2 rounded-full {crewDot}" aria-hidden="true"
-            ></span>
+            {#if crewAlert}
+              <span class="text-action" data-crew-alert={crewAlert}>
+                <Icon name="alert" size={16} />
+              </span>
+            {:else}
+              <span class="size-2 rounded-full {crewDot}" aria-hidden="true"
+              ></span>
+            {/if}
           </UiButton>
           {#if hasBuffered}
             <UiButton
