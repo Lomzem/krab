@@ -229,6 +229,10 @@
     revealRenamed: (code: string) => void;
     neighborAfterRemove: (target: RosterGear) => BoardSlot | null;
     clearEmptyFilters: () => void;
+    liveFocusTarget: (
+      code: string | null,
+      opener: HTMLElement | null
+    ) => HTMLElement | null;
   }>();
   let lastPrepared = $state.raw<{
     setup: PrepSetup;
@@ -826,11 +830,19 @@
     opener: HTMLElement | null,
     fromDock = false
   ) => {
-    nextTarget = target;
-    nextTargetRev = target ? roster.sharedRevOf(target.gearId) : undefined;
+    let resolvedTarget: RosterGear | null = null;
+    let resolvedRev: number | undefined;
+    if (target !== null) {
+      const snapshot = roster.snapshotOf(target);
+      if (!snapshot) return;
+      resolvedTarget = snapshot.item;
+      resolvedRev = snapshot.expectedRev;
+    }
+    nextTarget = resolvedTarget;
+    nextTargetRev = resolvedRev;
     nextOpener = opener;
     nextFromDock = fromDock;
-    nextFocusCode = target?.code ?? null;
+    nextFocusCode = resolvedTarget?.code ?? null;
     nextRemoved = false;
     nextRemovedNeighborCode = null;
     nextRemovedNeighborDropId = null;
@@ -865,7 +877,13 @@
       gear,
       expectedRev: nextTargetRev
     });
-    if (outcome.kind !== 'saved') return outcome;
+    if (outcome.kind !== 'saved') {
+      if (outcome.kind === 'rename-failed' && outcome.prepSaved) {
+        const setup = setupOf(outcome.prepSaved);
+        if (setup) rememberSetup(setup, target.code);
+      }
+      return outcome;
+    }
     nextFocusCode = outcome.code;
     if (input.identityChanged) gearList?.revealRenamed(outcome.code);
     if (input.details) {
@@ -905,6 +923,10 @@
     if (!target) return false;
     const neighbor =
       gearList?.neighborAfterRemove(target) ?? boardNeighborAfterRemove(target);
+    const neighborDropId =
+      neighbor?.state === 'in-water' ? neighbor.row.drop.id : null;
+    const neighborCode =
+      neighbor && neighbor.state !== 'in-water' ? neighbor.item.code : null;
     const removed = roster.shared
       ? await roster.removeShared(target.code, target.gearId)
       : roster.remove(target.code);
@@ -912,10 +934,8 @@
     if (lastPrepared?.code === target.code) lastPrepared = null;
     gearList?.clearEmptyFilters();
     nextRemoved = true;
-    nextRemovedNeighborDropId =
-      neighbor?.state === 'in-water' ? neighbor.row.drop.id : null;
-    nextRemovedNeighborCode =
-      neighbor && neighbor.state !== 'in-water' ? neighbor.item.code : null;
+    nextRemovedNeighborDropId = neighborDropId;
+    nextRemovedNeighborCode = neighborCode;
     return true;
   };
 
@@ -939,11 +959,13 @@
       return document.getElementById('add-gear') ?? restingFocus();
     }
     const target =
+      gearList?.liveFocusTarget(nextFocusCode, nextOpener) ??
       (nextFocusCode
         ? document.querySelector<HTMLElement>(
             `[data-roster-code="${CSS.escape(nextFocusCode)}"]`
           )
-        : null) ?? (nextOpener?.isConnected ? nextOpener : null);
+        : null) ??
+      (nextOpener?.isConnected ? nextOpener : null);
     if (target) {
       if (target !== prepareButton)
         void tick().then(() => {
@@ -1199,6 +1221,7 @@
 
   <NextDropSheet
     open={nextOpen}
+    shared={roster.shared}
     target={nextTarget}
     liveTarget={nextLiveTarget}
     {kind}

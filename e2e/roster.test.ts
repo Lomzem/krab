@@ -796,6 +796,76 @@ test('sorts gear names naturally across the Gear list, dock strip, Choose gear s
   await expect(sheet.getByRole('listitem')).toContainText(expected);
 });
 
+const waitSheetFrame = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      })
+  );
+
+const drawerSettled = async (page: Page) => {
+  await waitSheetFrame(page);
+  await waitSheetFrame(page);
+  await page.evaluate(async () => {
+    const sheet = document.querySelector<HTMLElement>(
+      '[data-slot="drawer-content"]'
+    );
+    if (!sheet) return;
+    const timed = (animation: Animation) =>
+      animation.timeline instanceof DocumentTimeline &&
+      animation.effect?.getComputedTiming().iterations !== Infinity;
+    const wait = (animation: Animation) => animation.finished.catch(() => null);
+    await Promise.all(sheet.getAnimations().filter(timed).map(wait));
+  });
+};
+
+const swipeDismissDrawer = (page: Page) =>
+  page.evaluate(() => {
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-slot="drawer-viewport"]'
+    );
+    if (!viewport || viewport.scrollTop <= 0) return false;
+    viewport.scrollTo({ top: 0, behavior: 'instant' });
+    return true;
+  });
+
+const watchSoloRemovedBanner = (page: Page) =>
+  page.evaluate(() => {
+    let sawRemovedBanner = false;
+    const onMutation = (records: MutationRecord[]) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.textContent?.includes('Removed by crew')) {
+            sawRemovedBanner = true;
+          }
+        }
+      }
+    };
+    const observer = new MutationObserver(onMutation);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+    const finish = () => {
+      observer.disconnect();
+      return sawRemovedBanner;
+    };
+    Reflect.set(window, '__checkSoloRemovedBanner', finish);
+  });
+
+const readSoloRemovedBanner = (page: Page) =>
+  page.evaluate(() => {
+    const check = Reflect.get(
+      window,
+      '__checkSoloRemovedBanner'
+    ) as () => boolean;
+    return check();
+  });
+
 test('unified sheet keeps Clear preparation in place when identity is dirty, keeps identity-only Available, and supports Remove from Map dock', async ({
   page
 }) => {
@@ -811,11 +881,40 @@ test('unified sheet keeps Clear preparation in place when identity is dirty, kee
   const board = page.getByRole('list', { name: 'My gear' });
 
   await board.getByRole('button', { name: /^Beta\b/ }).click();
+  await expect(sheet).toBeVisible();
+  await drawerSettled(page);
+  expect(
+    await swipeDismissDrawer(page),
+    'clean Drawer scroll-snap viewport scrolls to dismiss'
+  ).toBe(true);
+  await expect(sheet).toBeHidden();
+
+  await board.getByRole('button', { name: /^Beta\b/ }).click();
   await sheet.getByRole('button', { name: 'Name and type' }).click();
   await sheet.getByRole('radio', { name: 'Net', exact: true }).click();
   await sheet.getByLabel('Gear name', { exact: true }).fill('Beta net');
+  await drawerSettled(page);
+  const betaBox = await sheet.boundingBox();
+  expect(betaBox).not.toBeNull();
+  expect(
+    await swipeDismissDrawer(page),
+    'dirty Drawer scroll-snap viewport scrolls to dismiss'
+  ).toBe(true);
+  await drawerSettled(page);
+  await expect(sheet).toBeVisible();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(sheet.getByLabel('Gear name', { exact: true })).toHaveValue(
+    'Beta net'
+  );
+  await expect
+    .poll(async () =>
+      Math.abs(((await sheet.boundingBox())?.y ?? 0) - (betaBox?.y ?? 0))
+    )
+    .toBeLessThanOrEqual(4);
+  await watchSoloRemovedBanner(page);
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(sheet).toBeHidden();
+  expect(await readSoloRemovedBanner(page)).toBe(false);
   await expect(
     board.getByRole('button', { name: /^Beta net\b/ })
   ).toContainText('Available');

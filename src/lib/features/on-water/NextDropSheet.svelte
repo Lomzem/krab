@@ -50,6 +50,7 @@
 
   let {
     open,
+    shared = false,
     target = null,
     liveTarget = null,
     kind = 'pot',
@@ -65,6 +66,7 @@
     notice
   }: {
     open: boolean;
+    shared?: boolean;
     target?: RosterGear | null;
     liveTarget?: RosterGear | null;
     kind?: Kind;
@@ -83,6 +85,7 @@
   } = $props();
 
   let opened = $state.raw<DetailsDraft>(emptyDraft());
+  let fieldsVersion = $state(0);
   let draft = $state<DetailsDraft>(emptyDraft());
   let openedPrepared = $state(false);
   let openedKind = $state<Kind>('pot');
@@ -115,7 +118,13 @@
 
   const coded = $derived(target !== null);
   const removedRemotely = $derived(
-    open && coded && !closingSelf && liveTarget === null
+    open &&
+      shared &&
+      coded &&
+      !closingSelf &&
+      !saving &&
+      !removingBusy &&
+      liveTarget === null
   );
 
   $effect.pre(() => {
@@ -123,6 +132,7 @@
     untrack(() => {
       opened = draftOf(details);
       draft = { ...opened };
+      fieldsVersion += 1;
       openedPrepared = prepared;
       openedKind = target ? target.kind : kind;
       draftKind = openedKind;
@@ -176,6 +186,7 @@
   $effect(() => {
     if (!removedRemotely) return;
     if (askingRemove) askingRemove = false;
+    if (asking) asking = false;
     if (!dirty) {
       closingSelf = true;
       onclose();
@@ -208,7 +219,7 @@
       asking = false;
       return;
     }
-    if (!dirty) {
+    if (!dirty || removedRemotely) {
       closeNow();
       return;
     }
@@ -251,6 +262,7 @@
       const clean = emptyDraft();
       opened = clean;
       draft = { ...clean };
+      fieldsVersion += 1;
       openedPrepared = false;
       return;
     }
@@ -279,14 +291,15 @@
       code: draftCode,
       identityChanged: identityDirty
     });
-    saving = false;
     if (outcome.kind === 'saved') {
       closingSelf = true;
+      saving = false;
       identityOpen = false;
       await tick();
       onclose();
       return;
     }
+    saving = false;
     if (outcome.kind === 'empty' || outcome.kind === 'duplicate') {
       identityFailure = {
         attempt: draftVersion,
@@ -299,7 +312,13 @@
       if (!dirty) closeNow();
       return;
     }
-    if (outcome.kind === 'rename-failed') identityOpen = true;
+    if (outcome.kind === 'rename-failed') {
+      if (outcome.prepSaved) {
+        opened = draftOf(outcome.prepSaved);
+        openedPrepared = true;
+      }
+      identityOpen = true;
+    }
     saveError = {
       attempt: draftVersion,
       message: outcome.kind === 'rename-failed' ? RENAME_FAILED : SAVE_FAILED
@@ -311,12 +330,13 @@
     removingBusy = true;
     removeFailed = false;
     const removed = await onremove();
-    removingBusy = false;
     if (!removed) {
+      removingBusy = false;
       removeFailed = true;
       return;
     }
     closingSelf = true;
+    removingBusy = false;
     identityOpen = false;
     removingDone = true;
     await tick();
@@ -383,7 +403,7 @@
 
   <form id={FORM_ID} class="grid gap-4" onsubmit={save} novalidate>
     <RepeatSetup bind:draft prior={openedPrior} {heading} />
-    {#key opened}
+    {#key fieldsVersion}
       <DetailsFields
         bind:draft
         suggestions={openedSuggestions}

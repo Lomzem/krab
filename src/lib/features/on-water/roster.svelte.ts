@@ -30,12 +30,11 @@ export type SaveGearInput = {
 export type SaveGearOutcome =
   | { readonly kind: 'saved'; readonly code: string }
   | {
-      readonly kind:
-        | 'empty'
-        | 'duplicate'
-        | 'prep-failed'
-        | 'rename-failed'
-        | 'gone';
+      readonly kind: 'rename-failed';
+      readonly prepSaved?: CheckedDetails;
+    }
+  | {
+      readonly kind: 'empty' | 'duplicate' | 'prep-failed' | 'gone';
     };
 
 export type SharedRosterBridge = {
@@ -80,6 +79,18 @@ export class GearRoster {
   sharedRevOf(gearId: string | undefined): number | undefined {
     if (!gearId) return undefined;
     return this.#bridge?.revOf?.(gearId);
+  }
+
+  snapshotOf(item: RosterGear): {
+    readonly item: RosterGear;
+    readonly expectedRev?: number;
+  } | null {
+    const current = this.findCurrent(item);
+    if (!current) return null;
+    return {
+      item: current,
+      expectedRev: this.sharedRevOf(current.gearId)
+    };
   }
 
   findCurrent(item: RosterGear): RosterGear | null {
@@ -274,6 +285,7 @@ export class GearRoster {
       if (Result.isFailure(checked)) return { kind: 'prep-failed' };
       desiredPrep = checked.success;
     }
+    let savedPrepDetails: CheckedDetails | undefined;
     if (desiredPrep !== null) {
       const alreadyReady = this.#next.isReadyFor(current.code, current.gearId);
       const storedDetails = this.#next.detailsFor(current.code, current.gearId);
@@ -291,6 +303,7 @@ export class GearRoster {
           current.gearId
         );
         if (!savedPrep) return { kind: 'prep-failed' };
+        savedPrepDetails = desiredPrep;
       }
     }
     if (checkedIdentity) {
@@ -303,7 +316,11 @@ export class GearRoster {
           input.kind,
           input.expectedRev
         );
-        if (!renamed) return { kind: 'rename-failed' };
+        if (!renamed) {
+          return savedPrepDetails
+            ? { kind: 'rename-failed', prepSaved: savedPrepDetails }
+            : { kind: 'rename-failed' };
+        }
       }
     }
     return { kind: 'saved', code: checkedIdentity?.code ?? current.code };

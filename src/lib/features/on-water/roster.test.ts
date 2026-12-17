@@ -742,7 +742,7 @@ it('validates before writing, skips landed prep on shared retry, and sends captu
       gear: null,
       expectedRev: openedRev
     })
-  ).toEqual({ kind: 'rename-failed' });
+  ).toEqual({ kind: 'rename-failed', prepSaved: squid });
   expect(next.isReadyFor('R1', 'g1')).toBe(true);
   expect(next.detailsFor('R1', 'g1')).toEqual(squid);
   expect(renameCalls).toEqual([
@@ -774,4 +774,13 @@ it('validates before writing, skips landed prep on shared retry, and sends captu
   });
   expect(next.isReadyFor('R10', 'g1')).toBe(true);
   expect(next.detailsFor('R10', 'g1')).toEqual(squid);
+
+  liveRev = 4;
+  expect(roster.snapshotOf(openedItem)).toEqual({
+    item: { code: 'R10', kind: 'net', gearId: 'g1' },
+    expectedRev: 4
+  });
+  records = records.filter((entry) => entry.gearId !== 'g1');
+  next.setSharedSession('sess-1', records);
+  expect(roster.snapshotOf(openedItem)).toBeNull();
 });
