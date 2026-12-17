@@ -1,3 +1,4 @@
+import { Result } from 'effect';
 import { strict as assert } from 'node:assert';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -145,6 +146,7 @@ type ScenarioRunResult = {
   readonly tracePath: string;
   readonly coverage: CoverageSummary;
   readonly leakedNetworkUrls: readonly string[];
+  readonly partnerErrors: readonly string[];
   readonly violationLines: readonly string[];
 };
 
@@ -184,6 +186,29 @@ const detectChromium = (): string => {
   assert.fail(
     'No Chromium binary found. Set CHROME or install Playwright Chromium.'
   );
+};
+
+const resolveBombadilBin = (repoRoot: string): string => {
+  const native = resolve(
+    repoRoot,
+    'node_modules/@antithesishq/bombadil/binaries',
+    `bombadil-${process.platform}-${process.arch}`
+  );
+  if (existsSync(native)) return native;
+  return resolve(repoRoot, 'node_modules/.bin/bombadil');
+};
+
+const signalProcessGroup = (pid: number, signal: NodeJS.Signals): void => {
+  const groupSent = Result.isSuccess(
+    Result.try(() => {
+      process.kill(-pid, signal);
+    })
+  );
+  if (!groupSent) {
+    Result.try(() => {
+      process.kill(pid, signal);
+    });
+  }
 };
 
 const readVersionLine = (bin: string, args: readonly string[]): string => {
@@ -395,7 +420,19 @@ const startStaticServer = async (
       const cmd = decodeURIComponent(
         parsed.pathname.slice('/__test_control/'.length)
       );
-      await onControl(cmd);
+      const outcome = await onControl(cmd).then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
+      if (!outcome.ok) {
+        const message =
+          outcome.error instanceof Error
+            ? outcome.error.message
+            : String(outcome.error);
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: message }));
+        return;
+      }
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{"ok":true}');
       return;
@@ -478,8 +515,14 @@ const waitForEndpoint = async (
 };
 
 const stopChild = async (proc: ChildProcess | null): Promise<void> => {
-  if (!proc || proc.exitCode !== null) return;
-  proc.kill('SIGTERM');
+  if (!proc) return;
+  const pid = proc.pid;
+  if (proc.exitCode !== null) {
+    if (pid !== undefined) signalProcessGroup(pid, 'SIGKILL');
+    return;
+  }
+  if (pid !== undefined) signalProcessGroup(pid, 'SIGTERM');
+  else proc.kill('SIGTERM');
   const closed = await Promise.race([
     new Promise<boolean>((done) => {
       proc.once('close', () => {
@@ -488,7 +531,18 @@ const stopChild = async (proc: ChildProcess | null): Promise<void> => {
     }),
     delay(2000).then(() => false)
   ]);
-  if (!closed) proc.kill('SIGKILL');
+  if (!closed) {
+    if (pid !== undefined) signalProcessGroup(pid, 'SIGKILL');
+    else proc.kill('SIGKILL');
+    await Promise.race([
+      new Promise<void>((done) => {
+        proc.once('close', () => {
+          done();
+        });
+      }),
+      delay(500)
+    ]);
+  }
 };
 
 const readTraceSteps = async (
@@ -499,7 +553,7 @@ const readTraceSteps = async (
   const inspector = spawn(
     bombadilBin,
     ['browser', 'inspect', '--no-open', '--port', String(port), tracePath],
-    { stdio: 'ignore' }
+    { stdio: 'ignore', detached: true }
   );
   const url = `http://127.0.0.1:${String(port)}/api/trace`;
   const ready = await waitForEndpoint(url, 60);
@@ -594,6 +648,16 @@ const evaluateSoloCoverage = (steps: readonly TraceStep[]): CoverageSummary => {
   return { steps: steps.length, nonWaitActions, checks, missing };
 };
 
+const stringArrayProp = (
+  snap: Record<string, unknown>,
+  key: string
+): readonly string[] => {
+  const raw = snap[key];
+  return Array.isArray(raw)
+    ? raw.filter((item): item is string => typeof item === 'string')
+    : [];
+};
+
 const evaluateSharedCoverage = (
   steps: readonly TraceStep[],
   controlCounts: Readonly<Partial<Record<string, number>>>
@@ -606,11 +670,13 @@ const evaluateSharedCoverage = (
     dirtySheetRemoteUpdateSeen: false,
     undoPartnerEventSeen: false,
     offlineWindowSeen: false,
+    offlineDraftVerified: false,
     conflictAlertSeen: false,
     conflictSheetResolved: false,
     accountSwitchedToB: false
   };
   let nonWaitActions = 0;
+  let offlineSaved = false;
   for (const step of steps) {
     if (
       step.action !== null &&
@@ -626,13 +692,31 @@ const evaluateSharedCoverage = (
     if (snap.activeTab === 'Gear') checks.visitedGear = true;
     const crewLabel =
       typeof snap.crewButtonLabel === 'string' ? snap.crewButtonLabel : '';
+    const isOffline = crewLabel.includes('offline');
     if (crewLabel.includes('live')) checks.crewLiveSeen = true;
-    if (crewLabel.includes('offline')) checks.offlineWindowSeen = true;
+    if (isOffline) checks.offlineWindowSeen = true;
     if (snap.gearSheetRemoteBanner === 'updated') {
       checks.dirtySheetRemoteUpdateSeen = true;
     }
     const last =
       typeof snap.lastActionSummary === 'string' ? snap.lastActionSummary : '';
+    if (checks.offlineWindowSeen && last === 'Click:Save') offlineSaved = true;
+    if (offlineSaved && !isOffline && snap.accountBVisible !== true) {
+      const hasDraftInRows =
+        crewLabel.includes('live') &&
+        stringArrayProp(snap, 'inWaterRowTexts').some((text) =>
+          text.includes('OFFLINE_LOCAL_DRAFT')
+        );
+      const hasDraftInConflicts = stringArrayProp(snap, 'conflictDrafts').some(
+        (draft) => draft.includes('OFFLINE_LOCAL_DRAFT')
+      );
+      const hasDraftInRecovery = stringArrayProp(snap, 'recoveryItems').some(
+        (item) => item.includes('OFFLINE_LOCAL_DRAFT')
+      );
+      if (hasDraftInRows || hasDraftInConflicts || hasDraftInRecovery) {
+        checks.offlineDraftVerified = true;
+      }
+    }
     if (last.includes('partnerDrop') && snap.hasUndoButton === true) {
       checks.undoPartnerEventSeen = true;
     }
@@ -646,6 +730,7 @@ const evaluateSharedCoverage = (
   }
   if ((controlCounts.startOfflineBurst ?? 0) === 0) {
     checks.offlineWindowSeen = false;
+    checks.offlineDraftVerified = false;
   }
   const missing = Object.entries(checks)
     .filter(([, hit]) => !hit)
@@ -797,13 +882,18 @@ const bootstrapSharedSession = async (
 
 const runBombadilCli = async (
   bombadilBin: string,
-  args: readonly string[]
+  args: readonly string[],
+  onSpawn?: (proc: ChildProcess | null) => void
 ): Promise<{
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
 }> => {
-  const proc = spawn(bombadilBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(bombadilBin, args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true
+  });
+  onSpawn?.(proc);
   let stdout = '';
   let stderr = '';
   proc.stdout.on('data', (chunk: Buffer) => {
@@ -817,6 +907,8 @@ const runBombadilCli = async (
       done(status ?? 1);
     });
   });
+  await stopChild(proc);
+  onSpawn?.(null);
   return { exitCode: code, stdout, stderr };
 };
 
@@ -838,7 +930,9 @@ const runScenario = async (
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const controlCounts: Partial<Record<string, number>> = {};
   const leakedNetworkUrls: string[] = [];
+  const partnerErrors: string[] = [];
   let chromeProc: ChildProcess | null = null;
+  let bombadilProc: ChildProcess | null = null;
   let cdpBrowser: Browser | null = null;
   let partnerBrowser: Browser | null = null;
   let primaryContext: BrowserContext | null = null;
@@ -846,60 +940,122 @@ const runScenario = async (
   let partnerPage: Page | null = null;
   let hostHandle: RelayContextHandle | null = null;
   let partnerEditSeq = 0;
+  let disposed = false;
+
+  const recordPartnerError = (label: string, error: unknown): void => {
+    const detail = error instanceof Error ? error.message : String(error);
+    partnerErrors.push(`${label}: ${detail}`);
+  };
+
+  const runPartnerTask = async (
+    label: string,
+    task: () => Promise<void>
+  ): Promise<void> => {
+    const res = await task().then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    if (!res.ok) {
+      recordPartnerError(label, res.error);
+      return Promise.reject(
+        res.error instanceof Error ? res.error : new Error(String(res.error))
+      );
+    }
+  };
 
   const scheduleTimer = (ms: number, task: () => void): void => {
     const handle = setTimeout(() => {
       timers.delete(handle);
-      task();
+      if (!disposed) task();
     }, ms);
     timers.add(handle);
   };
 
+  const scheduleOfflineBurst = (): void => {
+    if (!hostHandle || !primaryContext) {
+      recordPartnerError('startOfflineBurst', 'Missing host context');
+      return;
+    }
+    const activeHandle = hostHandle;
+    const activeCtx = primaryContext;
+    const activePartner = partnerPage;
+    scheduleTimer(80, () => {
+      activeHandle.setOffline(true);
+      void activeCtx.setOffline(true).catch((error: unknown) => {
+        if (!disposed) recordPartnerError('startOfflineBurst:offline', error);
+      });
+    });
+    scheduleTimer(1200, () => {
+      if (!activePartner || disposed) return;
+      void runPartnerEdit(activePartner, {
+        bait: 'PartnerSardine',
+        depth: '55'
+      }).catch((error: unknown) => {
+        if (!disposed) {
+          recordPartnerError('startOfflineBurst:partnerEdit', error);
+        }
+      });
+    });
+    scheduleTimer(3000, () => {
+      activeHandle.setOffline(false);
+      void activeCtx.setOffline(false).catch((error: unknown) => {
+        if (!disposed) recordPartnerError('startOfflineBurst:online', error);
+      });
+    });
+  };
+
   const handleControl = async (command: string): Promise<void> => {
     controlCounts[command] = (controlCounts[command] ?? 0) + 1;
-    if (command === 'partnerEditPot1' && partnerPage) {
+    if (command === 'partnerEditPot1') {
+      if (!partnerPage) {
+        const msg = 'partnerEditPot1: missing partner page';
+        partnerErrors.push(msg);
+        return Promise.reject(new Error(msg));
+      }
+      const page = partnerPage;
       partnerEditSeq += 1;
-      await runPartnerEdit(partnerPage, {
-        notes: `Partner note ${String(partnerEditSeq)}`
-      }).catch(() => undefined);
+      const label = `partnerEditPot1#${String(partnerEditSeq)}`;
+      return runPartnerTask(label, () =>
+        runPartnerEdit(page, {
+          notes: `Partner note ${String(partnerEditSeq)}`
+        })
+      );
+    }
+    if (command === 'partnerDrop') {
+      if (!partnerPage) {
+        const msg = 'partnerDrop: missing partner page';
+        partnerErrors.push(msg);
+        return Promise.reject(new Error(msg));
+      }
+      const page = partnerPage;
+      return runPartnerTask('partnerDrop', () => runPartnerDrop(page));
+    }
+    if (command === 'startOfflineBurst') {
+      scheduleOfflineBurst();
       return;
     }
-    if (command === 'partnerDrop' && partnerPage) {
-      await runPartnerDrop(partnerPage).catch(() => undefined);
-      return;
+    if (command === 'switchToAccountB') {
+      if (!primaryPage) {
+        const msg = 'switchToAccountB: missing primary page';
+        partnerErrors.push(msg);
+        return Promise.reject(new Error(msg));
+      }
+      const page = primaryPage;
+      return runPartnerTask('switchToAccountB', () => runAccountSwitch(page));
     }
-    if (command === 'startOfflineBurst' && hostHandle && primaryContext) {
-      const activeHandle = hostHandle;
-      const activeCtx = primaryContext;
-      const activePartner = partnerPage;
-      scheduleTimer(80, () => {
-        activeHandle.setOffline(true);
-        void activeCtx.setOffline(true).catch(() => undefined);
-      });
-      scheduleTimer(1200, () => {
-        if (!activePartner) return;
-        void runPartnerEdit(activePartner, {
-          bait: 'PartnerSardine',
-          depth: '55'
-        }).catch(() => undefined);
-      });
-      scheduleTimer(3000, () => {
-        activeHandle.setOffline(false);
-        void activeCtx.setOffline(false).catch(() => undefined);
-      });
-      return;
-    }
-    if (command === 'switchToAccountB' && primaryPage) {
-      await runAccountSwitch(primaryPage).catch(() => undefined);
-    }
+    const msg = `Unknown runner control "${command}"`;
+    partnerErrors.push(msg);
+    return Promise.reject(new Error(msg));
   };
 
   const server = await startStaticServer(buildDir, handleControl, (ws) => {
     hostHandle?.bindSocket(ws);
   });
   const cleanup = async () => {
+    disposed = true;
     for (const handle of timers) clearTimeout(handle);
     timers.clear();
+    await stopChild(bombadilProc);
     if (partnerBrowser) await partnerBrowser.close().catch(() => undefined);
     if (cdpBrowser) await cdpBrowser.close().catch(() => undefined);
     await stopChild(chromeProc);
@@ -939,7 +1095,10 @@ const runScenario = async (
       ...(needsNoSandbox ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
       'about:blank'
     ];
-    chromeProc = spawn(chromePath, chromeArgs, { stdio: 'ignore' });
+    chromeProc = spawn(chromePath, chromeArgs, {
+      stdio: 'ignore',
+      detached: true
+    });
     const cdpUrl = `http://127.0.0.1:${String(cdpPort)}`;
     const cdpReady = await waitForEndpoint(`${cdpUrl}/json/version`, 80);
     assert.ok(cdpReady, `[${config.name}] Chromium CDP failed to start`);
@@ -1024,26 +1183,32 @@ const runScenario = async (
         .waitFor({ state: 'hidden', timeout: 10_000 });
     }
 
-    const cliResult = await runBombadilCli(bombadilBin, [
-      'browser',
-      'test-external',
-      '--remote-debugger',
-      cdpUrl,
-      '--chrome-grant-permissions',
-      'geolocation,local-network-access,local-network,loopback-network',
-      '--width',
-      String(config.width),
-      '--height',
-      String(config.height),
-      '--time-limit',
-      duration,
-      '--exit-on-violation',
-      '--output-path',
-      tracePath,
-      '--output-path-overwrite',
-      server.origin,
-      resolve(repoRoot, config.specPath)
-    ]);
+    const cliResult = await runBombadilCli(
+      bombadilBin,
+      [
+        'browser',
+        'test-external',
+        '--remote-debugger',
+        cdpUrl,
+        '--chrome-grant-permissions',
+        'geolocation,local-network-access,local-network,loopback-network',
+        '--width',
+        String(config.width),
+        '--height',
+        String(config.height),
+        '--time-limit',
+        duration,
+        '--exit-on-violation',
+        '--output-path',
+        tracePath,
+        '--output-path-overwrite',
+        server.origin,
+        resolve(repoRoot, config.specPath)
+      ],
+      (proc) => {
+        bombadilProc = proc;
+      }
+    );
 
     const steps = existsSync(tracePath)
       ? await readTraceSteps(bombadilBin, tracePath)
@@ -1063,6 +1228,7 @@ const runScenario = async (
       tracePath,
       coverage,
       leakedNetworkUrls,
+      partnerErrors,
       violationLines
     };
   };
@@ -1085,7 +1251,7 @@ const runScenario = async (
 const repoRoot = resolve('.');
 const args = parseArgs(process.argv.slice(2));
 const chromePath = detectChromium();
-const bombadilBin = resolve(repoRoot, 'node_modules/.bin/bombadil');
+const bombadilBin = resolveBombadilBin(repoRoot);
 assert.ok(
   existsSync(bombadilBin),
   'Missing local @antithesishq/bombadil binary'
@@ -1114,7 +1280,8 @@ for (const scenarioName of args.scenarios) {
   const ok =
     result.exitCode === 0 &&
     result.coverage.missing.length === 0 &&
-    result.leakedNetworkUrls.length === 0;
+    result.leakedNetworkUrls.length === 0 &&
+    result.partnerErrors.length === 0;
   const status = ok ? 'PASS' : 'FAIL';
   console.log(
     `${status} [${result.name}] exit=${String(result.exitCode)} steps=${String(result.coverage.steps)} actions=${String(result.coverage.nonWaitActions)} coverage=${String(hitCount)}/${String(totalChecks)} time=${(result.elapsedMs / 1000).toFixed(1)}s trace=${result.tracePath}`
@@ -1127,6 +1294,11 @@ for (const scenarioName of args.scenarios) {
   if (result.leakedNetworkUrls.length > 0) {
     console.error(
       `  Coordinate leakage [${result.name}]: ${result.leakedNetworkUrls.join(', ')}`
+    );
+  }
+  if (result.partnerErrors.length > 0) {
+    console.error(
+      `  Partner control errors [${result.name}]:\n    ${result.partnerErrors.join('\n    ')}`
     );
   }
   if (result.exitCode !== 0 && result.violationLines.length > 0) {

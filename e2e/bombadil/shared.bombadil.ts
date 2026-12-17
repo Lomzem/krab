@@ -21,6 +21,7 @@ type SharedProgress = {
   offlineStarted: boolean;
   offlineEditSaved: boolean;
   offlineHealed: boolean;
+  offlineDraftVerified: boolean;
   conflictAlertSeen: boolean;
   conflictSheetSeen: boolean;
   conflictResolved: boolean;
@@ -39,6 +40,7 @@ const progress: SharedProgress = {
   offlineStarted: false,
   offlineEditSaved: false,
   offlineHealed: false,
+  offlineDraftVerified: false,
   conflictAlertSeen: false,
   conflictSheetSeen: false,
   conflictResolved: false,
@@ -48,6 +50,24 @@ const progress: SharedProgress = {
 
 const isOfflineState = (snap: UiSnapshot): boolean =>
   snap.crewButtonLabel?.includes('offline') ?? false;
+
+const offlineDraftPreserved = (
+  snap: UiSnapshot,
+  savedDraft: string
+): boolean => {
+  if (isOfflineState(snap) || snap.accountBVisible) return false;
+  const convergedInDrop =
+    (snap.crewButtonLabel?.includes('live') ?? false) &&
+    (snap.inWaterRowTexts.some((text) => text.includes(savedDraft)) ||
+      (snap.gearSheetOpen && snap.gearSheetValues.bait === savedDraft));
+  const preservedInConflict = snap.conflictDrafts.some((draft) =>
+    draft.includes(savedDraft)
+  );
+  const preservedInRecovery = snap.recoveryItems.some((item) =>
+    item.includes(savedDraft)
+  );
+  return convergedInDrop || preservedInConflict || preservedInRecovery;
+};
 
 const updateProgress = (snap: UiSnapshot): void => {
   if (progress.startedAtMs === 0) progress.startedAtMs = snap.nowMs;
@@ -65,7 +85,12 @@ const updateProgress = (snap: UiSnapshot): void => {
   if (snap.lastActionSummary.includes('partnerDrop') && snap.hasUndoButton) {
     progress.undoPartnerTested = true;
   }
-  if (isOfflineState(snap)) progress.offlineStarted = true;
+  if (
+    isOfflineState(snap) ||
+    snap.lastActionSummary.includes('startOfflineBurst')
+  ) {
+    progress.offlineStarted = true;
+  }
   if (
     progress.offlineStarted &&
     !snap.gearSheetOpen &&
@@ -80,6 +105,9 @@ const updateProgress = (snap: UiSnapshot): void => {
     !isOfflineState(snap)
   ) {
     progress.offlineHealed = true;
+    if (offlineDraftPreserved(snap, OFFLINE_BAIT_DRAFT)) {
+      progress.offlineDraftVerified = true;
+    }
   }
   if (snap.crewAlertAttr === 'conflict' || snap.crewAlertAttr === 'unsent') {
     progress.conflictAlertSeen = true;
@@ -197,47 +225,58 @@ export const localUndoNotStolenByRemote = always(() => {
   );
 });
 
-const offlineSettled = (snap: UiSnapshot): boolean =>
-  snap.accountBVisible ||
-  snap.crewAlertAttr === 'conflict' ||
-  snap.crewAlertAttr === 'unsent' ||
-  snap.conflictDrafts.some((d) => d.includes(OFFLINE_BAIT_DRAFT)) ||
-  snap.recoveryItems.length > 0 ||
-  (snap.crewButtonLabel?.includes('live') ?? false);
+const waitForOfflineDraftAfterHeal = (savedDraft: string) => () =>
+  now(() => !isOfflineState(ui.current)).and(
+    eventually(() => offlineDraftPreserved(ui.current, savedDraft)).within(
+      10,
+      'seconds'
+    )
+  );
 
-const waitForOfflineSettle = () =>
-  eventually(() => offlineSettled(ui.current)).within(10, 'seconds');
-
-const checkHealedOffline = () =>
-  now(() => !isOfflineState(ui.current) && !ui.current.accountBVisible).implies(
-    waitForOfflineSettle()
+const afterOfflineSave = (savedDraft: string) => () =>
+  now(() => ui.current.lastActionSummary === 'Click:Save').implies(
+    eventually(waitForOfflineDraftAfterHeal(savedDraft)).within(10, 'seconds')
   );
 
 export const offlineBurstSettlesWithoutLoss = always(() => {
   const before = ui.current;
-  const wasOffline = isOfflineState(before);
-  return now(() => wasOffline).implies(next(checkHealedOffline));
+  const editingOfflineDraft =
+    isOfflineState(before) &&
+    before.gearSheetOpen &&
+    before.gearSheetValues.bait === OFFLINE_BAIT_DRAFT;
+  const savedDraft = before.gearSheetValues.bait;
+  return now(() => editingOfflineDraft).implies(
+    next(afterOfflineSave(savedDraft))
+  );
 });
 
-export const accountSwitchHidesPriorOwnerData = always(() =>
+const noStaleUndoOnAccountBEntry = () =>
   now(() => ui.current.accountBVisible).implies(
     now(() => !ui.current.hasUndoButton)
-      .and(
-        always(
-          () =>
-            ui.current.visibleAccountAMarkers.length === 0 &&
-            ui.current.crewButtonLabel === null &&
-            !ui.current.unsentBannerText.includes('Unsent edits') &&
-            !ui.current.toastText.includes('Edit conflict') &&
-            !ui.current.toastText.includes('Unsent edits')
-        )
-      )
-      .and(eventually(() => ui.current.appUsable).within(5, 'seconds'))
+  );
+
+const accountBDataIsolated = () =>
+  always(
+    () =>
+      ui.current.visibleAccountAMarkers.length === 0 &&
+      ui.current.crewButtonLabel === null &&
+      !ui.current.unsentBannerText.includes('Unsent edits') &&
+      !ui.current.toastText.includes('Edit conflict') &&
+      !ui.current.toastText.includes('Unsent edits')
+  ).and(eventually(() => ui.current.appUsable).within(5, 'seconds'));
+
+export const accountSwitchHidesPriorOwnerData = always(() => {
+  const wasAccountB = ui.current.accountBVisible;
+  return now(() => !wasAccountB).implies(next(noStaleUndoOnAccountBEntry));
+}).and(
+  always(() =>
+    now(() => ui.current.accountBVisible).implies(accountBDataIsolated())
   )
 );
 
 const readyForAccountSwitch = (snap: UiSnapshot): boolean => {
   if (progress.switchedToAccountB) return false;
+  if (progress.offlineEditSaved && !progress.offlineDraftVerified) return false;
   const elapsedMs = snap.nowMs - progress.startedAtMs;
   if (elapsedMs >= 21_000) return true;
   return (
@@ -245,7 +284,9 @@ const readyForAccountSwitch = (snap: UiSnapshot): boolean => {
     progress.undoPartnerTested &&
     progress.offlineEditSaved &&
     progress.offlineHealed &&
-    progress.conflictResolved
+    progress.offlineDraftVerified &&
+    progress.conflictResolved &&
+    snap.crewAlertAttr === null
   );
 };
 
@@ -367,6 +408,22 @@ const sharedScreenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
       ]);
     }
     return choices;
+  }
+  if (
+    progress.offlineEditSaved &&
+    !isOfflineState(snap) &&
+    !progress.offlineDraftVerified
+  ) {
+    if (snap.crewAlertAttr !== null && snap.targets.crewButton) {
+      return [[26, clickOf(snap.targets.crewButton)]];
+    }
+    if (snap.targets.showUpdates) {
+      return [[24, clickOf(snap.targets.showUpdates)]];
+    }
+    if (snap.activeTab !== 'Gear') {
+      const gearTab = snap.targets.tabs.find((t) => t.label === 'Gear');
+      if (gearTab) return [[24, clickOf(gearTab)]];
+    }
   }
   if (snap.crewAlertAttr !== null && snap.targets.crewButton) {
     choices.push([20, clickOf(snap.targets.crewButton)]);

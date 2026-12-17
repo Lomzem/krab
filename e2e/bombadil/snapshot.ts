@@ -134,6 +134,7 @@ export type UiSnapshot = {
   unsavedConfirmOpen: boolean;
   gearFilterAll: boolean;
   activeDeployedGearNames: string[];
+  inWaterRowTexts: string[];
   duplicateActiveGearNames: string[];
   hasShowUpdates: boolean;
   inWaterRowCount: number;
@@ -430,6 +431,7 @@ const readGearList = (
     return {
       filterAll: false,
       activeNames: [] as string[],
+      inWaterRowTexts: [] as string[],
       duplicates: [] as string[],
       inWaterRows: [] as ClickTarget[],
       collectedRows: [] as ClickTarget[],
@@ -455,6 +457,7 @@ const readGearList = (
     'section[aria-labelledby="aboard-title"]'
   );
   const activeNames: string[] = [];
+  const inWaterRowTexts: string[] = [];
   const inWaterRows: ClickTarget[] = [];
   const collectedRows: ClickTarget[] = [];
   const buttons = main.querySelectorAll('button[data-drop]');
@@ -468,6 +471,7 @@ const readGearList = (
     if (aboardSection?.contains(btn)) continue;
     const text = cleanText(btn.textContent);
     if (!text.toLowerCase().includes('in the water')) continue;
+    inWaterRowTexts.push(text);
     const nameEl = btn.querySelector('.whitespace-pre-wrap');
     const gearName = cleanText(nameEl?.textContent);
     if (gearName !== '') activeNames.push(gearName);
@@ -483,6 +487,7 @@ const readGearList = (
   return {
     filterAll,
     activeNames,
+    inWaterRowTexts,
     duplicates,
     inWaterRows,
     collectedRows,
@@ -981,6 +986,7 @@ export const ui = extract((state: State): UiSnapshot => {
       accessibleLabel(doc, confirmDialog) === 'Unsaved changes',
     gearFilterAll: gearList.filterAll,
     activeDeployedGearNames: gearList.activeNames,
+    inWaterRowTexts: gearList.inWaterRowTexts,
     duplicateActiveGearNames: gearList.duplicates,
     hasShowUpdates:
       main !== null &&

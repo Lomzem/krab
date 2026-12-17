@@ -131,11 +131,12 @@ export const invokeRunnerControl = registerCustomAction(
       `/__test_control/${encodeURIComponent(command)}`,
       window.location.origin
     );
-    await window
+    const res = await window
       .fetch(endpoint.href, { method: 'POST', cache: 'no-store' })
-      .then(
-        () => undefined,
-        () => undefined
-      );
+      .catch(() => null);
+    if (res === null || !res.ok) {
+      const status = res === null ? 'network-error' : String(res.status);
+      console.error(`Runner control "${command}" failed: ${status}`);
+    }
   }
 );
