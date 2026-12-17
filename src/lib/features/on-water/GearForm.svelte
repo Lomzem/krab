@@ -12,37 +12,34 @@
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import UiTextarea from '#lib/shared/ui/UiTextarea.svelte';
-  import Icon from '#lib/shared/Icon.svelte';
   import { KIND_CHOICE, PROBLEM } from './controls';
   import GearIcon from './GearIcon.svelte';
-  import { gearEntry, type GearRoster, type BoardSlot } from './roster.svelte';
+  import { gearEntry, type GearRoster } from './roster.svelte';
+
+  const ID = 'gear-names';
+  const EXAMPLE_NAMES = 'Red\nBlue\nGreen';
 
   let {
     gear,
     roster,
-    slot,
     name = $bindable(''),
     multiple = $bindable(false),
     kind = $bindable('pot'),
-    ondone,
-    onremove
+    ondone
   }: {
     gear: ActiveGear | null;
     roster: GearRoster;
-    slot?: Exclude<BoardSlot, { state: 'in-water' }>;
     name?: string;
     multiple?: boolean;
     kind?: Kind;
     ondone: (code?: string) => void;
-    onremove?: (opener: HTMLElement) => void;
   } = $props();
 
-  const exampleNames = 'Red\nBlue\nGreen';
-  const id = $derived(slot ? 'gear-name' : 'gear-names');
-  const entry = $derived(slot ? null : gearEntry(name, roster.items, gear));
-  const count = $derived(entry?.names.length ?? 0);
-  const duplicate = $derived(entry?.duplicates[0]);
+  const entry = $derived(gearEntry(name, roster.items, gear));
+  const count = $derived(entry.names.length);
+  const duplicate = $derived(entry.duplicates[0]);
   let problem = $state('');
+  let saving = $state(false);
   const message = $derived(
     duplicate ? `Duplicate name, change “${duplicate}”` : problem
   );
@@ -55,11 +52,11 @@
   };
 
   const switchMode = async (caret = name.length) => {
-    if (multiple) name = entry?.names[0] ?? '';
+    if (multiple) name = entry.names[0] ?? '';
     multiple = !multiple;
     problem = '';
     await tick();
-    const field = document.getElementById(id);
+    const field = document.getElementById(ID);
     field?.focus();
     if (
       field instanceof HTMLInputElement ||
@@ -80,20 +77,19 @@
     void switchMode(before.length + text.length);
   };
 
-  const commitEntry = () => {
-    if (roster.shared) {
-      return slot
-        ? roster.renameShared(slot.item, name, kind, gear)
-        : roster.addManyShared(name, kind, gear);
-    }
-    return slot ? slot.rename(name, kind) : roster.addMany(name, kind, gear);
-  };
+  const commitEntry = () =>
+    roster.shared
+      ? roster.addManyShared(name, kind, gear)
+      : roster.addMany(name, kind, gear);
 
   const submit = async (event: SubmitEvent) => {
     event.preventDefault();
+    if (saving) return;
+    saving = true;
     const outcome = await commitEntry();
-    if (outcome === 'renamed' || outcome === 'added') {
-      ondone(slot ? name.trim() : entry?.names[0]);
+    saving = false;
+    if (outcome === 'added') {
+      ondone(entry.names[0]);
       return;
     }
     if (outcome === 'failed') {
@@ -101,7 +97,7 @@
       return;
     }
     problem = outcome === 'empty' ? 'Enter a name' : 'Name already used';
-    const field = document.getElementById(id);
+    const field = document.getElementById(ID);
     if (field instanceof HTMLInputElement && duplicate) field.select();
     if (field instanceof HTMLTextAreaElement && duplicate) {
       const lines = name.split('\n');
@@ -122,13 +118,10 @@
   onsubmit={submit}
   novalidate
 >
-  {#if slot}
-    <p class="text-control font-semibold">{slot.item.code}</p>
-  {/if}
   <RadioGroup
     class="grid grid-cols-2 gap-1 rounded-control bg-muted p-0.5"
     aria-label="Gear type"
-    name="{id}-type"
+    name="{ID}-type"
     bind:value={() => kind, (next) => (kind = next as Kind)}
   >
     {#each KINDS as option (option)}
@@ -143,14 +136,11 @@
   </RadioGroup>
 
   <div class="grid min-w-0 gap-1.5">
-    <div
-      class="flex flex-wrap items-center justify-between gap-x-2"
-      class:min-h-11={!slot}
-    >
-      <label class="text-sm font-semibold" for={id}
+    <div class="flex min-h-11 flex-wrap items-center justify-between gap-x-2">
+      <label class="text-sm font-semibold" for={ID}
         >{multiple ? 'Gear names' : 'Gear name'}</label
       >
-      {#if !slot && count <= 1}
+      {#if count <= 1}
         <Button
           type="button"
           class="min-h-11 rounded-control px-2 text-sm font-semibold text-primary-ink {FOCUS}"
@@ -161,23 +151,23 @@
     </div>
     {#if !multiple}
       <UiInput
-        {id}
+        id={ID}
         bind:value={name}
         autocomplete="off"
         autocorrect="off"
         spellcheck={false}
         enterkeyhint="done"
-        onpaste={slot ? undefined : pasteNames}
+        onpaste={pasteNames}
         oninput={() => {
           problem = '';
         }}
-        aria-describedby={message ? `${id}-error` : undefined}
+        aria-describedby={message ? `${ID}-error` : undefined}
         aria-invalid={duplicate ? 'true' : undefined}
       />
     {:else}
       <UiTextarea
-        {id}
-        placeholder={exampleNames}
+        id={ID}
+        placeholder={EXAMPLE_NAMES}
         rows={4}
         class="h-28 resize-none"
         bind:value={name}
@@ -187,44 +177,22 @@
         oninput={() => {
           problem = '';
         }}
-        aria-describedby={message ? `${id}-error` : undefined}
+        aria-describedby={message ? `${ID}-error` : undefined}
         aria-invalid={duplicate ? 'true' : undefined}
       />
     {/if}
     {#if message}
-      <p id="{id}-error" role="alert" class={PROBLEM}>{message}</p>
+      <p id="{ID}-error" role="alert" class={PROBLEM}>{message}</p>
     {/if}
   </div>
   <div class="flex flex-wrap gap-2">
-    {#if slot}
-      <UiButton
-        type="button"
-        class="flex-[1_1_7rem]"
-        onclick={() => {
-          ondone();
-        }}>Cancel</UiButton
-      >
-    {/if}
-    <UiButton type="submit" class="flex-[1_1_7rem]" variant="primary">
-      <span aria-live="polite">{slot ? 'Save' : addLabel}</span>
+    <UiButton
+      type="submit"
+      class="flex-[1_1_7rem]"
+      variant="primary"
+      aria-disabled={saving}
+    >
+      <span aria-live="polite">{addLabel}</span>
     </UiButton>
   </div>
-  {#if slot && onremove}
-    <UiButton
-      type="button"
-      size="compact"
-      variant="destructive-ghost"
-      aria-label="Remove {slot.item.code}"
-      aria-haspopup="dialog"
-      onclick={(event: MouseEvent) => {
-        if (event.currentTarget instanceof HTMLElement)
-          onremove(event.currentTarget);
-      }}
-      ><Icon
-        name="trash"
-        class="@max-[13rem]:hidden"
-        size={18}
-      />Remove</UiButton
-    >
-  {/if}
 </form>

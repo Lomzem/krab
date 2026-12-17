@@ -85,23 +85,47 @@ test('offline roster edits stay open for retry when device storage refuses a wri
     rows.getByRole('button', { name: /^North/ })
   ).toHaveAccessibleDescription(/Net/);
 
-  await main.getByRole('button', { name: 'Edit gear North' }).tap();
-  const save = main.getByRole('button', { name: 'Save' });
-  await name.fill('Blue');
+  const sheet = page.getByRole('dialog');
+  await rows.getByRole('button', { name: /^North/ }).tap();
+  await expect(sheet.getByRole('heading', { name: 'North' })).toBeVisible();
+  await sheet.getByRole('button', { name: 'Name and type' }).tap();
+  const sheetName = sheet.getByLabel('Gear name', { exact: true });
+  const save = sheet.getByRole('button', { name: 'Save', exact: true });
+  await sheetName.fill('Blue');
   await refuseWrite(page);
   await save.tap();
-  await expect(main.getByRole('alert')).toContainText("Couldn't save");
-  await expect(name).toHaveValue('Blue');
-  await expect(main.getByText('North', { exact: true })).toBeVisible();
+  await expect(sheet.getByRole('alert')).toContainText("Couldn't save");
+  await expect(sheetName).toHaveValue('Blue');
+  await expect(sheet.getByRole('heading', { name: 'North' })).toBeVisible();
   await save.tap();
-  await expect(main.getByRole('alert')).toBeHidden();
+  await expect(sheet).toBeHidden();
   await page.reload();
   await gear.click();
   const board = page.getByRole('list', { name: 'My gear' });
   await expect(board.getByRole('listitem')).toHaveCount(1);
   await expect(board).toContainText('Blue');
-  await page.getByRole('button', { name: 'Edit gear Blue' }).tap();
-  await main.getByRole('button', { name: 'Remove Blue' }).tap();
+
+  await board.getByRole('button', { name: /^Blue/ }).tap();
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await sheet.getByRole('button', { name: 'Name and type' }).tap();
+  await sheetName.fill('Cobalt');
+  await refuseWrite(page);
+  await save.tap();
+  await expect(sheet.getByRole('alert')).toContainText("Couldn't save");
+  await expect(sheetName).toHaveValue('Cobalt');
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Squid'
+  );
+  await expect(sheet.getByRole('heading', { name: 'Blue' })).toBeVisible();
+  await save.tap();
+  await expect(sheet).toBeHidden();
+  await expect(board.getByRole('button', { name: /^Cobalt/ })).toContainText(
+    'Squid'
+  );
+
+  await board.getByRole('button', { name: /^Cobalt/ }).tap();
+  await sheet.getByRole('button', { name: 'Name and type' }).tap();
+  await sheet.getByRole('button', { name: 'Remove Cobalt' }).tap();
   const confirmation = page.getByRole('alertdialog');
   const remove = confirmation.getByRole('button', {
     name: 'Remove',
@@ -114,6 +138,7 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   );
   await remove.tap();
   await expect(confirmation).toBeHidden();
+  await expect(sheet).toBeHidden();
   await expect(rows).toHaveCount(0);
   await page.reload();
   await gear.click();

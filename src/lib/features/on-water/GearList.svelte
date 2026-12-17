@@ -210,9 +210,6 @@
   let names = $state('');
   let multiple = $state(false);
   let kind = $state<Kind>('pot');
-  type Edit = { code: string; name: string; kind: Kind };
-  const drafts = new SvelteMap<string, Edit>();
-  let editing = $state<Edit | null>(null);
   let removing = $state.raw<BoardSlot | null>(null);
   let removeFailed = $state(false);
   let opener: HTMLElement | null = null;
@@ -360,30 +357,40 @@
     document.getElementById('gear-search-toggle')?.focus();
   };
 
-  const pauseEdit = () => {
-    if (!editing) return;
-    const original = roster.items.find((item) => item.code === editing?.code);
-    if (editing.name !== editing.code || editing.kind !== original?.kind)
-      drafts.set(editing.code, editing);
-    editing = null;
-  };
-
-  const startEdit = (item: RosterGear) => {
-    adding = false;
-    pauseEdit();
-    editing = drafts.get(item.code) ?? { ...item, name: item.code };
-    drafts.delete(item.code);
-    void focusField('gear-name');
-  };
-
-  const finishEdit = async (code: string) => {
-    editing = null;
+  export const revealRenamed = (code: string) => {
     if (!matches(code)) search = null;
-    await tick();
-    document
-      .querySelector<HTMLElement>(`[data-edit="${CSS.escape(code)}"]`)
-      ?.focus();
   };
+
+  export const neighborAfterRemove = (target: RosterGear): BoardSlot | null => {
+    const index = slots.findIndex(
+      (slot) =>
+        slot.item === target ||
+        (target.gearId !== undefined && slot.item.gearId === target.gearId)
+    );
+    if (index === -1) return null;
+    const remaining = slots.filter(
+      (slot) =>
+        slot.item !== target &&
+        !(target.gearId !== undefined && slot.item.gearId === target.gearId)
+    );
+    return remaining.at(index) ?? remaining.at(index - 1) ?? null;
+  };
+
+  export const clearEmptyFilters = () => {
+    if (!viewBoard.configured) {
+      search = null;
+      filter = 'all';
+    }
+  };
+
+  const rowTarget = (slot: BoardSlot) =>
+    slot.state === 'in-water'
+      ? document.querySelector<HTMLElement>(
+          `[data-drop="${CSS.escape(slot.row.drop.id)}"]`
+        )
+      : document.querySelector<HTMLElement>(
+          `[data-roster-code="${CSS.escape(slot.item.code)}"]`
+        );
 
   const askRemove = (slot: BoardSlot, button: HTMLElement) => {
     removing = slot;
@@ -394,27 +401,17 @@
   const remove = async () => {
     const target = removing;
     if (!target) return;
-    const index = slots.findIndex((slot) => slot.item === target.item);
+    const neighbor = neighborAfterRemove(target.item);
     const removed = roster.shared
-      ? await roster.removeShared(target.item.code)
+      ? await roster.removeShared(target.item.code, target.item.gearId)
       : roster.remove(target.item.code);
     if (!removed) {
       removeFailed = true;
       return;
     }
-    if (editing?.code === target.item.code) editing = null;
-    drafts.delete(target.item.code);
     removing = null;
-    if (!viewBoard.configured) {
-      search = null;
-      filter = 'all';
-    }
-    const neighbor = slots.at(index) ?? slots.at(index - 1);
-    opener = neighbor
-      ? document.querySelector<HTMLElement>(
-          `[data-edit="${CSS.escape(neighbor.item.code)}"]`
-        )
-      : null;
+    clearEmptyFilters();
+    opener = neighbor ? rowTarget(neighbor) : null;
   };
 
   const listClass =
@@ -496,20 +493,6 @@
 {#snippet boardRow(slot: BoardSlot)}
   {#if slot.state === 'in-water'}
     {@render gearRow(slot.row, slot)}
-  {:else if editing?.code === slot.item.code}
-    <li class="rounded-panel ring-2 ring-primary-ink ring-inset">
-      <GearForm
-        {roster}
-        gear={viewGear}
-        {slot}
-        bind:name={editing.name}
-        bind:kind={editing.kind}
-        ondone={(code) => void finishEdit(code ?? slot.item.code)}
-        onremove={(button) => {
-          askRemove(slot, button);
-        }}
-      />
-    </li>
   {:else}
     <GearListRow
       kind={slot.item.kind}
@@ -530,30 +513,9 @@
       {:else}
         Available
       {/if}
-      {#if drafts.has(slot.item.code)}
-        <span
-          aria-hidden="true"
-          class="pl-1 text-xs font-semibold text-primary-ink">Draft</span
-        >
-      {/if}
-      {#snippet action()}
-        <Button
-          class={actionClass}
-          data-edit={slot.item.code}
-          aria-label="Edit gear {slot.item.code}"
-          aria-description={drafts.has(slot.item.code)
-            ? 'Resume draft'
-            : undefined}
-          onclick={() => {
-            startEdit(slot.item);
-          }}
-        >
-          <Icon name="edit" size={18} />
-        </Button>
-      {/snippet}
       {#snippet trailing()}
         {#if slot.state === 'ready'}
-          <span class="font-semibold text-primary-ink">Edit prep</span>
+          <span class="font-semibold text-primary-ink">Edit</span>
         {:else}
           <span class="font-semibold text-primary-ink">Prepare</span>
         {/if}
@@ -623,7 +585,6 @@
             onclick={() => {
               adding = !adding;
               if (adding) {
-                pauseEdit();
                 if (!names) multiple = false;
                 void focusField('gear-names', false);
               }

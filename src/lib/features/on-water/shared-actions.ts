@@ -226,6 +226,7 @@ export const createSharedOnWaterActions = (
 
   host.roster.setSharedBridge({
     active: () => shared.active,
+    revOf: (gearId) => shared.confirmed?.gear[gearId]?.rev,
     upsert: async (entries) => {
       for (const entry of entries) {
         const res = await enqueue({
@@ -238,14 +239,14 @@ export const createSharedOnWaterActions = (
       }
       return true;
     },
-    rename: async (gearId, code, kind) => {
-      const expectedRev = shared.confirmed?.gear[gearId]?.rev;
+    rename: async (gearId, code, kind, expectedRev) => {
+      const rev = expectedRev ?? shared.confirmed?.gear[gearId]?.rev;
       const res = await enqueue({
         type: 'renameRosterGear',
         gearId,
         code,
         kind,
-        ...(expectedRev !== undefined ? { expectedRev } : {})
+        ...(rev !== undefined ? { expectedRev: rev } : {})
       });
       return Result.isSuccess(res);
     },

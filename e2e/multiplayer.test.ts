@@ -341,9 +341,15 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
   await expect(crewPage.getByRole('main')).toContainText('45 ft');
   await expect(hostPage.getByRole('main')).not.toContainText('Squid');
 
-  await hostPage.getByRole('button', { name: 'Edit gear R1' }).click();
-  await hostPage.getByLabel('Gear name').fill('R10');
-  await hostPage.getByRole('button', { name: 'Save', exact: true }).click();
+  await hostPage.getByRole('button', { name: /^R1\b/ }).first().click();
+  const hostNextSheet = hostPage.getByRole('dialog', { name: 'R1' });
+  await expect(hostNextSheet).toBeVisible();
+  await hostNextSheet.getByRole('button', { name: 'Name and type' }).click();
+  await hostNextSheet.getByLabel('Gear name', { exact: true }).fill('R10');
+  await hostNextSheet
+    .getByRole('button', { name: 'Save', exact: true })
+    .click();
+  await expect(hostNextSheet).toBeHidden();
   await expect(hostPage.getByRole('main')).toContainText('R10');
 
   await expect(
@@ -906,4 +912,87 @@ test('passes WCAG 2.2 AA, focus trap, and responsive geometry on CrewSheet, Join
   expect((copyPhone?.x ?? 0) + (copyPhone?.width ?? 0)).toBeLessThanOrEqual(
     (changePhone?.x ?? 0) + 1
   );
+});
+
+test('guards concurrent crew roster rename with opening revision and handles remote removal while NextDropSheet is open', async ({
+  makeContext
+}) => {
+  const { hostPage, crewPage } = await setupSharedPair(makeContext);
+
+  await hostPage.getByRole('button', { name: 'Add gear' }).click();
+  await hostPage.getByRole('button', { name: 'Add several' }).click();
+  await hostPage.getByLabel('Gear names', { exact: true }).fill('M1\nM2\nM3');
+  await hostPage
+    .getByRole('button', { name: 'Add 3 pots', exact: true })
+    .click();
+  await expect(hostPage.getByRole('main')).toContainText('M3');
+
+  await tabOf(crewPage, 'Gear').click();
+  await expect(crewPage.getByRole('main')).toContainText('M3');
+
+  await crewPage.getByRole('button', { name: /^M1\b/ }).first().click();
+  const crewNext = crewPage.getByRole('dialog', { name: 'M1' });
+  await expect(crewNext).toBeVisible();
+  await crewNext.getByRole('button', { name: 'Name and type' }).click();
+  await crewNext.getByLabel('Gear name', { exact: true }).fill('M1 crew');
+
+  await hostPage.getByRole('button', { name: /^M1\b/ }).first().click();
+  const hostNext = hostPage.getByRole('dialog', { name: 'M1' });
+  await expect(hostNext).toBeVisible();
+  await hostNext.getByRole('button', { name: 'Name and type' }).click();
+  await hostNext.getByLabel('Gear name', { exact: true }).fill('M1 host');
+  await hostNext.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(hostNext).toBeHidden();
+  await expect(hostPage.getByRole('main')).toContainText('M1 host');
+
+  await expect(crewNext.getByLabel('Gear name', { exact: true })).toHaveValue(
+    'M1 crew'
+  );
+  await crewNext.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(crewNext).toBeHidden();
+  await expect(crewButton(crewPage)).toHaveAccessibleName(
+    'Crew 2, edit conflict'
+  );
+  await expect(hostPage.getByRole('main')).toContainText('M1 host');
+  await crewButton(crewPage).click();
+  await crewDialog(crewPage)
+    .getByRole('button', { name: 'Keep latest', exact: true })
+    .click();
+  await closeSheet(crewDialog(crewPage));
+
+  await flushUpdatesIfShown(crewPage);
+  await crewPage.getByRole('button', { name: /^M2\b/ }).first().click();
+  const cleanNext = crewPage.getByRole('dialog', { name: 'M2' });
+  await expect(cleanNext).toBeVisible();
+  await hostPage.getByRole('button', { name: /^M2\b/ }).first().click();
+  const hostRemoveM2 = hostPage.getByRole('dialog', { name: 'M2' });
+  await hostRemoveM2.getByRole('button', { name: 'Name and type' }).click();
+  await hostRemoveM2.getByRole('button', { name: 'Remove M2' }).click();
+  await hostPage
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Remove', exact: true })
+    .click();
+  await expect(hostRemoveM2).toBeHidden();
+  await expect(cleanNext).toBeHidden();
+
+  await flushUpdatesIfShown(crewPage);
+  await crewPage.getByRole('button', { name: /^M3\b/ }).first().click();
+  const dirtyNext = crewPage.getByRole('dialog', { name: 'M3' });
+  await expect(dirtyNext).toBeVisible();
+  await dirtyNext.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await hostPage.getByRole('button', { name: /^M3\b/ }).first().click();
+  const hostRemoveM3 = hostPage.getByRole('dialog', { name: 'M3' });
+  await hostRemoveM3.getByRole('button', { name: 'Name and type' }).click();
+  await hostRemoveM3.getByRole('button', { name: 'Remove M3' }).click();
+  await hostPage
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Remove', exact: true })
+    .click();
+  await expect(hostRemoveM3).toBeHidden();
+  await expect(dirtyNext.getByRole('alert')).toContainText('Removed by crew');
+  await dirtyNext
+    .getByRole('alert')
+    .getByRole('button', { name: 'Close' })
+    .click();
+  await expect(dirtyNext).toBeHidden();
 });

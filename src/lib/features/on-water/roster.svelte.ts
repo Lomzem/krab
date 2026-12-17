@@ -1,7 +1,10 @@
+import { Equal, Result } from 'effect';
 import { SvelteMap } from 'svelte/reactivity';
 import {
+  checkedDetails,
   gearCodeKey,
   type ActiveGear,
+  type CheckedDetails,
   type DropDetails,
   type Gear,
   type Kind
@@ -13,10 +16,31 @@ import { buildGearBoard, gearEntry, type RosterGear } from './roster-board';
 export { gearEntry };
 export type { BoardSlot, GearBoard, RosterGear } from './roster-board';
 export type AddRosterOutcome = 'added' | 'empty' | 'duplicate' | 'failed';
-export type RenameRosterOutcome = 'empty' | 'duplicate' | 'renamed' | 'failed';
+export type SaveGearInput = {
+  readonly item: RosterGear;
+  readonly code: string;
+  readonly kind: Kind;
+  readonly identityChanged: boolean;
+  readonly details: DropDetails | null;
+  readonly select: boolean;
+  readonly currentSelected?: RosterGear | null;
+  readonly gear: ActiveGear | null;
+  readonly expectedRev?: number;
+};
+export type SaveGearOutcome =
+  | { readonly kind: 'saved'; readonly code: string }
+  | {
+      readonly kind:
+        | 'empty'
+        | 'duplicate'
+        | 'prep-failed'
+        | 'rename-failed'
+        | 'gone';
+    };
 
 export type SharedRosterBridge = {
   readonly active: () => boolean;
+  readonly revOf?: (gearId: string) => number | undefined;
   readonly upsert: (
     entries: readonly {
       readonly gearId: string;
@@ -27,7 +51,8 @@ export type SharedRosterBridge = {
   readonly rename: (
     gearId: string,
     code: string,
-    kind: Kind
+    kind: Kind,
+    expectedRev?: number
   ) => Promise<boolean>;
   readonly remove: (gearId: string) => Promise<boolean>;
 };
@@ -50,6 +75,22 @@ export class GearRoster {
 
   get items(): readonly RosterGear[] {
     return [...this.#next.roster.items.values()];
+  }
+
+  sharedRevOf(gearId: string | undefined): number | undefined {
+    if (!gearId) return undefined;
+    return this.#bridge?.revOf?.(gearId);
+  }
+
+  findCurrent(item: RosterGear): RosterGear | null {
+    if (item.gearId !== undefined) {
+      for (const entry of this.#next.roster.items.values()) {
+        if (entry.gearId === item.gearId) return entry;
+      }
+      return null;
+    }
+    const existing = this.#next.roster.items.get(gearCodeKey(item.code));
+    return existing === item ? existing : null;
   }
 
   repeatFor({ code, kind }: Gear, saved: PrepSetup | null) {
@@ -107,11 +148,11 @@ export class GearRoster {
     return items.delete(key) && this.#next.saveRoster(items, key);
   }
 
-  async removeShared(code: string): Promise<boolean> {
+  async removeShared(code: string, gearId?: string): Promise<boolean> {
     if (!this.#bridge?.active()) return this.remove(code);
-    const item = this.#next.roster.items.get(gearCodeKey(code));
-    if (!item?.gearId) return false;
-    return this.#bridge.remove(item.gearId);
+    const id = gearId ?? this.#next.roster.items.get(gearCodeKey(code))?.gearId;
+    if (!id) return false;
+    return this.#bridge.remove(id);
   }
 
   select(code: string) {
@@ -121,28 +162,12 @@ export class GearRoster {
 
   board(gear: ActiveGear | null) {
     const { items, selected } = this.#next.roster;
-    return buildGearBoard(
-      items,
-      selected,
-      gear,
-      this.#next,
-      (item, rawCode, kind) => this.#rename(item, rawCode, kind, gear)
-    );
+    return buildGearBoard(items, selected, gear, this.#next);
   }
 
-  async renameShared(
-    item: RosterGear,
-    rawCode: string,
-    kind: Kind,
-    gear: ActiveGear | null
-  ): Promise<RenameRosterOutcome> {
-    if (!this.#bridge?.active()) return this.#rename(item, rawCode, kind, gear);
-    const checked = this.#checkRename(item, rawCode, gear);
-    if (checked.kind !== 'ok') return checked.kind;
-    if (!item.gearId) return 'failed';
-    return (await this.#bridge.rename(item.gearId, checked.code, kind))
-      ? 'renamed'
-      : 'failed';
+  async saveGear(input: SaveGearInput): Promise<SaveGearOutcome> {
+    if (this.#bridge?.active()) return this.#saveGearShared(input);
+    return this.#saveGearSolo(input);
   }
 
   #checkRename(
@@ -152,22 +177,18 @@ export class GearRoster {
   ):
     | {
         readonly kind: 'ok';
+        readonly current: RosterGear;
         readonly code: string;
         readonly key: string;
         readonly previous: string;
       }
-    | { readonly kind: 'empty' | 'duplicate' | 'failed' } {
+    | { readonly kind: 'empty' | 'duplicate' | 'gone' } {
+    const current = this.findCurrent(item);
+    if (!current) return { kind: 'gone' };
     const code = rawCode.trim();
     const key = gearCodeKey(code);
-    const previous = gearCodeKey(item.code);
+    const previous = gearCodeKey(current.code);
     if (!key) return { kind: 'empty' };
-    const existing = this.#next.roster.items.get(previous);
-    if (
-      existing !== item &&
-      !(item.gearId !== undefined && existing?.gearId === item.gearId)
-    ) {
-      return { kind: 'failed' };
-    }
     if (
       key !== previous &&
       (this.#next.roster.items.has(key) ||
@@ -176,25 +197,116 @@ export class GearRoster {
     ) {
       return { kind: 'duplicate' };
     }
-    return { kind: 'ok', code, key, previous };
+    return { kind: 'ok', current, code, key, previous };
   }
 
-  #rename(
-    item: RosterGear,
-    rawCode: string,
-    kind: Kind,
-    gear: ActiveGear | null
-  ): RenameRosterOutcome {
-    const checked = this.#checkRename(item, rawCode, gear);
-    if (checked.kind !== 'ok') return checked.kind;
-    const items = new SvelteMap<string, RosterGear>();
-    for (const entry of this.items) {
-      if (entry === item) items.set(checked.key, { code: checked.code, kind });
-      else items.set(gearCodeKey(entry.code), entry);
+  #saveGearSolo(input: SaveGearInput): SaveGearOutcome {
+    const current = this.findCurrent(input.item);
+    if (!current) return { kind: 'gone' };
+    const checkedIdentity = input.identityChanged
+      ? this.#checkRename(input.item, input.code, input.gear)
+      : null;
+    if (checkedIdentity && checkedIdentity.kind !== 'ok') {
+      return { kind: checkedIdentity.kind };
     }
-    return this.#next.saveRoster(items, checked.previous, checked.key)
-      ? 'renamed'
-      : 'failed';
+    let desiredPrep: CheckedDetails | null = null;
+    if (input.details !== null) {
+      const checked = checkedDetails({ ...input.details, label: '' });
+      if (Result.isFailure(checked)) return { kind: 'prep-failed' };
+      desiredPrep = checked.success;
+    }
+    const previousKey = gearCodeKey(current.code);
+    const nextCode = checkedIdentity ? checkedIdentity.code : current.code;
+    const nextKey = checkedIdentity ? checkedIdentity.key : previousKey;
+    if (!checkedIdentity && desiredPrep === null) {
+      return { kind: 'saved', code: current.code };
+    }
+    let items: SvelteMap<string, RosterGear> | undefined;
+    if (checkedIdentity) {
+      items = new SvelteMap<string, RosterGear>();
+      for (const entry of this.items) {
+        if (entry === current) {
+          items.set(nextKey, { code: nextCode, kind: input.kind });
+        } else {
+          items.set(gearCodeKey(entry.code), entry);
+        }
+      }
+    }
+    let selected: string | undefined;
+    if (desiredPrep !== null) {
+      if (input.select) {
+        selected = nextCode;
+      } else {
+        const preserved =
+          input.currentSelected?.code ??
+          this.board(input.gear).selected?.code ??
+          '';
+        selected =
+          gearCodeKey(preserved) === previousKey ? nextCode : preserved;
+      }
+    }
+    const saved = this.#next.saveGear({
+      items,
+      previousKey,
+      nextKey,
+      details: desiredPrep ?? undefined,
+      selected
+    });
+    if (!saved) {
+      return { kind: desiredPrep !== null ? 'prep-failed' : 'rename-failed' };
+    }
+    return { kind: 'saved', code: nextCode };
+  }
+
+  async #saveGearShared(input: SaveGearInput): Promise<SaveGearOutcome> {
+    const bridge = this.#bridge;
+    const current = this.findCurrent(input.item);
+    if (!bridge || !current?.gearId) return { kind: 'gone' };
+    const checkedIdentity = input.identityChanged
+      ? this.#checkRename(input.item, input.code, input.gear)
+      : null;
+    if (checkedIdentity && checkedIdentity.kind !== 'ok') {
+      return { kind: checkedIdentity.kind };
+    }
+    let desiredPrep: CheckedDetails | null = null;
+    if (input.details !== null) {
+      const checked = checkedDetails({ ...input.details, label: '' });
+      if (Result.isFailure(checked)) return { kind: 'prep-failed' };
+      desiredPrep = checked.success;
+    }
+    if (desiredPrep !== null) {
+      const alreadyReady = this.#next.isReadyFor(current.code, current.gearId);
+      const storedDetails = this.#next.detailsFor(current.code, current.gearId);
+      if (!alreadyReady || !Equal.equals(storedDetails, desiredPrep)) {
+        const liveSelected = input.currentSelected
+          ? this.findCurrent(input.currentSelected)
+          : null;
+        const selectedCode = input.select
+          ? current.code
+          : (liveSelected?.code ?? this.board(input.gear).selected?.code);
+        const savedPrep = this.#next.saveFor(
+          current.code,
+          desiredPrep,
+          selectedCode,
+          current.gearId
+        );
+        if (!savedPrep) return { kind: 'prep-failed' };
+      }
+    }
+    if (checkedIdentity) {
+      const needsRename =
+        checkedIdentity.code !== current.code || input.kind !== current.kind;
+      if (needsRename) {
+        const renamed = await bridge.rename(
+          current.gearId,
+          checkedIdentity.code,
+          input.kind,
+          input.expectedRev
+        );
+        if (!renamed) return { kind: 'rename-failed' };
+      }
+    }
+    return { kind: 'saved', code: checkedIdentity?.code ?? current.code };
   }
 
   prepare(target: RosterGear | null, current?: RosterGear | null) {

@@ -1,12 +1,40 @@
 import { Effect } from 'effect';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, assert, expect, it, vi } from 'vitest';
-import { activeGear } from '#lib/features/trip/index.js';
+import {
+  activeGear,
+  type ActiveGear,
+  type Kind,
+  type SharedGearRecord
+} from '#lib/features/trip/index.js';
 import { NextDrop } from './next-drop.svelte';
 import { OnWater } from './on-water.svelte';
-import { gearEntry, GearRoster } from './roster.svelte';
+import { gearEntry, GearRoster, type RosterGear } from './roster.svelte';
 
 const ROSTER_KEY = 'krab.gear-roster';
+
+const renameItem = async (
+  roster: GearRoster,
+  item: RosterGear,
+  code: string,
+  kind: Kind = item.kind,
+  gear: ActiveGear | null = null
+) => {
+  const outcome = await roster.saveGear({
+    item,
+    code,
+    kind,
+    identityChanged: true,
+    details: null,
+    select: false,
+    gear
+  });
+  if (outcome.kind === 'saved') return 'renamed';
+  if (outcome.kind === 'empty' || outcome.kind === 'duplicate') {
+    return outcome.kind;
+  }
+  return 'failed';
+};
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -197,16 +225,38 @@ it('renames in place without changing history, taking a deployed name or moving 
   roster.select('West');
   const [east, south] = roster.board(gear).slots;
   assert(south.state === 'in-water' && east.state === 'ready');
-  expect(east.rename('  ')).toBe('empty');
-  expect(east.rename('  wEST ')).toBe('duplicate');
-  expect(east.rename(' eAST ')).toBe('renamed');
+  expect(await renameItem(roster, east.item, '  ', east.item.kind, gear)).toBe(
+    'empty'
+  );
+  expect(
+    await renameItem(roster, east.item, '  wEST ', east.item.kind, gear)
+  ).toBe('duplicate');
+  expect(
+    await renameItem(roster, east.item, ' eAST ', east.item.kind, gear)
+  ).toBe('renamed');
   expect(roster.items[1].code).toBe('eAST');
   expect(new NextDrop().detailsFor('East')).toEqual(details);
   roster.remove('South');
   const [available] = roster.board(gear).slots;
   assert(available.state === 'ready');
-  expect(available.rename(' south ')).toBe('duplicate');
-  expect(available.rename(' __proto__ ')).toBe('renamed');
+  expect(
+    await renameItem(
+      roster,
+      available.item,
+      ' south ',
+      available.item.kind,
+      gear
+    )
+  ).toBe('duplicate');
+  expect(
+    await renameItem(
+      roster,
+      available.item,
+      ' __proto__ ',
+      available.item.kind,
+      gear
+    )
+  ).toBe('renamed');
   const next = new NextDrop();
   const restored = new GearRoster(next);
   expect(restored.items).toEqual([
@@ -216,7 +266,15 @@ it('renames in place without changing history, taking a deployed name or moving 
   expect(restored.board(gear).selected?.code).toBe('West');
   const selected = restored.board(gear).slots[1];
   assert(selected.state === 'available');
-  expect(selected.rename('West buoy')).toBe('renamed');
+  expect(
+    await renameItem(
+      restored,
+      selected.item,
+      'West buoy',
+      selected.item.kind,
+      gear
+    )
+  ).toBe('renamed');
   expect(new GearRoster(new NextDrop()).board(gear).selected?.code).toBe(
     'West buoy'
   );
@@ -227,7 +285,7 @@ it('renames in place without changing history, taking a deployed name or moving 
 
 const squid = { label: '', bait: 'Squid', depthFt: 0, notes: 'ledge' };
 
-it('keeps legacy names, selection and preparations together through refused edits and retries', () => {
+it('keeps legacy names, selection and preparations together through refused edits and retries', async () => {
   const items = [
     { code: 'North', kind: 'pot' },
     { code: '__proto__', kind: 'net' }
@@ -250,7 +308,7 @@ it('keeps legacy names, selection and preparations together through refused edit
   assert(slot.state === 'ready');
   const writes = refuseWrites();
   expect(roster.add('West', 'net')).toBe('failed');
-  expect(slot.rename('Blue')).toBe('failed');
+  expect(await renameItem(roster, slot.item, 'Blue')).toBe('failed');
   expect(roster.remove('__proto__')).toBe(false);
   expect(roster.prepare(roster.items[0]).onsave(squid)).toBe(false);
   expect(roster.prepare(roster.items[1]).onclear()).toBe(false);
@@ -258,7 +316,7 @@ it('keeps legacy names, selection and preparations together through refused edit
   checkOriginal(new GearRoster(new NextDrop()));
   writes.mockRestore();
 
-  expect(slot.rename('Blue')).toBe('renamed');
+  expect(await renameItem(roster, slot.item, 'Blue')).toBe('renamed');
   const restored = new GearRoster(new NextDrop());
   expect(restored.board(null).selected?.code).toBe('Blue');
   expect(restored.prepare(restored.items[1]).details).toEqual(squid);
@@ -330,16 +388,16 @@ it('reports selection failures but keeps the new selection until reload or retry
   );
 });
 
-it('changes kind with a ready name and refuses a stale edit without losing the preparation', () => {
+it('changes kind with a ready name and refuses a stale edit without losing the preparation', async () => {
   phoneStorage();
   const roster = new GearRoster(new NextDrop());
   roster.add('South', 'pot');
   roster.prepare(roster.items[0]).onsave(squid);
   const slot = roster.board(null).slots[0];
   assert(slot.state === 'ready');
-  expect(slot.rename('South', 'net')).toBe('renamed');
+  expect(await renameItem(roster, slot.item, 'South', 'net')).toBe('renamed');
   expect(roster.items).toEqual([{ code: 'South', kind: 'net' }]);
-  expect(slot.rename('Old')).toBe('failed');
+  expect(await renameItem(roster, slot.item, 'Old')).toBe('failed');
   const restored = new GearRoster(new NextDrop());
   expect(restored.board(null).selected).toEqual({ code: 'South', kind: 'net' });
   expect(restored.prepare(restored.items[0]).details).toEqual(squid);
@@ -366,7 +424,9 @@ it('previews and rejects the whole paste on repeated, saved or deployed names', 
   }
   const free = roster.board(gear).slots[0];
   assert(free.state === 'available');
-  expect(free.rename(' BLUE ', 'net')).toBe('duplicate');
+  expect(await renameItem(roster, free.item, ' BLUE ', 'net', gear)).toBe(
+    'duplicate'
+  );
   expect(writes).not.toHaveBeenCalled();
   expect(roster.items).toEqual([{ code: 'Big red', kind: 'pot' }]);
 });
@@ -482,4 +542,236 @@ it('sorts board slots and available gear naturally by name without mutating pers
   expect(board.slots.map(({ item }) => item.code)).toEqual(expected);
   expect(board.available.map(({ item }) => item.code)).toEqual(expected);
   expect(board.selected?.code).toBe('B1');
+});
+
+it('keeps an Available item Available and selection unchanged on identity-only save', async () => {
+  phoneStorage();
+  const next = new NextDrop();
+  const roster = new GearRoster(next);
+  roster.addMany('Alpha\nBeta', 'pot', null);
+  roster.select('Alpha');
+
+  const beta = roster.items[1];
+  expect(
+    await roster.saveGear({
+      item: beta,
+      code: 'Gamma',
+      kind: 'net',
+      identityChanged: true,
+      details: null,
+      select: true,
+      currentSelected: roster.board(null).selected,
+      gear: null
+    })
+  ).toEqual({ kind: 'saved', code: 'Gamma' });
+
+  for (const current of [roster, new GearRoster(new NextDrop())]) {
+    const board = current.board(null);
+    expect(
+      board.slots.map(({ item, state }) => [item.code, item.kind, state])
+    ).toEqual([
+      ['Alpha', 'pot', 'available'],
+      ['Gamma', 'net', 'available']
+    ]);
+    expect(board.selected?.code).toBe('Alpha');
+    expect(board.prepared).toBe(false);
+  }
+});
+
+it('commits combined solo rename and preparation in one write and mutates nothing on failure', async () => {
+  phoneStorage();
+  const next = new NextDrop();
+  const roster = new GearRoster(next);
+  roster.addMany('Alpha\nBeta', 'pot', null);
+  const beta = roster.items[1];
+
+  const refused = refuseWrites();
+  expect(
+    await roster.saveGear({
+      item: beta,
+      code: 'Beta net',
+      kind: 'net',
+      identityChanged: true,
+      details: squid,
+      select: true,
+      currentSelected: roster.board(null).selected,
+      gear: null
+    })
+  ).toEqual({ kind: 'prep-failed' });
+  expect(roster.items).toEqual([
+    { code: 'Alpha', kind: 'pot' },
+    { code: 'Beta', kind: 'pot' }
+  ]);
+  expect(next.isReadyFor('Beta')).toBe(false);
+  expect(next.isReadyFor('Beta net')).toBe(false);
+  expect(new GearRoster(new NextDrop()).items).toEqual(roster.items);
+  refused.mockRestore();
+
+  const writes = vi.spyOn(localStorage, 'setItem');
+  expect(
+    await roster.saveGear({
+      item: beta,
+      code: 'Beta net',
+      kind: 'net',
+      identityChanged: true,
+      details: squid,
+      select: true,
+      currentSelected: roster.board(null).selected,
+      gear: null
+    })
+  ).toEqual({ kind: 'saved', code: 'Beta net' });
+  expect(writes).toHaveBeenCalledTimes(1);
+
+  for (const current of [roster, new GearRoster(new NextDrop())]) {
+    const board = current.board(null);
+    expect(
+      board.slots.map(({ item, state }) => [item.code, item.kind, state])
+    ).toEqual([
+      ['Alpha', 'pot', 'available'],
+      ['Beta net', 'net', 'ready']
+    ]);
+    expect(board.selected?.code).toBe('Beta net');
+  }
+});
+
+it('validates before writing, skips landed prep on shared retry, and sends captured expectedRev', async () => {
+  phoneStorage();
+  const next = new NextDrop();
+  const roster = new GearRoster(next);
+  let records: SharedGearRecord[] = [
+    {
+      gearId: 'g1',
+      code: 'R1',
+      kind: 'pot',
+      number: 0,
+      inRoster: true,
+      deleted: false,
+      kindRev: 0,
+      rev: 3,
+      updatedBy: 'host'
+    },
+    {
+      gearId: 'g2',
+      code: 'R2',
+      kind: 'pot',
+      number: 0,
+      inRoster: true,
+      deleted: false,
+      kindRev: 0,
+      rev: 1,
+      updatedBy: 'host'
+    }
+  ];
+  let liveRev = 3;
+  let renameSucceeds = false;
+  const renameCalls: {
+    gearId: string;
+    code: string;
+    kind: Kind;
+    expectedRev?: number;
+  }[] = [];
+
+  next.setSharedSession('sess-1', records);
+  roster.setSharedBridge({
+    active: () => true,
+    revOf: (gearId) => (gearId === 'g1' ? liveRev : 1),
+    upsert: () => Promise.resolve(true),
+    rename: (gearId, code, kind, expectedRev) => {
+      renameCalls.push({ gearId, code, kind, expectedRev });
+      if (!renameSucceeds) return Promise.resolve(false);
+      records = records.map((entry) =>
+        entry.gearId === gearId
+          ? { ...entry, code, kind, rev: entry.rev + 1 }
+          : entry
+      );
+      next.setSharedSession('sess-1', records);
+      return Promise.resolve(true);
+    },
+    remove: () => Promise.resolve(true)
+  });
+
+  const openedItem = roster.items[0];
+  const openedRev = roster.sharedRevOf(openedItem.gearId);
+  expect(openedRev).toBe(3);
+
+  const writesBeforeDup = vi.spyOn(localStorage, 'setItem');
+  expect(
+    await roster.saveGear({
+      item: openedItem,
+      code: 'R2',
+      kind: 'net',
+      identityChanged: true,
+      details: squid,
+      select: true,
+      currentSelected: roster.board(null).selected,
+      gear: null,
+      expectedRev: openedRev
+    })
+  ).toEqual({ kind: 'duplicate' });
+  expect(writesBeforeDup).not.toHaveBeenCalled();
+  expect(renameCalls).toEqual([]);
+  writesBeforeDup.mockRestore();
+
+  const refused = refuseWrites();
+  expect(
+    await roster.saveGear({
+      item: openedItem,
+      code: 'R10',
+      kind: 'net',
+      identityChanged: true,
+      details: squid,
+      select: true,
+      currentSelected: roster.board(null).selected,
+      gear: null,
+      expectedRev: openedRev
+    })
+  ).toEqual({ kind: 'prep-failed' });
+  expect(renameCalls).toEqual([]);
+  refused.mockRestore();
+
+  liveRev = 4;
+  expect(
+    await roster.saveGear({
+      item: openedItem,
+      code: 'R10',
+      kind: 'net',
+      identityChanged: true,
+      details: squid,
+      select: true,
+      currentSelected: roster.board(null).selected,
+      gear: null,
+      expectedRev: openedRev
+    })
+  ).toEqual({ kind: 'rename-failed' });
+  expect(next.isReadyFor('R1', 'g1')).toBe(true);
+  expect(next.detailsFor('R1', 'g1')).toEqual(squid);
+  expect(renameCalls).toEqual([
+    { gearId: 'g1', code: 'R10', kind: 'net', expectedRev: 3 }
+  ]);
+
+  renameSucceeds = true;
+  const retryWrites = vi.spyOn(localStorage, 'setItem');
+  expect(
+    await roster.saveGear({
+      item: openedItem,
+      code: 'R10',
+      kind: 'net',
+      identityChanged: true,
+      details: squid,
+      select: true,
+      currentSelected: roster.board(null).selected,
+      gear: null,
+      expectedRev: openedRev
+    })
+  ).toEqual({ kind: 'saved', code: 'R10' });
+  expect(retryWrites).not.toHaveBeenCalled();
+  expect(renameCalls).toHaveLength(2);
+  expect(renameCalls[1]).toEqual({
+    gearId: 'g1',
+    code: 'R10',
+    kind: 'net',
+    expectedRev: 3
+  });
+  expect(next.isReadyFor('R10', 'g1')).toBe(true);
+  expect(next.detailsFor('R10', 'g1')).toEqual(squid);
 });

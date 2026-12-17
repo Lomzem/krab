@@ -246,6 +246,42 @@ export class NextDrop {
     return true;
   }
 
+  saveGear(change: {
+    readonly items?: Roster['items'];
+    readonly previousKey: string;
+    readonly nextKey: string;
+    readonly details?: DropDetails;
+    readonly selected?: string;
+  }): boolean {
+    const drafts = new SvelteMap(this.#drafts);
+    if (change.details !== undefined) {
+      if (change.previousKey && change.previousKey !== change.nextKey) {
+        drafts.delete(change.previousKey);
+      }
+      if (!prepare(drafts, change.nextKey, change.details)) return false;
+    } else if (change.previousKey && change.previousKey !== change.nextKey) {
+      move(drafts, change.previousKey, change.nextKey);
+    }
+    const items = change.items ?? this.#roster.items;
+    const migrated =
+      this.#roster.selected === change.previousKey
+        ? change.nextKey
+        : this.#roster.selected;
+    const selected =
+      change.selected !== undefined ? gearCodeKey(change.selected) : migrated;
+    const roster = { items, selected };
+    if (!this.#writeRoster(roster, drafts)) return false;
+    this.#roster = roster;
+    this.#drafts = drafts;
+    if (change.details !== undefined) {
+      this.#taken.delete(change.previousKey);
+      this.#taken.delete(change.nextKey);
+    } else if (change.previousKey && change.previousKey !== change.nextKey) {
+      move(this.#taken, change.previousKey, change.nextKey);
+    }
+    return true;
+  }
+
   get details() {
     if (this.#sharedSessionId !== null) {
       return this.#sharedDrafts.get(GENERIC) ?? NO_DETAILS;
