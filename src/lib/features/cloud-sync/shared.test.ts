@@ -3313,3 +3313,195 @@ it.each(['switch', 'displace'] as const)(
     host2.disconnect();
   }
 );
+
+it('fences stale removed head, member, pullOps, and applyOps callbacks from prior guest after fresh guest rejoins same session', async () => {
+  const host = createDevice(server, timers, 'host-stale-fence');
+  await host.controller.createSession();
+  const s1 = host.controller.session?.sessionId ?? '';
+  const code1 = host.controller.session?.inviteCode ?? '';
+
+  const idb = new IDBFactory();
+  const book = tripBook({
+    idb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  const authHandle = createFakeAuth(null, false);
+  const net = server.createTransport();
+
+  const hooks: {
+    head: ((head: SharedHead) => void) | null;
+    members: ((res: WatchMembersResponse) => void) | null;
+    pull: ((res: PullOpsResponse) => void) | null;
+    apply: (() => void) | null;
+  } = {
+    head: null,
+    members: null,
+    pull: null,
+    apply: null
+  };
+  let holdNextPull = false;
+  let holdNextApply = false;
+
+  const events: string[] = [];
+  const controlledTransport: SharedTransport = {
+    ...net.transport,
+    watchHead: (sessionId, onUpdate, onError, guest) =>
+      Effect.map(
+        net.transport.watchHead(sessionId, onUpdate, onError, guest),
+        (unsub) => {
+          hooks.head ??= onUpdate;
+          return unsub;
+        }
+      ),
+    watchMembers: (sessionId, onUpdate, onError, guest) =>
+      Effect.map(
+        net.transport.watchMembers(sessionId, onUpdate, onError, guest),
+        (unsub) => {
+          hooks.members ??= onUpdate;
+          return unsub;
+        }
+      ),
+    pullOps: (args) => {
+      if (holdNextPull) {
+        holdNextPull = false;
+        return Effect.promise(
+          () =>
+            new Promise<PullOpsResponse>((resolve) => {
+              hooks.pull = resolve;
+            })
+        );
+      }
+      return net.transport.pullOps(args);
+    },
+    applyOps: (args) => {
+      if (holdNextApply) {
+        holdNextApply = false;
+        return Effect.promise(
+          () =>
+            new Promise((resolve) => {
+              hooks.apply = () => {
+                resolve({ kind: 'removed' });
+              };
+            })
+        );
+      }
+      return net.transport.applyOps(args);
+    }
+  };
+
+  const controller = new SharedSessionController({
+    store: book.shared,
+    transport: controlledTransport,
+    auth: authHandle.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5,
+    onRemoteEvent: (event) => {
+      if (event.kind === 'finalized') {
+        events.push(`${event.sessionId}:${event.reason}`);
+      }
+    }
+  });
+  const disconnect = controller.connect();
+  const stopCrew = controller.watchCrew();
+
+  expect((await controller.joinSession({ code: code1 })).kind).toBe('ok');
+  await vi.waitFor(() => {
+    expect(controller.status).toBe('live');
+    expect(controller.members.length).toBe(2);
+  });
+  const g1 = controller.owner ?? '';
+  expect(isGuestOwner(g1)).toBe(true);
+  expect(hooks.head).not.toBeNull();
+  expect(hooks.members).not.toBeNull();
+
+  holdNextPull = true;
+  net.setPushPaused(true);
+  await host.controller.enqueueSharedOp(placeOp('d-fence-1', 'g-fence-1'));
+  await host.controller.enqueueSharedOp(placeOp('d-fence-2', 'g-fence-2'));
+  await vi.waitFor(() => {
+    expect(host.controller.confirmed?.rev).toBe(2);
+  });
+  hooks.head?.({
+    kind: 'ok',
+    sessionId: s1,
+    rev: 2,
+    memberRev: 1,
+    rosterRev: 0,
+    endedAt: null,
+    memberCount: 2,
+    role: 'member',
+    membershipGen: 1,
+    inviteCode: code1,
+    inviteExpiresAt: T0 + 3_600_000,
+    latestOp: null
+  });
+  await vi.waitFor(() => {
+    expect(hooks.pull).not.toBeNull();
+  });
+
+  holdNextApply = true;
+  await controller.enqueueSharedOp(placeOp('d-fence-g1', 'g-fence-g1'));
+  await vi.waitFor(() => {
+    expect(hooks.apply).not.toBeNull();
+  });
+
+  const removed = await host.controller.removeMember(g1);
+  expect(removed.kind).toBe('ok');
+  const rotatedCode = removed.kind === 'ok' ? removed.inviteCode : '';
+
+  net.setPushPaused(false);
+  hooks.head?.({ kind: 'removed' });
+  await vi.waitFor(() => {
+    expect(controller.session).toBeNull();
+    expect(controller.owner).toBeNull();
+  });
+  expect(events).toEqual([`${s1}:removed`]);
+
+  const rejoined = await controller.joinSession({ code: rotatedCode });
+  expect(rejoined).toEqual({
+    kind: 'ok',
+    sessionId: s1,
+    alreadyMember: false
+  });
+  await vi.waitFor(() => {
+    expect(controller.status).toBe('live');
+    expect(controller.owner).not.toBe(g1);
+  });
+  const g3 = controller.owner ?? '';
+  expect(isGuestOwner(g3)).toBe(true);
+  expect(g3).not.toBe(g1);
+
+  hooks.pull?.({ kind: 'removed' });
+  hooks.apply?.();
+  hooks.head?.({ kind: 'removed' });
+  hooks.members?.({ kind: 'removed' });
+  await Promise.resolve();
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  expect(controller.owner).toBe(g3);
+  expect(controller.active).toBe(true);
+  expect(controller.status).toBe('live');
+  expect(controller.session?.sessionId).toBe(s1);
+  expect(events).toEqual([`${s1}:removed`]);
+
+  const persisted = await run(book.shared.read());
+  expect(persisted.owner).toBe(g3);
+  expect(persisted.session?.sessionId).toBe(s1);
+
+  await host.controller.enqueueSharedOp(placeOp('d-fence-3', 'g-fence-3'));
+  await vi.waitFor(() => {
+    expect(controller.confirmed?.drops['d-fence-3']).toBeDefined();
+  });
+
+  stopCrew();
+  disconnect();
+  host.disconnect();
+});

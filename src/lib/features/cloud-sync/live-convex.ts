@@ -440,23 +440,28 @@ const bindQueryUpdate = <A>(
     runtime: SharedTripRuntime
   ) => Result.Result<A, unknown>,
   onUpdate: (value: A) => void,
-  onError?: (error: SyncFailed) => void
+  onError?: (error: SyncFailed) => void,
+  isCurrent: () => boolean = () => true
 ): Effect.Effect<() => void, SyncFailed> =>
   Effect.try({
     try: () => {
+      let active = true;
       const unsub = modules.client.onUpdate(
         modules.reference<'query'>(name),
         args,
         (raw: unknown) => {
+          if (!active || !isCurrent()) return;
           const parsed = decode(raw, modules.runtime);
           if (Result.isSuccess(parsed)) onUpdate(parsed.success);
           else onError?.(syncFailed('failed'));
         },
         (cause: Error) => {
+          if (!active || !isCurrent()) return;
           onError?.(errorReason(cause));
         }
       );
       return () => {
+        active = false;
         unsub();
       };
     },
@@ -465,16 +470,24 @@ const bindQueryUpdate = <A>(
 
 const bindConnectionState = (
   client: ConvexClient,
-  cb: (state: SharedConnectionState) => void
+  cb: (state: SharedConnectionState) => void,
+  isCurrent: () => boolean = () => true
 ): Effect.Effect<() => void, SyncFailed> =>
   Effect.try({
-    try: () =>
-      client.subscribeToConnectionState((state) => {
+    try: () => {
+      let active = true;
+      const unsub = client.subscribeToConnectionState((state) => {
+        if (!active || !isCurrent()) return;
         cb({
           isWebSocketConnected: state.isWebSocketConnected,
           hasInflightRequests: state.hasInflightRequests
         });
-      }),
+      });
+      return () => {
+        active = false;
+        unsub();
+      };
+    },
     catch: errorReason
   });
 
@@ -594,9 +607,18 @@ export const liveConvexTransport = (
     onUpdate: (value: A) => void,
     onError?: (error: SyncFailed) => void
   ): Effect.Effect<() => void, SyncFailed> =>
-    Effect.flatMap(ensureClient(), (modules) =>
-      bindQueryUpdate(modules, name, args, decode, onUpdate, onError)
-    );
+    Effect.flatMap(ensureClient(), (modules) => {
+      const epoch = clientEpoch;
+      return bindQueryUpdate(
+        modules,
+        name,
+        args,
+        decode,
+        onUpdate,
+        onError,
+        () => epoch === clientEpoch
+      );
+    });
 
   return {
     setMode: (nextMode) =>
@@ -620,9 +642,10 @@ export const liveConvexTransport = (
         });
       }),
     subscribeConnectionState: (cb) =>
-      Effect.flatMap(ensureClient(), ({ client }) =>
-        bindConnectionState(client, cb)
-      ),
+      Effect.flatMap(ensureClient(), ({ client }) => {
+        const epoch = clientEpoch;
+        return bindConnectionState(client, cb, () => epoch === clientEpoch);
+      }),
     watchHead: (sessionId, onUpdate, onError, guest) =>
       subscribeQuery(
         'shared:watchHead',
