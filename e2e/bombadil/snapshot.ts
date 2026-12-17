@@ -135,6 +135,7 @@ export type UiSnapshot = {
   gearFilterAll: boolean;
   activeDeployedGearNames: string[];
   inWaterRowTexts: string[];
+  inWaterRowBaitValues: string[];
   duplicateActiveGearNames: string[];
   hasShowUpdates: boolean;
   inWaterRowCount: number;
@@ -149,6 +150,7 @@ export type UiSnapshot = {
   crewSheetOpen: boolean;
   hasConflictResolutionButtons: boolean;
   conflictDrafts: string[];
+  conflictBaitDrafts: string[];
   conflictCrewValues: string[];
   recoveryItems: string[];
   unsentBannerText: string;
@@ -421,6 +423,21 @@ const measureNextDrop = (
   };
 };
 
+const extractRowBaitValue = (btn: Element): string | null => {
+  const summaryEl = [...btn.querySelectorAll('span')].find(
+    (el) => el.className.trim() === 'block'
+  );
+  if (!summaryEl) return null;
+  const text = cleanText(summaryEl.textContent);
+  if (text === '') return null;
+  const parts = text
+    .split(' · ')
+    .map((part) => part.trim())
+    .filter((part) => part !== '' && part !== 'Next');
+  const bait = parts.find((part) => !/^-?\d+(?:\.\d+)? ft$/.test(part));
+  return bait ?? null;
+};
+
 const readGearList = (
   main: HTMLElement | null,
   activeTab: string | null,
@@ -432,6 +449,7 @@ const readGearList = (
       filterAll: false,
       activeNames: [] as string[],
       inWaterRowTexts: [] as string[],
+      inWaterRowBaitValues: [] as string[],
       duplicates: [] as string[],
       inWaterRows: [] as ClickTarget[],
       collectedRows: [] as ClickTarget[],
@@ -458,6 +476,7 @@ const readGearList = (
   );
   const activeNames: string[] = [];
   const inWaterRowTexts: string[] = [];
+  const inWaterRowBaitValues: string[] = [];
   const inWaterRows: ClickTarget[] = [];
   const collectedRows: ClickTarget[] = [];
   const buttons = main.querySelectorAll('button[data-drop]');
@@ -472,6 +491,8 @@ const readGearList = (
     const text = cleanText(btn.textContent);
     if (!text.toLowerCase().includes('in the water')) continue;
     inWaterRowTexts.push(text);
+    const baitValue = extractRowBaitValue(btn);
+    if (baitValue !== null) inWaterRowBaitValues.push(baitValue);
     const nameEl = btn.querySelector('.whitespace-pre-wrap');
     const gearName = cleanText(nameEl?.textContent);
     if (gearName !== '') activeNames.push(gearName);
@@ -488,6 +509,7 @@ const readGearList = (
     filterAll,
     activeNames,
     inWaterRowTexts,
+    inWaterRowBaitValues,
     duplicates,
     inWaterRows,
     collectedRows,
@@ -679,6 +701,13 @@ const readCrewAndConflicts = (doc: Document, win: Window) => {
         cleanText(el.textContent)
       )
     : [];
+  const conflictBaitDrafts = crewDialog
+    ? [
+        ...crewDialog.querySelectorAll(
+          '[data-conflict-field="bait"] [data-conflict-draft]'
+        )
+      ].map((el) => cleanText(el.textContent))
+    : [];
   const conflictCrewValues = crewDialog
     ? [...crewDialog.querySelectorAll('[data-conflict-crew]')].map((el) =>
         cleanText(el.textContent)
@@ -706,6 +735,7 @@ const readCrewAndConflicts = (doc: Document, win: Window) => {
     crewDialog,
     hasConflictResolutionButtons,
     conflictDrafts,
+    conflictBaitDrafts,
     conflictCrewValues,
     recoveryItems,
     unsentBannerText: cleanText(unsentEl?.textContent)
@@ -987,6 +1017,7 @@ export const ui = extract((state: State): UiSnapshot => {
     gearFilterAll: gearList.filterAll,
     activeDeployedGearNames: gearList.activeNames,
     inWaterRowTexts: gearList.inWaterRowTexts,
+    inWaterRowBaitValues: gearList.inWaterRowBaitValues,
     duplicateActiveGearNames: gearList.duplicates,
     hasShowUpdates:
       main !== null &&
@@ -1003,6 +1034,7 @@ export const ui = extract((state: State): UiSnapshot => {
     crewSheetOpen: crew.crewDialog !== null,
     hasConflictResolutionButtons: crew.hasConflictResolutionButtons,
     conflictDrafts: crew.conflictDrafts,
+    conflictBaitDrafts: crew.conflictBaitDrafts,
     conflictCrewValues: crew.conflictCrewValues,
     recoveryItems: crew.recoveryItems,
     unsentBannerText: crew.unsentBannerText,

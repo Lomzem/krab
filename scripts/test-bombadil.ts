@@ -547,7 +547,8 @@ const stopChild = async (proc: ChildProcess | null): Promise<void> => {
 
 const readTraceSteps = async (
   bombadilBin: string,
-  tracePath: string
+  tracePath: string,
+  onSpawn?: (proc: ChildProcess | null) => void
 ): Promise<readonly TraceStep[]> => {
   const port = await reservePort();
   const inspector = spawn(
@@ -555,6 +556,7 @@ const readTraceSteps = async (
     ['browser', 'inspect', '--no-open', '--port', String(port), tracePath],
     { stdio: 'ignore', detached: true }
   );
+  onSpawn?.(inspector);
   const url = `http://127.0.0.1:${String(port)}/api/trace`;
   const ready = await waitForEndpoint(url, 60);
   const steps = ready
@@ -564,6 +566,7 @@ const readTraceSteps = async (
       )
     : [];
   await stopChild(inspector);
+  onSpawn?.(null);
   return Array.isArray(steps) ? steps : [];
 };
 
@@ -702,18 +705,26 @@ const evaluateSharedCoverage = (
       typeof snap.lastActionSummary === 'string' ? snap.lastActionSummary : '';
     if (checks.offlineWindowSeen && last === 'Click:Save') offlineSaved = true;
     if (offlineSaved && !isOffline && snap.accountBVisible !== true) {
+      const rawSheetValues = snap.gearSheetValues;
+      const sheetBait =
+        snap.gearSheetOpen === true &&
+        rawSheetValues !== null &&
+        typeof rawSheetValues === 'object' &&
+        typeof (rawSheetValues as Record<string, unknown>).bait === 'string'
+          ? ((rawSheetValues as Record<string, unknown>).bait as string).trim()
+          : '';
       const hasDraftInRows =
         crewLabel.includes('live') &&
-        stringArrayProp(snap, 'inWaterRowTexts').some((text) =>
-          text.includes('OFFLINE_LOCAL_DRAFT')
+        (stringArrayProp(snap, 'inWaterRowBaitValues').some(
+          (bait) => bait === 'OFFLINE_LOCAL_DRAFT'
+        ) ||
+          sheetBait === 'OFFLINE_LOCAL_DRAFT');
+      const hasDraftInConflicts =
+        snap.crewSheetOpen === true &&
+        stringArrayProp(snap, 'conflictBaitDrafts').some(
+          (draft) => draft === 'OFFLINE_LOCAL_DRAFT'
         );
-      const hasDraftInConflicts = stringArrayProp(snap, 'conflictDrafts').some(
-        (draft) => draft.includes('OFFLINE_LOCAL_DRAFT')
-      );
-      const hasDraftInRecovery = stringArrayProp(snap, 'recoveryItems').some(
-        (item) => item.includes('OFFLINE_LOCAL_DRAFT')
-      );
-      if (hasDraftInRows || hasDraftInConflicts || hasDraftInRecovery) {
+      if (hasDraftInRows || hasDraftInConflicts) {
         checks.offlineDraftVerified = true;
       }
     }
@@ -933,6 +944,7 @@ const runScenario = async (
   const partnerErrors: string[] = [];
   let chromeProc: ChildProcess | null = null;
   let bombadilProc: ChildProcess | null = null;
+  let inspectorProc: ChildProcess | null = null;
   let cdpBrowser: Browser | null = null;
   let partnerBrowser: Browser | null = null;
   let primaryContext: BrowserContext | null = null;
@@ -1051,17 +1063,34 @@ const runScenario = async (
   const server = await startStaticServer(buildDir, handleControl, (ws) => {
     hostHandle?.bindSocket(ws);
   });
-  const cleanup = async () => {
-    disposed = true;
-    for (const handle of timers) clearTimeout(handle);
-    timers.clear();
-    await stopChild(bombadilProc);
-    if (partnerBrowser) await partnerBrowser.close().catch(() => undefined);
-    if (cdpBrowser) await cdpBrowser.close().catch(() => undefined);
-    await stopChild(chromeProc);
-    await server.close();
-    await rm(profileDir, { recursive: true, force: true });
+  let cleanupPromise: Promise<void> | null = null;
+  const cleanup = () => {
+    cleanupPromise ??= (async () => {
+      disposed = true;
+      for (const handle of timers) clearTimeout(handle);
+      timers.clear();
+      await stopChild(bombadilProc);
+      await stopChild(inspectorProc);
+      if (partnerBrowser) await partnerBrowser.close().catch(() => undefined);
+      if (cdpBrowser) await cdpBrowser.close().catch(() => undefined);
+      await stopChild(chromeProc);
+      await server.close();
+      await rm(profileDir, { recursive: true, force: true });
+    })();
+    return cleanupPromise;
   };
+  const onSigint = () => {
+    void cleanup().finally(() => {
+      process.exit(130);
+    });
+  };
+  const onSigterm = () => {
+    void cleanup().finally(() => {
+      process.exit(143);
+    });
+  };
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
 
   const reapplyGeo = () => {
     if (!primaryContext) return;
@@ -1211,7 +1240,9 @@ const runScenario = async (
     );
 
     const steps = existsSync(tracePath)
-      ? await readTraceSteps(bombadilBin, tracePath)
+      ? await readTraceSteps(bombadilBin, tracePath, (proc) => {
+          inspectorProc = proc;
+        })
       : [];
     const coverage = config.shared
       ? evaluateSharedCoverage(steps, controlCounts)
@@ -1238,6 +1269,8 @@ const runScenario = async (
     (error: unknown) => ({ ok: false as const, error })
   );
   await cleanup();
+  process.off('SIGINT', onSigint);
+  process.off('SIGTERM', onSigterm);
   if (!outcome.ok) {
     const err =
       outcome.error instanceof Error

@@ -56,17 +56,15 @@ const offlineDraftPreserved = (
   savedDraft: string
 ): boolean => {
   if (isOfflineState(snap) || snap.accountBVisible) return false;
+  const expected = savedDraft.trim();
   const convergedInDrop =
     (snap.crewButtonLabel?.includes('live') ?? false) &&
-    (snap.inWaterRowTexts.some((text) => text.includes(savedDraft)) ||
-      (snap.gearSheetOpen && snap.gearSheetValues.bait === savedDraft));
-  const preservedInConflict = snap.conflictDrafts.some((draft) =>
-    draft.includes(savedDraft)
-  );
-  const preservedInRecovery = snap.recoveryItems.some((item) =>
-    item.includes(savedDraft)
-  );
-  return convergedInDrop || preservedInConflict || preservedInRecovery;
+    (snap.inWaterRowBaitValues.some((bait) => bait === expected) ||
+      (snap.gearSheetOpen && snap.gearSheetValues.bait.trim() === expected));
+  const preservedInConflict =
+    snap.crewSheetOpen &&
+    snap.conflictBaitDrafts.some((draft) => draft === expected);
+  return convergedInDrop || preservedInConflict;
 };
 
 const updateProgress = (snap: UiSnapshot): void => {
