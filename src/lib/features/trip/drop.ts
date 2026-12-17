@@ -1,6 +1,11 @@
 import { Data, Deferred, Effect, Fiber, Result } from 'effect';
 import { availabilityForDrop, dropDeadline } from './availability';
-import { CannotDropAgain } from './failures';
+import {
+  type CannotDropAgain,
+  SharedSessionActive,
+  SharedSessionEnded
+} from './failures';
+import { roughness, type SpokenText } from './queries';
 import {
   dropCommand,
   gearName,
@@ -9,8 +14,13 @@ import {
   type DropCommand,
   type DropTarget
 } from './rules';
-import { roughness, type SpokenText } from './queries';
-import type { StorageFailed, TripStorage } from './storage';
+import { soloWriteBlocker } from './shared-projection';
+import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
+import {
+  StorageFailed,
+  type SharedTargetSession,
+  type TripStorage
+} from './storage';
 import type {
   Drop,
   Fix,
@@ -25,15 +35,22 @@ export type PlacedDrop = {
   drop: Drop;
   name: string;
   rough: SpokenText | null;
+  opId?: string;
 };
 
 export class DropCancelled extends Data.TaggedError('DropCancelled') {}
+
+export type DropStoreError =
+  | DropNotSaved
+  | CannotDropAgain
+  | SharedSessionActive
+  | SharedSessionEnded;
 
 export class DropNotSaved extends Data.TaggedError('DropNotSaved')<{
   readonly cause: StorageFailed;
   readonly tapAt: number;
   readonly hasPosition: boolean;
-  readonly retry: Effect.Effect<PlacedDrop, DropNotSaved | CannotDropAgain>;
+  readonly retry: Effect.Effect<PlacedDrop, DropStoreError>;
 }> {}
 
 export type DropPhase = 'acquiring' | 'saving' | 'settled';
@@ -44,10 +61,7 @@ export type DropAttempt = {
   readonly subscribe: (listener: () => void) => () => void;
   readonly saveWithoutPosition: () => void;
   readonly cancel: () => void;
-  readonly result: Effect.Effect<
-    PlacedDrop,
-    DropCancelled | DropNotSaved | CannotDropAgain
-  >;
+  readonly result: Effect.Effect<PlacedDrop, DropCancelled | DropStoreError>;
 };
 
 const located = (fix: Fix): Located => ({
@@ -70,40 +84,74 @@ const settledAt = (positions: PositionSource, tapAt: number, now: number) => {
   return null;
 };
 
+const ensureSharedRuntime = () => {
+  const cached = getSharedRuntime();
+  if (cached !== null) return Effect.succeed(cached);
+  return Effect.tryPromise({
+    try: loadSharedRuntime,
+    catch: (cause) => new StorageFailed({ cause })
+  });
+};
+
 const store = (
   storage: TripStorage,
   command: DropCommand,
   where: Located,
+  captured: SharedTargetSession | null,
+  opId: string,
   retrying = false
-): Effect.Effect<PlacedDrop, DropNotSaved | CannotDropAgain> =>
-  storage
-    .readModifyWrite(
-      (trips) =>
-        Result.map(placeDrop(trips, command, where), (placed) => ({
-          put: placed.isNew ? [placed.trip] : [],
-          remove: [],
-          result: {
-            trip: placed.trip,
-            drop: placed.drop,
-            name: gearName(placed.gear),
-            rough: roughness(placed.drop.position)
-          }
-        })),
-      retrying ? undefined : isActive
-    )
-    .pipe(
-      Effect.tap(() => storage.requestPersistence),
-      Effect.catchTag('StorageFailed', (cause) =>
-        Effect.fail(
-          new DropNotSaved({
-            cause,
-            tapAt: command.tapAt,
-            hasPosition: where.position !== null,
-            retry: Effect.suspend(() => store(storage, command, where, true))
-          })
+): Effect.Effect<PlacedDrop, DropStoreError> => {
+  const write =
+    captured !== null
+      ? Effect.flatMap(ensureSharedRuntime(), (runtime) =>
+          storage.readModifyWrite<
+            PlacedDrop,
+            CannotDropAgain | SharedSessionActive | SharedSessionEnded
+          >((_trips, _sync, shared) =>
+            runtime.placeInShared(shared, captured, command, where, opId)
+          )
         )
+      : storage.readModifyWrite<
+          PlacedDrop,
+          CannotDropAgain | SharedSessionActive | SharedSessionEnded
+        >(
+          (trips, _sync, shared, activeOwner) => {
+            const blocker = soloWriteBlocker(shared, activeOwner);
+            if (blocker !== null) {
+              return Result.fail(
+                new SharedSessionActive({ sessionId: blocker })
+              );
+            }
+            return Result.map(placeDrop(trips, command, where), (placed) => ({
+              put: placed.isNew ? [placed.trip] : [],
+              remove: [],
+              result: {
+                trip: placed.trip,
+                drop: placed.drop,
+                name: gearName(placed.gear),
+                rough: roughness(placed.drop.position)
+              }
+            }));
+          },
+          retrying ? undefined : isActive
+        );
+
+  return write.pipe(
+    Effect.tap(() => storage.requestPersistence),
+    Effect.catchTag('StorageFailed', (cause) =>
+      Effect.fail(
+        new DropNotSaved({
+          cause,
+          tapAt: command.tapAt,
+          hasPosition: where.position !== null,
+          retry: Effect.suspend(() =>
+            store(storage, command, where, captured, opId, true)
+          )
+        })
       )
-    );
+    )
+  );
+};
 
 const listen = (
   deps: TripDeps,
@@ -142,6 +190,8 @@ export const startDrop = (
   const tapAt = deps.clock.now();
   const deadline = dropDeadline(tapAt);
   const command = dropCommand(target, tapAt);
+  const captured = storage.currentSharedTarget();
+  const opId = crypto.randomUUID();
   const atTap = settledAt(deps.positions, tapAt, tapAt);
   const choice = Deferred.makeUnsafe<Located, DropCancelled>();
   if (atTap) Deferred.doneUnsafe(choice, Effect.succeed(atTap));
@@ -159,7 +209,7 @@ export const startDrop = (
   );
   const work = where.pipe(
     Effect.tap(() => phase.enter('saving')),
-    Effect.flatMap((found) => store(storage, command, found)),
+    Effect.flatMap((found) => store(storage, command, found, captured, opId)),
     Effect.ensuring(phase.enter('settled'))
   );
   const fiber = Effect.runFork(work);

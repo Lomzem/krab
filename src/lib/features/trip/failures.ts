@@ -56,3 +56,13 @@ export class NoFreshFix extends Data.TaggedError('NoFreshFix')<{
 export class MovedSince extends Data.TaggedError('MovedSince')<{
   readonly dropId: string;
 }> {}
+
+export class SharedSessionActive extends Data.TaggedError(
+  'SharedSessionActive'
+)<{
+  readonly sessionId: string;
+}> {}
+
+export class SharedSessionEnded extends Data.TaggedError('SharedSessionEnded')<{
+  readonly sessionId: string;
+}> {}

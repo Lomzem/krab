@@ -46,7 +46,7 @@
   {#snippet title()}Turn on location{/snippet}
 
   <ol
-    class="divide-y divide-border overflow-hidden rounded-xl border border-border bg-secondary text-base text-foreground"
+    class="divide-y divide-border overflow-hidden rounded-panel border border-border bg-secondary text-base text-foreground"
   >
     {#each steps as step, index (step)}
       <li class="flex items-baseline gap-3 px-4 py-3">

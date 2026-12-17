@@ -1,4 +1,5 @@
 import { Effect, Exit, Result } from 'effect';
+import type { SharedRemoteEvent } from '#lib/features/cloud-sync/index.js';
 import {
   findDrop,
   gearCodeKey,
@@ -16,6 +17,9 @@ import {
   type Move,
   type PlacedDrop,
   type PositionSource,
+  type SharedEditableField,
+  type SharedFieldRevs,
+  type SharedTripStore,
   type Trips,
   type TripBook,
   type TripSync
@@ -23,16 +27,39 @@ import {
 import { setupSummary, type PrepSetup } from './next-drop-prep';
 import { NextDrop, type SetupReceipt } from './next-drop.svelte';
 import { GearRoster } from './roster.svelte';
+import type { SharedOnWaterBridge, SharedOnWaterHost } from './shared-actions';
 
 type DropFailure = Effect.Error<DropAttempt['result']>;
 
+export type SharedEditBase = {
+  readonly fieldRevs: Partial<Record<SharedEditableField, number>>;
+  readonly kindRev: number | null;
+};
+
 export type Offer =
   | { action: 'none' }
-  | { action: 'undo-drop'; dropId: string; name: string }
-  | { action: 'restore'; deletion: Deletion; name: string }
-  | { action: 'undo-collect'; dropId: string; name: string; failed?: true }
-  | { action: 'undo-lift'; dropId: string; name: string }
-  | { action: 'undo-move'; move: Move; name: string };
+  | { action: 'undo-drop'; dropId: string; name: string; opId?: string }
+  | {
+      action: 'restore';
+      deletion: Deletion;
+      name: string;
+      sharedDropId?: string;
+    }
+  | {
+      action: 'undo-collect';
+      dropId: string;
+      name: string;
+      opId?: string;
+      failed?: true;
+    }
+  | { action: 'undo-lift'; dropId: string; name: string; opId?: string }
+  | {
+      action: 'undo-move';
+      move: Move;
+      name: string;
+      opId?: string;
+      moveId?: string;
+    };
 
 export type Undo = Exclude<Offer, { action: 'none' }>;
 
@@ -84,6 +111,7 @@ const PROBLEMS: Record<FailureTag<'saveDrop'>, SaveProblem> = {
   NotCollected: 'uncollected',
   KindLocked: 'kind',
   DropNotFound: 'gone',
+  SharedSessionActive: 'changed',
   StorageFailed: 'storage'
 };
 
@@ -151,18 +179,22 @@ export class OnWater {
   #unsaved = $state.raw<readonly Unsaved[]>([]);
   #retrying = $state(false);
   #ending = $state(false);
+  localTick = $state(0);
   readonly unsaved = $derived(this.#unsaved.map(({ capture }) => capture));
   pending = $state.raw<PendingDrop | null>(null);
   readonly next = new NextDrop();
   readonly roster = new GearRoster(this.next);
   #saving = $state.raw<readonly string[][]>([]);
   readonly #book: TripBook;
+  readonly #positions: PositionSource;
+  #shared = $state.raw<SharedOnWaterBridge | null>(null);
   #observers: readonly (() => void)[] = [];
   #queuedObservers: readonly ((pending: number) => void)[] = [];
   #shown = 0;
   #noticeKey = 0;
 
   constructor(positions: PositionSource) {
+    this.#positions = positions;
     this.#book = tripBook({
       positions,
       stored: (trips) => {
@@ -196,6 +228,100 @@ export class OnWater {
 
   get sync(): TripSync {
     return this.#book.sync;
+  }
+
+  get sharedStore(): SharedTripStore {
+    return this.#book.shared;
+  }
+
+  get sharedHost(): SharedOnWaterHost {
+    return {
+      trip: () => this.trip,
+      positions: this.#positions,
+      roster: this.roster,
+      next: this.next,
+      bumpLocalTick: () => {
+        this.localTick += 1;
+      },
+      trackSaving: (ids, run) => {
+        this.#saving = [...this.#saving, ids];
+        return run().finally(() => {
+          this.#saving = this.#saving.filter((pending) => pending !== ids);
+        });
+      },
+      setEnding: (value) => {
+        this.#ending = value;
+      },
+      clearUnsaved: () => {
+        this.#unsaved = [];
+      },
+      say: (text, offer) => {
+        this.#say(text, offer);
+      },
+      sayPassive: (text) => {
+        this.#sayPassive(text);
+      },
+      sayDrop: (text, receipt, offer) => {
+        this.#sayDrop(text, receipt, offer);
+      },
+      retireCollectUndo: (dropId) => {
+        this.#retireCollectUndo(dropId);
+      },
+      updateNoticeName: (ids, trip) => {
+        this.#updateNoticeName(ids, trip);
+      },
+      reload: () => {
+        void this.reload();
+      }
+    };
+  }
+
+  attachSharedActions(actions: SharedOnWaterBridge | null) {
+    this.#shared = actions;
+    if (!actions) {
+      this.roster.setSharedBridge(null);
+      this.next.setSharedSession(null, []);
+    }
+  }
+
+  syncSharedRoster() {
+    if (!this.#shared) {
+      this.next.setSharedSession(null, []);
+      return;
+    }
+    this.#shared.syncSharedRoster();
+  }
+
+  isSharedDrop(dropId: string): boolean {
+    return this.#shared?.isSharedDrop(dropId) ?? false;
+  }
+
+  sharedRevOf(dropId: string): {
+    readonly rev: number;
+    readonly fieldRevs: SharedFieldRevs;
+    readonly kindRev: number;
+  } | null {
+    return this.#shared?.sharedRevOf(dropId) ?? null;
+  }
+
+  sharedUndoChanged() {
+    this.#shared?.sharedUndoChanged();
+  }
+
+  sharedRenumbered(dropId: string, number: number) {
+    this.#shared?.sharedRenumbered(dropId, number);
+  }
+
+  handleSharedRemoteEvent(event: SharedRemoteEvent) {
+    this.#shared?.handleSharedRemoteEvent(event);
+  }
+
+  sayPassive(text: string) {
+    this.#sayPassive(text);
+  }
+
+  sayNotice(text: string) {
+    this.#say(text);
   }
 
   observeStored(observer: () => void) {
@@ -251,6 +377,7 @@ export class OnWater {
       )
     )
       return false;
+    if (this.#shared?.active()) this.localTick += 1;
     const attempt = this.#book.placeDrop(target);
     const waited = attempt.phase() === 'acquiring';
     this.pending = { kind, attempt, phase: attempt.phase(), waited };
@@ -286,6 +413,15 @@ export class OnWater {
       this.#retrying = false;
     });
     if (Result.isFailure(outcome)) {
+      if (outcome.failure._tag === 'SharedSessionEnded') {
+        this.#unsaved = this.#unsaved.slice(1);
+        this.#say('Shared trip ended');
+        return;
+      }
+      if (outcome.failure._tag === 'SharedSessionActive') {
+        this.#say('Shared trip active');
+        return;
+      }
       this.#say(
         outcome.failure._tag === 'CannotDropAgain'
           ? `Can't drop ${entry.capture.name} again`
@@ -321,6 +457,14 @@ export class OnWater {
       this.#say("Couldn't drop that gear again");
       return;
     }
+    if (failure._tag === 'SharedSessionEnded') {
+      this.#say('Shared trip ended');
+      return;
+    }
+    if (failure._tag === 'SharedSessionActive') {
+      this.#say('Shared trip active');
+      return;
+    }
     this.#noticeKey += 1;
     const entry = {
       capture: {
@@ -338,6 +482,7 @@ export class OnWater {
   }
 
   #placed(placed: PlacedDrop, target: DropTarget) {
+    this.localTick += 1;
     const receipt = this.next.placed(
       target.details,
       placed.drop.id,
@@ -346,7 +491,8 @@ export class OnWater {
     this.#sayDrop(droppedText(placed), receipt, {
       action: 'undo-drop',
       dropId: placed.drop.id,
-      name: placed.name
+      name: placed.name,
+      ...(placed.opId !== undefined ? { opId: placed.opId } : {})
     });
   }
 
@@ -368,35 +514,44 @@ export class OnWater {
 
   async undo(undo: Undo) {
     if (undo.action === 'undo-lift')
-      return this.undoLift(undo.dropId, undo.name);
+      return this.undoLift(undo.dropId, undo.name, undo.opId);
     if (undo.action === 'undo-collect')
-      return this.undoCollect(undo.dropId, undo.name);
-    if (undo.action === 'undo-move') {
-      const back = await resultOf(this.#book.undoMove(undo.move));
-      if (Result.isFailure(back)) {
-        this.#say(...undoMoveFailure(back.failure._tag, undo));
-        return true;
-      }
-      this.#say(`${back.success.name} moved back`);
+      return this.undoCollect(undo.dropId, undo.name, undo.opId);
+    if (undo.action === 'undo-move') return this.#undoMove(undo);
+    if (undo.action === 'undo-drop') return this.#undoDrop(undo);
+    return this.#restoreDrop(undo);
+  }
+
+  async #undoMove(undo: Extract<Offer, { action: 'undo-move' }>) {
+    if (this.#shared && (await this.#shared.undoMove(undo))) return true;
+    const back = await resultOf(this.#book.undoMove(undo.move));
+    if (Result.isFailure(back)) {
+      this.#say(...undoMoveFailure(back.failure._tag, undo));
       return true;
     }
-    if (undo.action === 'undo-drop') {
-      const found = this.trip && findDrop([this.trip], undo.dropId);
-      const exit = await Effect.runPromiseExit(
-        this.#book.undoDrop(undo.dropId)
-      );
-      if (Exit.isFailure(exit)) {
-        this.#say("Couldn't undo", undo);
-        return true;
-      }
-      if (exit.value?.drops.some((drop) => drop.id === undo.dropId)) {
-        this.#say(`Couldn't undo, ${undo.name} changed`);
-        return true;
-      }
-      const receipt = this.next.undone(undo.dropId, found?.gear.code);
-      this.#sayDrop(`${undo.name} removed`, receipt);
+    this.#say(`${back.success.name} moved back`);
+    return true;
+  }
+
+  async #undoDrop(undo: Extract<Offer, { action: 'undo-drop' }>) {
+    if (this.#shared && (await this.#shared.undoDrop(undo))) return true;
+    const found = this.trip && findDrop([this.trip], undo.dropId);
+    const exit = await Effect.runPromiseExit(this.#book.undoDrop(undo.dropId));
+    if (Exit.isFailure(exit)) {
+      this.#say("Couldn't undo", undo);
       return true;
     }
+    if (exit.value?.drops.some((drop) => drop.id === undo.dropId)) {
+      this.#say(`Couldn't undo, ${undo.name} changed`);
+      return true;
+    }
+    const receipt = this.next.undone(undo.dropId, found?.gear.code);
+    this.#sayDrop(`${undo.name} removed`, receipt);
+    return true;
+  }
+
+  async #restoreDrop(undo: Extract<Offer, { action: 'restore' }>) {
+    if (this.#shared && (await this.#shared.restoreDrop(undo))) return true;
     const restored = await resultOf(this.#book.restoreDrop(undo.deletion));
     if (Result.isFailure(restored)) {
       this.#say(...restoreFailure(restored.failure._tag, undo));
@@ -411,21 +566,31 @@ export class OnWater {
     code: string,
     swapId: string | null
   ): Promise<SaveProblem | null> {
+    if (this.#shared?.isSharedDrop(dropId)) {
+      return this.#shared.reassign(dropId, code, swapId);
+    }
     const ids = swapId === null ? [dropId] : [dropId, swapId];
     const changed = await this.#trackSave(
       ids,
       this.#book.reassign(dropId, code, swapId)
     );
     if (Result.isFailure(changed)) return 'label';
+    this.#updateNoticeName(ids, changed.success.trip);
+    return null;
+  }
+
+  #updateNoticeName(
+    ids: readonly string[],
+    trip: NonNullable<OnWater['trip']>
+  ) {
     const notice = this.#notice;
-    if (!notice) return null;
+    if (!notice) return;
     const { offer } = notice;
-    if (offer.action !== 'undo-drop' && offer.action !== 'undo-move')
-      return null;
+    if (offer.action !== 'undo-drop' && offer.action !== 'undo-move') return;
     const id = offer.action === 'undo-drop' ? offer.dropId : offer.move.dropId;
-    if (!ids.includes(id)) return null;
-    const found = findDrop([changed.success.trip], id);
-    if (!found) return null;
+    if (!ids.includes(id)) return;
+    const found = findDrop([trip], id);
+    if (!found) return;
     const name = gearName(found.gear);
     const text =
       offer.action === 'undo-move'
@@ -436,7 +601,6 @@ export class OnWater {
             rough: roughness(found.drop.position)
           });
     this.#notice = { ...notice, text, offer: { ...offer, name } };
-    return null;
   }
 
   #trackSave<A, E>(ids: string[], effect: Effect.Effect<A, E>) {
@@ -449,8 +613,12 @@ export class OnWater {
   async save(
     dropId: string,
     edit: DropEdit,
-    kind: Kind | null
+    kind: Kind | null,
+    sharedBase?: SharedEditBase
   ): Promise<SaveProblem | null> {
+    if (this.#shared?.isSharedDrop(dropId)) {
+      return this.#shared.save(dropId, edit, kind, sharedBase);
+    }
     const saved = await this.#trackSave(
       [dropId],
       this.#book.saveDrop(dropId, edit, kind)
@@ -464,6 +632,10 @@ export class OnWater {
   }
 
   async collect(dropId: string) {
+    if (this.#shared?.isSharedDrop(dropId)) {
+      await this.#shared.collect(dropId);
+      return;
+    }
     const collected = await resultOf(this.#book.collect(dropId));
     if (Result.isFailure(collected)) {
       this.#say(
@@ -479,6 +651,7 @@ export class OnWater {
   }
 
   async move(dropId: string) {
+    if (this.#shared?.isSharedDrop(dropId)) return this.#shared.move(dropId);
     const moved = await resultOf(this.#book.moveDrop(dropId));
     if (Result.isFailure(moved)) {
       this.#say(moveFailure(moved.failure));
@@ -491,6 +664,7 @@ export class OnWater {
 
   async lift(dropId: string) {
     if (this.saving(dropId)) return false;
+    if (this.#shared?.isSharedDrop(dropId)) return this.#shared.lift(dropId);
     const lifted = await this.#trackSave([dropId], this.#book.lift(dropId));
     if (Result.isFailure(lifted)) {
       this.#say(
@@ -506,8 +680,11 @@ export class OnWater {
     return changed;
   }
 
-  async undoLift(dropId: string, name: string) {
+  async undoLift(dropId: string, name: string, opId?: string) {
     if (this.saving(dropId)) return false;
+    if (this.#shared?.isSharedDrop(dropId)) {
+      return this.#shared.undoRetrieval(dropId, name, 'undo-lift', opId);
+    }
     const undone = await this.#trackSave([dropId], this.#book.undoLift(dropId));
     if (Result.isFailure(undone)) {
       if (undone.failure._tag === 'DroppedAgain')
@@ -522,8 +699,11 @@ export class OnWater {
     return undone.success.changed;
   }
 
-  async undoCollect(dropId: string, name: string) {
+  async undoCollect(dropId: string, name: string, opId?: string) {
     if (this.saving(dropId)) return false;
+    if (this.#shared?.isSharedDrop(dropId)) {
+      return this.#shared.undoRetrieval(dropId, name, 'undo-collect', opId);
+    }
     const undone = await resultOf(this.#book.undoCollect(dropId));
     if (Result.isFailure(undone)) {
       this.#say(
@@ -555,6 +735,7 @@ export class OnWater {
   }
 
   async remove(dropId: string) {
+    if (this.#shared?.isSharedDrop(dropId)) return this.#shared.remove(dropId);
     const deleted = await resultOf(this.#book.deleteDrop(dropId));
     if (Result.isFailure(deleted)) {
       const alreadyGone = deleted.failure._tag === 'DropNotFound';
@@ -573,6 +754,10 @@ export class OnWater {
   async endTrip(tripId: string, unsaved: 'keep' | 'discard' = 'keep') {
     if (this.#unsaved.length && unsaved !== 'discard') return false;
     if (this.pending || this.#ending || this.#retrying) return false;
+    if (this.#shared) {
+      const sharedEnded = await this.#shared.endTrip(tripId);
+      if (sharedEnded !== null) return sharedEnded;
+    }
     this.#ending = true;
     const ended = await resultOf(this.#book.endTrip(tripId)).finally(() => {
       this.#ending = false;
@@ -610,10 +795,19 @@ export class OnWater {
     if (this.#notice?.key === key) this.#notice = null;
   }
 
+  clearNotice() {
+    this.#notice = null;
+  }
+
   async reload() {
     const shown = this.#shown;
     const loaded = await resultOf(this.#book.trips());
     if (Result.isFailure(loaded) && shown === this.#shown) this.load = 'failed';
+  }
+
+  #sayPassive(text: string) {
+    if (this.#notice && this.#notice.offer.action !== 'none') return;
+    this.#say(text);
   }
 
   #say(text: string, offer: Offer = { action: 'none' }) {

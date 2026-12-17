@@ -7,11 +7,13 @@
     AuthProblem,
     CloudStatus,
     CloudSync,
-    Provider
+    Provider,
+    SharedSessionController
   } from '#lib/features/cloud-sync/index.js';
   import { FOCUS, PRESS } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
+  import Confirm from './Confirm.svelte';
   import { PROBLEM } from './controls';
   import Sheet from './Sheet.svelte';
 
@@ -60,11 +62,19 @@
   let {
     open,
     cloud,
+    shared = null,
+    onshare,
+    onjoin,
+    oncrew,
     onclose,
     returnFocus
   }: {
     open: boolean;
     cloud: CloudSync;
+    shared?: SharedSessionController | null;
+    onshare?: () => void;
+    onjoin?: () => void;
+    oncrew?: () => void;
     onclose: () => void;
     returnFocus: () => HTMLElement | null | undefined;
   } = $props();
@@ -74,6 +84,8 @@
   let code = $state('');
   let busy = $state<Busy>(null);
   let problem = $state<Problem | 'no-session' | null>(null);
+  let signOutConfirm = $state(false);
+  let signOutButton = $state<HTMLButtonElement>();
 
   const status = $derived<CloudStatus>(cloud.status);
   const codeReady = $derived(/^\d{6}$/.test(code));
@@ -216,11 +228,21 @@
 
   const signOut = async () => {
     if (busy) return;
+    signOutConfirm = false;
     busy = 'sign-out';
     await cloud.signOut();
     busy = null;
     if (cloud.signOutFailed) await focus(RETRY_SIGN_OUT_ID);
     else await changeEmail();
+  };
+
+  const requestSignOut = () => {
+    if (busy) return;
+    if (shared && shared.pendingCount > 0) {
+      signOutConfirm = true;
+      return;
+    }
+    void signOut();
   };
 
   const label = 'text-base font-semibold';
@@ -274,8 +296,62 @@
         <dd class="text-base font-semibold" role="status">{syncText}</dd>
       </div>
     </dl>
-    {#if status.pending > 0}
-      <p class="mt-2 text-base">Saved locally · Backup pending</p>
+    <p class={['mt-2 text-base', status.pending === 0 && 'invisible']}>
+      Saved locally · Backup pending
+    </p>
+    {#if cloud.configured}
+      <div class="mt-4 grid gap-3 border-t border-border pt-4">
+        <p class="text-base font-semibold">Shared trip</p>
+        {#if shared?.active && shared.session}
+          <UiButton
+            size="compact"
+            variant="outline"
+            aria-haspopup="dialog"
+            onclick={() => {
+              onclose();
+              oncrew?.();
+            }}>Crew {shared.session.memberCount}</UiButton
+          >
+        {:else}
+          <div class="flex flex-wrap gap-2">
+            <UiButton
+              size="compact"
+              variant="outline"
+              class="flex-1"
+              aria-haspopup="dialog"
+              onclick={() => {
+                onclose();
+                onshare?.();
+              }}>Share trip</UiButton
+            >
+            <UiButton
+              size="compact"
+              variant="outline"
+              class="flex-1"
+              aria-haspopup="dialog"
+              onclick={() => {
+                onclose();
+                onjoin?.();
+              }}>Join trip</UiButton
+            >
+          </div>
+        {/if}
+        {#if shared && shared.recovery.length > 0}
+          <div
+            role="status"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-secondary p-3"
+          >
+            <p class="font-semibold text-destructive">
+              Unsent edits · {shared.recovery.length}
+            </p>
+            <UiButton
+              size="compact"
+              variant="outline"
+              onclick={() => void shared.dismissRecovery()}>Dismiss</UiButton
+            >
+          </div>
+        {/if}
+      </div>
     {/if}
   {:else if cloud.checking}
     <p role="status">Checking account</p>
@@ -426,6 +502,19 @@
       {/if}
     </form>
   {/if}
+  <Confirm
+    open={signOutConfirm}
+    title="Unsent crew edits?"
+    keep="Stay signed in"
+    go="Sign out"
+    onkeep={() => {
+      signOutConfirm = false;
+    }}
+    ongo={() => void signOut()}
+    returnFocus={() => (signOutButton?.isConnected ? signOutButton : null)}
+  >
+    <p>Pending edits stay unsent</p>
+  </Confirm>
 </Sheet>
 
 {#snippet actions()}
@@ -440,10 +529,13 @@
       }}>{cloud.rememberedOnly ? 'Retry connection' : 'Sync now'}</UiButton
     >
     <UiButton
+      attach={(node: HTMLButtonElement) => {
+        signOutButton = node;
+      }}
       variant="outline"
       class="grow"
       aria-disabled={busy !== null}
-      onclick={() => void signOut()}>Sign out</UiButton
+      onclick={requestSignOut}>Sign out</UiButton
     >
   {/if}
 {/snippet}

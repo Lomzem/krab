@@ -3,9 +3,9 @@
 @import 'tailwindcss';
 
 @font-face {
-  font-family: 'Inter Variable';
+  font-family: 'Inter Variable Web';
   font-weight: 100 900;
-  font-display: swap;
+  font-display: optional;
   src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2')
     format('woff2');
 }
@@ -16,7 +16,8 @@
 @custom-variant tiny-map (@container map (max-height: 13rem));
 
 @theme inline {
-  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-body);
+  --font-system: var(--system-fonts);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -62,7 +63,9 @@
   --color-shell-indicator: var(--shell-indicator);
   --color-shell-press: var(--shell-press);
   --color-seam: var(--seam);
+  --radius-tag: 0.25rem;
   --radius-control: var(--radius);
+  --radius-panel: 0.5rem;
 }
 
 @theme {
@@ -75,12 +78,12 @@
   --text-base--line-height: 1.375rem;
   --text-control: max(17px, 1.0625rem);
   --text-control--line-height: 1.375rem;
-  --text-title: 1.25rem;
+  --text-title: 1.125rem;
   --text-title--line-height: 1.5rem;
-  --text-title--letter-spacing: -0.02em;
-  --text-display: 1.75rem;
-  --text-display--line-height: 2rem;
-  --text-display--letter-spacing: -0.035em;
+  --text-title--letter-spacing: -0.015em;
+  --text-display: 1.5rem;
+  --text-display--line-height: 1.875rem;
+  --text-display--letter-spacing: -0.02em;
   --spacing-gap: 0.5rem;
   --spacing-edge: 0.75rem;
   --spacing-section: 1rem;
@@ -90,7 +93,9 @@
   color-scheme: light dark;
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
-  --radius: 0.5rem;
+  --system-fonts: ui-sans-serif, system-ui, sans-serif;
+  --font-body: 'Inter Variable Web', var(--system-fonts);
+  --radius: 0.375rem;
   --background: #f4f4f2;
   --foreground: #111315;
   --card: #ffffff;
@@ -138,6 +143,10 @@
   --scrollbar: #a9abae;
   --motion-receipt-in: 180ms;
   --motion-press: 90ms;
+}
+
+[data-font='fallback'] {
+  --font-body: var(--system-fonts);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -199,5 +208,9 @@ body {
 }
 
 [data-slot='dialog-viewport']:has(> [data-ending-style]) {
+  display: none !important;
+}
+
+[data-slot='tabs-panel'][data-ending-style] {
   display: none !important;
 }

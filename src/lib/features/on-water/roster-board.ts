@@ -10,6 +10,7 @@ import { setupSummary } from './next-drop-prep';
 export type RosterGear = {
   readonly code: string;
   readonly kind: Kind;
+  readonly gearId?: string;
 };
 
 type Rename = (
@@ -67,12 +68,12 @@ export const buildGearBoard = (
     if (row) return { state: 'in-water', item, row };
     const rename: Rename = (code, kind = item.kind) =>
       renameItem(item, code, kind);
-    if (next.isReadyFor(item.code)) {
+    if (next.isReadyFor(item.code, item.gearId)) {
       return {
         state: 'ready',
         item,
         rename,
-        summary: next.summaryFor(item.code)
+        summary: next.summaryFor(item.code, item.gearId)
       };
     }
     return { state: 'available', item, rename };

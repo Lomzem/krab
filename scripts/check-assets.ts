@@ -52,6 +52,7 @@ function png(reference: string, base: URL): { width: number; height: number } {
 
 const links = new Map<string, string>();
 const preloads = new Set<string>();
+const fonts = new Set<string>();
 const metadata = new Map<string, string>();
 const shell = readFileSync(resolve(output, 'index.html'), 'utf8');
 await new HTMLRewriter()
@@ -63,6 +64,14 @@ await new HTMLRewriter()
         if (href) links.set(relation, href);
       }
       if (href && relations.includes('modulepreload')) preloads.add(href);
+      if (
+        href &&
+        relations.includes('preload') &&
+        element.getAttribute('as') === 'font' &&
+        element.getAttribute('type') === 'font/woff2' &&
+        element.getAttribute('crossorigin') !== null
+      )
+        fonts.add(href);
     }
   })
   .on('head meta', {
@@ -168,4 +177,20 @@ assert(page, 'Build must emit the root page node');
 const pageFile = `/${text(page.file)}`;
 emittedFile(pageFile, origin);
 assert(preloads.has(pageFile), 'Shell must preload the root page node');
+const core = Object.values(chunks)
+  .map(record)
+  .find((chunk) => chunk.name === 'app');
+assert(core, 'Build must emit the core app chunk');
+assert(Array.isArray(core.assets), 'Core app chunk must list its assets');
+const inter = core.assets
+  .map(String)
+  .filter((asset) => /\/inter-[^/]*\.woff2$/.test(asset));
+assert.equal(inter.length, 1, 'Core app chunk must emit one Inter font');
+const fontFile = `/${inter[0]}`;
+emittedFile(fontFile, origin);
+assert.deepEqual(
+  [...fonts],
+  [fontFile],
+  'Shell must preload only the core Inter font as a CORS font'
+);
 console.log('Built installation assets resolve correctly.');

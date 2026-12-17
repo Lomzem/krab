@@ -34,6 +34,8 @@
     keepClear = null,
     fitLabel,
     controls,
+    wideControls = false,
+    crewShown = false,
     failure,
     status = null,
     frame,
@@ -52,6 +54,8 @@
     keepClear?: string | null;
     fitLabel?: string;
     controls?: Snippet;
+    wideControls?: boolean;
+    crewShown?: boolean;
     failure?: Snippet;
     status?: string | null;
     frame?: Snippet<[map: Snippet]>;
@@ -154,6 +158,8 @@
       {keepClear}
       {fitLabel}
       {controls}
+      {wideControls}
+      {crewShown}
       {failure}
       {status}
       {label}
@@ -179,7 +185,7 @@
           spot.ids.length === 1 ? (byId.get(spot.lead)?.time ?? null) : null}
         {#if time}
           <span
-            class="pointer-events-none absolute top-[calc(50%+15px)] left-1/2 -translate-x-1/2 rounded bg-map-stone px-1 text-xs leading-tight font-semibold whitespace-nowrap text-map-ink tabular-nums outline-1 outline-border"
+            class="pointer-events-none absolute top-[calc(50%+15px)] left-1/2 -translate-x-1/2 rounded-tag bg-map-stone px-1 text-xs leading-tight font-semibold whitespace-nowrap text-map-ink tabular-nums outline-1 outline-border"
             aria-hidden="true">{time}</span
           >
         {/if}

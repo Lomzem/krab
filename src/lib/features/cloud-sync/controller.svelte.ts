@@ -7,6 +7,7 @@ import {
   consumeAttempt,
   remember,
   rememberedEmail,
+  rememberedUserId,
   socialReturn
 } from './account';
 import {
@@ -73,10 +74,28 @@ export class CloudSync {
   readonly providers: readonly Provider[];
   #callback: ReturnType<typeof socialReturn>;
   #session = $state<Session>('anonymous');
+  #userId = $state<string | null>(null);
   #marker = '';
   #generation = new AbortController();
   #checking: Promise<void> | null = null;
+  #authListeners: readonly (() => void)[] = [];
+  #signOutHooks: readonly (() => Promise<void> | void)[] = [];
 
+  get configured() {
+    return this.#parts !== null;
+  }
+  get userId(): string | null {
+    return this.#session === 'verified' ? this.#userId : null;
+  }
+  get rememberedUserId(): string | null {
+    if (this.#session === 'verified' && this.#userId !== null) {
+      return this.#userId;
+    }
+    return this.status.kind === 'signed-in' ? rememberedUserId() : null;
+  }
+  get verified() {
+    return this.#session === 'verified' && this.#userId !== null;
+  }
   get returningProvider() {
     return this.#callback?.provider ?? null;
   }
@@ -168,9 +187,49 @@ export class CloudSync {
     return !generation.signal.aborted && this.#marker === accountMarker();
   }
 
+  #notifyAuth() {
+    for (const listener of this.#authListeners) listener();
+  }
+
+  observeAuth(listener: () => void): () => void {
+    this.#authListeners = [...this.#authListeners, listener];
+    return () => {
+      this.#authListeners = this.#authListeners.filter(
+        (other) => other !== listener
+      );
+    };
+  }
+
+  onBeforeSignOut(hook: () => Promise<void> | void): () => void {
+    this.#signOutHooks = [...this.#signOutHooks, hook];
+    return () => {
+      this.#signOutHooks = this.#signOutHooks.filter((other) => other !== hook);
+    };
+  }
+
+  getToken(userId: string) {
+    const parts = this.#parts;
+    if (
+      !parts ||
+      this.#marker !== accountMarker() ||
+      this.#session !== 'verified' ||
+      this.#userId !== userId
+    ) {
+      return Effect.succeed<string | null>(null);
+    }
+    return parts.auth
+      .getToken(userId)
+      .pipe(
+        Effect.mapError((failure) =>
+          syncFailed(failure.problem === 'offline' ? 'offline' : 'failed')
+        )
+      );
+  }
+
   #follow(marker: string) {
     this.#invalidate();
     this.#marker = marker;
+    this.#userId = null;
     this.#session = 'anonymous';
     this.status = { kind: 'signed-out' };
     if (marker.startsWith('leaving:')) this.#session = 'retry';
@@ -184,6 +243,7 @@ export class CloudSync {
         pending: this.#pending
       };
     }
+    this.#notifyAuth();
   }
 
   connect() {
@@ -233,12 +293,15 @@ export class CloudSync {
 
   #pause(phase: 'offline' | 'error') {
     this.#engine?.stop();
+    this.#userId = null;
     if (this.status.kind !== 'signed-in') {
       this.#session = 'anonymous';
+      this.#notifyAuth();
       return;
     }
     this.#session = 'remembered';
     this.status = { ...this.status, phase };
+    this.#notifyAuth();
   }
 
   async #restore(generation: AbortController) {
@@ -268,6 +331,7 @@ export class CloudSync {
   }
 
   #begin({ userId, email }: Identity) {
+    this.#userId = userId;
     this.#session = 'verified';
     this.#callback = null;
     if (!this.#marker.startsWith('active:')) {
@@ -283,6 +347,7 @@ export class CloudSync {
       phase: 'syncing',
       pending: this.#pending
     };
+    this.#notifyAuth();
     void this.#engine?.start(userId);
   }
 
@@ -358,12 +423,17 @@ export class CloudSync {
     this.#invalidate();
     this.#callback = null;
     clearAttempt();
+    this.#userId = null;
     this.#session = 'leaving';
     this.status = { kind: 'signed-out' };
+    this.#notifyAuth();
     const generation = this.#generation;
     const id = crypto.randomUUID();
     const stored = remember(`leaving:${id}`);
     this.#marker = accountMarker();
+    for (const hook of this.#signOutHooks) {
+      await Promise.resolve(hook()).catch(() => undefined);
+    }
     const [signedOut, reset] = await Promise.all([
       resultOf(parts.auth.signOut()),
       resultOf(this.#trips.resetSyncState(null))

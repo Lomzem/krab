@@ -11,6 +11,9 @@
     | 'close'
     | 'compass'
     | 'compass-off'
+    | 'copy'
+    | 'crew'
+    | 'crew-offline'
     | 'edit'
     | 'filter'
     | 'forward'
@@ -24,6 +27,8 @@
     | 'plus'
     | 'pot'
     | 'prepare'
+    | 'refresh'
+    | 'share'
     | 'show-all'
     | 'trash'
     | 'trips';
@@ -77,6 +82,18 @@
   {:else if name === 'compass-off'}
     <circle cx="12" cy="12" r="8.5" />
     <path d="M4.5 4.5l15 15" />
+  {:else if name === 'copy'}
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+  {:else if name === 'crew'}
+    <circle cx="9" cy="8.5" r="3" />
+    <path d="M3.5 19.5c.7-3 2.8-4.5 5.5-4.5s4.8 1.5 5.5 4.5" />
+    <circle cx="16.5" cy="9.5" r="2.25" />
+    <path d="M16.5 15c2 0 3.5 1.1 4 3.5" />
+  {:else if name === 'crew-offline'}
+    <circle cx="9" cy="8.5" r="3" />
+    <path d="M3.5 19.5c.7-3 2.8-4.5 5.5-4.5s4.8 1.5 5.5 4.5" />
+    <path d="M4 4l16 16" />
   {:else if name === 'edit'}
     <path
       d="M4.5 19.5v-3.75L15.75 4.5a1.8 1.8 0 0 1 2.55 0l1.2 1.2a1.8 1.8 0 0 1 0 2.55L8.25 19.5z"
@@ -124,6 +141,12 @@
     <circle cx="15" cy="6.5" r="2" />
     <circle cx="10" cy="12" r="2" />
     <circle cx="17" cy="17.5" r="2" />
+  {:else if name === 'refresh'}
+    <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9" />
+    <path d="M19.5 4.5V9H15" />
+  {:else if name === 'share'}
+    <path d="M12 3.5v11M8 7.5l4-4 4 4" />
+    <path d="M5 12.5v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
   {:else if name === 'trash'}
     <path
       d="M3.5 6h17M9 6V3h6v3M5.5 6l1 13a2 2 0 0 0 2 2h7a2 2 0 0 0 2-2l1-13"

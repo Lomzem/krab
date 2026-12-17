@@ -55,7 +55,7 @@ export const tripsOf = (trips: readonly Trip[]): Trips => ({
 export const endTrip = (trip: Trip, at: number): Trip | null =>
   trip.endedAt === null ? { ...trip, endedAt: at } : null;
 
-export const gearName = (gear: Gear) =>
+export const gearName = (gear: Pick<Gear, 'code' | 'kind' | 'number'>) =>
   gear.code ?? `${KIND_NAMES[gear.kind]} ${String(gear.number)}`;
 
 const newTrip = (startedAt: number): Trip => ({

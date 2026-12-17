@@ -1058,6 +1058,8 @@ const copyOf = async (name: string, command: Command) => {
       '.oxlintrc.json',
       'src/app.css',
       'e2e/builds.ts',
+      'e2e/convex-relay.ts',
+      'convex',
       'playwright.config.ts',
       'src/lib/features/trip',
       'src/lib/features/map/accuracy.ts',

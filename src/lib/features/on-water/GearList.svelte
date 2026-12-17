@@ -1,8 +1,9 @@
 <script lang="ts">
   import { Button } from '@ui-sdk/svelte/button';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import type { Attachment } from 'svelte/attachments';
   import { SvelteMap } from 'svelte/reactivity';
+  import type { SharedStatus } from '#lib/features/cloud-sync/index.js';
   import { FOCUS, FOCUS_INSET } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
@@ -21,7 +22,7 @@
   } from '#lib/features/trip/index.js';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import Confirm from './Confirm.svelte';
-  import { PROBLEM } from './controls';
+  import { crewAlertOf, PROBLEM } from './controls';
   import GearForm from './GearForm.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
@@ -47,6 +48,22 @@
     endedUncollected,
     onviewended,
     attachEndButton,
+    cloudConfigured = false,
+    sharedActive = false,
+    isHost = true,
+    crewCount = 0,
+    crewStatus = 'idle',
+    conflictCount = 0,
+    recoveryCount = 0,
+    remoteTick = 0,
+    localTick = 0,
+    onshare,
+    onjoin,
+    oncrew,
+    ondismissrecovery,
+    attachCrewButton,
+    attachShareButton,
+    attachJoinButton,
     heading = $bindable()
   }: {
     gear: ActiveGear | null;
@@ -61,15 +78,133 @@
     endedUncollected: number | null;
     onviewended: () => void;
     attachEndButton: Attachment<HTMLButtonElement>;
+    cloudConfigured?: boolean;
+    sharedActive?: boolean;
+    isHost?: boolean;
+    crewCount?: number;
+    crewStatus?: SharedStatus;
+    conflictCount?: number;
+    recoveryCount?: number;
+    remoteTick?: number;
+    localTick?: number;
+    onshare?: () => void;
+    onjoin?: () => void;
+    oncrew?: () => void;
+    ondismissrecovery?: () => void;
+    attachCrewButton?: Attachment<HTMLButtonElement>;
+    attachShareButton?: Attachment<HTMLButtonElement>;
+    attachJoinButton?: Attachment<HTMLButtonElement>;
     heading?: HTMLHeadingElement;
   } = $props();
 
-  const collected = $derived(gear?.collected ?? []);
-  const ready = $derived(
-    board.available.filter((slot) => slot.state === 'ready').length
+  const sharedFingerprint = (
+    nextGear: ActiveGear | null,
+    nextBoard: GearBoard
+  ): string => {
+    const inWater = (nextGear?.inWater ?? []).map(
+      ({ drop, gear: g }) =>
+        `${drop.id}|${g.id}|${g.code ?? ''}|${g.kind}|${String(g.number)}|${drop.label}|${drop.bait}|${String(drop.depthFt ?? '')}|${drop.notes}|${String(drop.liftedAt ?? '')}`
+    );
+    const done = (nextGear?.collected ?? []).map(
+      ({ drop, gear: g }) =>
+        `${drop.id}|${g.id}|${g.code ?? ''}|${g.kind}|${String(g.number)}|${drop.label}|${drop.bait}|${String(drop.depthFt ?? '')}|${drop.notes}|${String(drop.collectedAt ?? '')}|${JSON.stringify(drop.catch)}`
+    );
+    const avail = nextBoard.available.map(
+      ({ item }) => `${item.gearId ?? ''}|${item.code}|${item.kind}`
+    );
+    return `${inWater.join(';')}#${done.join(';')}#${avail.join(';')}`;
+  };
+
+  let shownGear = $state.raw<ActiveGear | null>(untrack(() => gear));
+  let shownBoard = $state.raw<GearBoard>(untrack(() => board));
+  let shownFp = untrack(() => sharedFingerprint(gear, board));
+  let shownRemoteTick = untrack(() => remoteTick);
+  let shownLocalTick = untrack(() => localTick);
+  let wasActive = untrack(() => active);
+  let wasShared = untrack(() => sharedActive);
+  let hasBuffered = $state(false);
+
+  $effect.pre(() => {
+    const nextGear = gear;
+    const nextBoard = board;
+    const nextActive = active;
+    const nextShared = sharedActive;
+    const nextRemote = remoteTick;
+    const nextLocal = localTick;
+    untrack(() => {
+      const entering = (nextActive && !wasActive) || nextShared !== wasShared;
+      wasActive = nextActive;
+      wasShared = nextShared;
+      const nextFp = sharedFingerprint(nextGear, nextBoard);
+      if (!nextActive || !nextShared || entering) {
+        shownGear = nextGear;
+        shownBoard = nextBoard;
+        shownFp = nextFp;
+        shownRemoteTick = nextRemote;
+        shownLocalTick = nextLocal;
+        hasBuffered = false;
+        return;
+      }
+      if (nextLocal !== shownLocalTick) {
+        shownGear = nextGear;
+        shownBoard = nextBoard;
+        shownFp = nextFp;
+        shownRemoteTick = nextRemote;
+        shownLocalTick = nextLocal;
+        hasBuffered = false;
+        return;
+      }
+      if (nextFp !== shownFp || nextRemote !== shownRemoteTick) {
+        if (nextFp !== shownFp) hasBuffered = true;
+        else shownRemoteTick = nextRemote;
+        return;
+      }
+      if (!hasBuffered) {
+        shownGear = nextGear;
+        shownBoard = nextBoard;
+      }
+    });
+  });
+
+  const flushUpdates = () => {
+    shownGear = gear;
+    shownBoard = board;
+    shownFp = sharedFingerprint(gear, board);
+    shownRemoteTick = remoteTick;
+    shownLocalTick = localTick;
+    hasBuffered = false;
+  };
+
+  const viewGear = $derived(sharedActive && active ? shownGear : gear);
+  const viewBoard = $derived(sharedActive && active ? shownBoard : board);
+
+  const crewIcon = $derived(
+    crewStatus === 'offline' || crewStatus === 'error'
+      ? ('crew-offline' as const)
+      : ('crew' as const)
   );
-  const available = $derived(board.available.length - ready);
-  const empty = $derived(!board.configured && !gear);
+  const crewAlert = $derived(crewAlertOf(conflictCount, recoveryCount));
+  const crewDot = $derived.by(() => {
+    if (crewStatus === 'live') return 'bg-primary-ink';
+    return 'bg-warning';
+  });
+  const crewLabel = $derived.by(() => {
+    const base = `Crew ${String(crewCount)}`;
+    if (crewAlert === 'conflict') return `${base}, edit conflict`;
+    if (crewAlert === 'unsent') return `${base}, unsent edits`;
+    if (crewStatus === 'live') return `${base}, live`;
+    if (crewStatus === 'connecting' || crewStatus === 'reconnecting') {
+      return `${base}, reconnecting`;
+    }
+    return `${base}, offline`;
+  });
+
+  const collected = $derived(viewGear?.collected ?? []);
+  const ready = $derived(
+    viewBoard.available.filter((slot) => slot.state === 'ready').length
+  );
+  const available = $derived(viewBoard.available.length - ready);
+  const empty = $derived(!viewBoard.configured && !viewGear);
   let adding = $state(false);
   let names = $state('');
   let multiple = $state(false);
@@ -87,28 +222,32 @@
     {
       value: 'all',
       label: 'All',
-      count: board.slots.length + board.extraInWater.length
+      count: viewBoard.slots.length + viewBoard.extraInWater.length
     },
     { value: 'available', label: 'Available', count: available },
     { value: 'ready', label: 'Ready', count: ready },
-    { value: 'in-water', label: 'In water', count: gear?.inWater.length ?? 0 }
+    {
+      value: 'in-water',
+      label: 'In water',
+      count: viewGear?.inWater.length ?? 0
+    }
   ] as const);
   const matches = (name: string) =>
     !search || gearCodeKey(name).includes(gearCodeKey(search));
   const aboard = $derived(
     filter === 'all'
-      ? (gear?.aboard.filter((row) => matches(row.name)) ?? [])
+      ? (viewGear?.aboard.filter((row) => matches(row.name)) ?? [])
       : []
   );
   const slots = $derived(
-    board.slots.filter(
+    viewBoard.slots.filter(
       (slot) =>
         (filter === 'all' || slot.state === filter) && matches(slot.item.code)
     )
   );
   const extras = $derived(
     filter === 'all' || filter === 'in-water'
-      ? board.extraInWater.filter((row) => matches(row.name))
+      ? viewBoard.extraInWater.filter((row) => matches(row.name))
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
@@ -127,15 +266,15 @@
   );
   const collectedByDay = $derived(dayGroups(shownCollected));
   const searchable = $derived(
-    board.configured
-      ? board.slots.length >= 8
-      : board.extraInWater.length +
-          (gear?.aboard.length ?? 0) +
+    viewBoard.configured
+      ? viewBoard.slots.length >= 8
+      : viewBoard.extraInWater.length +
+          (viewGear?.aboard.length ?? 0) +
           collected.length >=
           10
   );
   const nothingMatches = $derived(
-    (board.configured || Boolean(search)) &&
+    (viewBoard.configured || Boolean(search)) &&
       slots.length === 0 &&
       extras.length === 0 &&
       aboard.length === 0 &&
@@ -245,17 +384,21 @@
     removeFailed = false;
   };
 
-  const remove = () => {
-    if (!removing) return;
-    const index = slots.findIndex((slot) => slot.item === removing?.item);
-    if (!roster.remove(removing.item.code)) {
+  const remove = async () => {
+    const target = removing;
+    if (!target) return;
+    const index = slots.findIndex((slot) => slot.item === target.item);
+    const removed = roster.shared
+      ? await roster.removeShared(target.item.code)
+      : roster.remove(target.item.code);
+    if (!removed) {
       removeFailed = true;
       return;
     }
-    if (editing?.code === removing.item.code) editing = null;
-    drafts.delete(removing.item.code);
+    if (editing?.code === target.item.code) editing = null;
+    drafts.delete(target.item.code);
     removing = null;
-    if (!board.configured) {
+    if (!viewBoard.configured) {
       search = null;
       filter = 'all';
     }
@@ -268,9 +411,9 @@
   };
 
   const listClass =
-    'divide-y divide-border overflow-hidden rounded-2xl bg-card shadow-sm';
+    'divide-y divide-border overflow-hidden rounded-panel border border-border bg-card';
   const actionClass = `grid min-h-11 w-11 shrink-0 touch-manipulation place-items-center border-l border-border text-muted-foreground hover:bg-muted active:bg-secondary ${FOCUS_INSET}`;
-  const groupClass = 'mb-2 text-control font-semibold tracking-tight';
+  const groupClass = 'mb-2 text-control font-semibold';
 </script>
 
 {#snippet gearRow(row: GearRow, deployed?: BoardSlot)}
@@ -324,8 +467,7 @@
               degrees={arrowDeg(row.direction.bearingDeg, compass)}
             />
             <span aria-hidden="true" class="text-right">
-              <strong
-                class="block text-title font-bold tracking-tight tabular-nums"
+              <strong class="block text-title font-semibold tabular-nums"
                 >{row.direction.distance}</strong
               >
               <span class="font-semibold text-muted-foreground"
@@ -348,10 +490,10 @@
   {#if slot.state === 'in-water'}
     {@render gearRow(slot.row, slot)}
   {:else if editing?.code === slot.item.code}
-    <li class="rounded-xl ring-2 ring-primary-ink ring-inset">
+    <li class="rounded-panel ring-2 ring-primary-ink ring-inset">
       <GearForm
         {roster}
-        {gear}
+        gear={viewGear}
         {slot}
         bind:name={editing.name}
         bind:kind={editing.kind}
@@ -366,7 +508,7 @@
       kind={slot.item.kind}
       name={slot.item.code}
       state={slot.state}
-      next={board.selected === slot.item}
+      next={viewBoard.selected === slot.item}
       onopen={(opener) => {
         onprepare(slot.item, opener);
       }}
@@ -449,7 +591,7 @@
       <h1
         bind:this={heading}
         tabindex="-1"
-        class="rounded-control text-display font-bold tracking-tight {FOCUS}"
+        class="rounded-control text-display font-semibold {FOCUS}"
       >
         Gear
       </h1>
@@ -486,9 +628,81 @@
         </div>
       {/if}
     </header>
+    {#if cloudConfigured}
+      <div class="mt-2 flex min-h-11 items-center gap-2">
+        {#if sharedActive}
+          <UiButton
+            attach={attachCrewButton}
+            size="compact"
+            variant="outline"
+            class="shrink-0"
+            aria-haspopup="dialog"
+            aria-label={crewLabel}
+            onclick={() => {
+              oncrew?.();
+            }}
+          >
+            <Icon name={crewIcon} size={18} />
+            <span class="tabular-nums">Crew {crewCount}</span>
+            {#if crewAlert}
+              <span class="text-action" data-crew-alert={crewAlert}>
+                <Icon name="alert" size={16} />
+              </span>
+            {:else}
+              <span class="size-2 rounded-full {crewDot}" aria-hidden="true"
+              ></span>
+            {/if}
+          </UiButton>
+          {#if hasBuffered}
+            <UiButton
+              size="compact"
+              variant="accent-outline"
+              class="ml-auto shrink-0"
+              onclick={flushUpdates}>Show updates</UiButton
+            >
+          {/if}
+        {:else}
+          <UiButton
+            attach={attachShareButton}
+            size="compact"
+            variant="outline"
+            aria-haspopup="dialog"
+            onclick={() => {
+              onshare?.();
+            }}>Share trip</UiButton
+          >
+          <UiButton
+            attach={attachJoinButton}
+            size="compact"
+            variant="outline"
+            aria-haspopup="dialog"
+            onclick={() => {
+              onjoin?.();
+            }}>Join trip</UiButton
+          >
+        {/if}
+      </div>
+    {/if}
+    {#if !sharedActive && recoveryCount > 0}
+      <div
+        role="status"
+        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-card p-3"
+      >
+        <p class="font-semibold text-destructive">
+          Unsent edits · {recoveryCount}
+        </p>
+        <UiButton
+          variant="outline"
+          size="compact"
+          onclick={() => {
+            ondismissrecovery?.();
+          }}>Dismiss</UiButton
+        >
+      </div>
+    {/if}
     {#if endedUncollected !== null}
       <div
-        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-card p-3"
+        class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-card p-3"
       >
         {#if endedUncollected > 0}
           <p class="flex items-center gap-2 font-semibold">
@@ -503,10 +717,12 @@
       <p class="mt-1 text-base text-muted-foreground">Nothing in the water</p>
     {/if}
     {#if empty || adding}
-      <div class="mt-4 overflow-hidden rounded-2xl bg-card shadow-sm">
+      <div
+        class="mt-4 overflow-hidden rounded-panel border border-border bg-card"
+      >
         <GearForm
           {roster}
-          {gear}
+          gear={viewGear}
           bind:name={names}
           bind:multiple
           bind:kind
@@ -515,31 +731,33 @@
       </div>
     {/if}
     {#if !empty}
-      {#if gear}
+      {#if viewGear}
         <div class="my-2 flex flex-wrap items-center gap-2">
-          {#if !board.configured}
+          {#if !viewBoard.configured}
             <ListTotal
-              count={gear.inWater.length}
+              count={viewGear.inWater.length}
               label="in the water"
-              spoken={gear.counts.inWater}
+              spoken={viewGear.counts.inWater}
             />
             <ListTotal
-              count={gear.collectedCount}
+              count={viewGear.collectedCount}
               label="collected"
-              spoken={gear.counts.collected}
+              spoken={viewGear.counts.collected}
             />
           {/if}
-          <UiButton
-            attach={attachEndButton}
-            variant="destructive-ghost"
-            size="compact"
-            class="ml-auto transition-opacity duration-0 aria-disabled:delay-500"
-            aria-haspopup="dialog"
-            aria-disabled={!canEnd}
-            onclick={() => {
-              if (canEnd) onend();
-            }}>End trip</UiButton
-          >
+          {#if !sharedActive || isHost}
+            <UiButton
+              attach={attachEndButton}
+              variant="destructive-ghost"
+              size="compact"
+              class="ml-auto transition-opacity duration-0 aria-disabled:delay-500"
+              aria-haspopup="dialog"
+              aria-disabled={!canEnd}
+              onclick={() => {
+                if (canEnd) onend();
+              }}>End trip</UiButton
+            >
+          {/if}
         </div>
       {/if}
       {#if search !== null}
@@ -552,7 +770,7 @@
           autocomplete="off"
         />
       {/if}
-      {#if board.configured}
+      {#if viewBoard.configured}
         <div
           role="group"
           aria-label="Gear status"
@@ -593,25 +811,25 @@
       {/if}
       {#if extras.length > 0}
         <div
-          role={board.configured ? 'region' : undefined}
-          aria-labelledby={board.configured
+          role={viewBoard.configured ? 'region' : undefined}
+          aria-labelledby={viewBoard.configured
             ? 'other-in-water-title'
             : undefined}
         >
-          {#if board.configured}
+          {#if viewBoard.configured}
             <h2 id="other-in-water-title" class="mt-6 {groupClass}">
               Other in water
             </h2>
           {/if}
           {#each inWaterByDay as group (group.day.number)}
-            {@const id = `${board.configured ? 'extra-' : ''}day-${String(group.day.number)}-title`}
+            {@const id = `${viewBoard.configured ? 'extra-' : ''}day-${String(group.day.number)}-title`}
             <section
-              aria-labelledby={board.configured
+              aria-labelledby={viewBoard.configured
                 ? `other-in-water-title ${id}`
                 : id}
               class="mt-4"
             >
-              {#if board.configured}
+              {#if viewBoard.configured}
                 <h3
                   {id}
                   class="mb-2 text-sm font-semibold text-muted-foreground"
@@ -665,7 +883,7 @@
         <section aria-labelledby="collected-title" class="mt-6">
           <h2 id="collected-title" class={groupClass}>
             Collected
-            {#if board.configured}<span
+            {#if viewBoard.configured}<span
                 class="text-muted-foreground tabular-nums"
                 aria-hidden="true">{collected.length}</span
               >{/if}
@@ -707,7 +925,7 @@
     onkeep={() => {
       removing = null;
     }}
-    ongo={remove}
+    ongo={() => void remove()}
     returnFocus={() => opener ?? document.getElementById('add-gear') ?? heading}
   >
     {#if removing?.state === 'in-water'}

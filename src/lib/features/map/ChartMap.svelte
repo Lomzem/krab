@@ -78,6 +78,8 @@
     beside,
     onactivate,
     controls,
+    wideControls = false,
+    crewShown = false,
     failure,
     status = null,
     keepClear = null,
@@ -98,6 +100,8 @@
     beside?: Snippet<[spot: Spot]>;
     onactivate: (spot: Spot) => void;
     controls?: Snippet;
+    wideControls?: boolean;
+    crewShown?: boolean;
     failure?: Snippet;
     status?: string | null;
     keepClear?: string | null;
@@ -883,7 +887,9 @@
     untrack(() => {
       if (
         framePending ||
-        (overview && drawn.some(outsideSafeArea(safeArea())))
+        (overview &&
+          selected === null &&
+          drawn.some(outsideSafeArea(safeArea())))
       ) {
         framePending = false;
         void frameSoon();
@@ -891,23 +897,44 @@
     });
   });
 
-  const followCover = (shown: HTMLElement | undefined, across: boolean) => {
+  let lastCrewShown = untrack(() => crewShown);
+  let suppressTopCover = false;
+
+  $effect.pre(() => {
+    if (crewShown === lastCrewShown) return;
+    lastCrewShown = crewShown;
+    suppressTopCover = true;
+    const frameId = requestAnimationFrame(() => {
+      suppressTopCover = false;
+    });
+    return () => {
+      cancelAnimationFrame(frameId);
+    };
+  });
+
+  const followCover = (
+    shown: HTMLElement | undefined,
+    across: boolean,
+    guarded = false
+  ) => {
     if (!shown) return;
     const watch = new ResizeObserver(() => {
-      if (!active) return;
+      if (!active || (guarded && suppressTopCover)) return;
       if (overview) void frameSoon();
       else clearOf(shown, across);
     });
     watch.observe(shown);
     return () => {
       watch.disconnect();
-      if (active && overview) void frameSoon();
+      if (active && overview && !(guarded && suppressTopCover)) {
+        void frameSoon();
+      }
     };
   };
 
   $effect(() => followCover(notice, false));
 
-  $effect(() => followCover(topCapsule, true));
+  $effect(() => followCover(topCapsule, true, true));
 
   $effect(() => followCover(statusCover, true));
 
@@ -1090,7 +1117,12 @@
       <div
         bind:this={notice}
         role={active ? 'status' : undefined}
-        class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-xl border border-border bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-sm landscape-map:max-w-[calc(100%-8.5rem)]"
+        class={[
+          'z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-xs',
+          wideControls
+            ? 'landscape-map:max-w-[calc(100%-11.5rem)]'
+            : 'landscape-map:max-w-[calc(100%-8.5rem)]'
+        ]}
       >
         <p>{noticeText}</p>
         {#if canRetry}
@@ -1107,10 +1139,10 @@
     {#if controls}
       <div
         bind:this={topCapsule}
-        class="relative z-10 col-start-1 row-start-1 m-3 mb-0 self-start justify-self-end rounded-xl border border-border bg-card text-foreground shadow-md"
+        class="relative z-10 col-start-1 row-start-1 m-3 mb-0 self-start justify-self-end rounded-control border border-input bg-card text-foreground shadow-xs"
       >
         <div
-          class="flex min-w-11 flex-col overflow-hidden rounded-xl landscape-map:flex-row"
+          class="flex min-w-11 flex-col overflow-hidden rounded-control landscape-map:flex-row"
         >
           {@render controls()}
         </div>
@@ -1121,7 +1153,7 @@
             bind:this={statusNote}
             role={active ? 'status' : undefined}
             class={status &&
-              'rounded-control border border-border bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-sm'}
+              'rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium whitespace-nowrap text-foreground shadow-xs'}
           >
             {status ?? ''}
           </p>
@@ -1131,14 +1163,19 @@
 
     <div
       bind:this={cameraCapsule}
-      class="z-10 col-start-1 row-span-2 row-start-1 m-3 self-end justify-self-end overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-md"
+      class="z-10 col-start-1 row-span-2 row-start-1 m-3 self-end justify-self-end overflow-hidden rounded-control border border-input bg-card text-foreground shadow-xs"
     >
       <div class="flex min-w-11 flex-col landscape-map:flex-row">
-        {#if places.length > 0}
-          <Button class={ICON_BUTTON} aria-label={fitLabel} onclick={showAll}>
-            <Icon name="show-all" />
-          </Button>
-        {/if}
+        <Button
+          class="{ICON_BUTTON} aria-disabled:text-muted-foreground aria-disabled:active:bg-transparent"
+          aria-label={fitLabel}
+          aria-disabled={places.length > 0 ? undefined : 'true'}
+          onclick={() => {
+            if (places.length > 0) showAll();
+          }}
+        >
+          <Icon name="show-all" />
+        </Button>
         {#if locate}
           <Button
             class="{ICON_BUTTON} aria-disabled:text-muted-foreground aria-disabled:active:bg-transparent"
@@ -1153,12 +1190,10 @@
             <Icon name="centre" />
           </Button>
         {/if}
-        {#if places.length > 0 || locate}
-          <span
-            class="mx-2 h-px bg-border landscape-map:mx-0 landscape-map:my-2 landscape-map:h-auto landscape-map:w-px"
-            aria-hidden="true"
-          ></span>
-        {/if}
+        <span
+          class="mx-2 h-px bg-border landscape-map:mx-0 landscape-map:my-2 landscape-map:h-auto landscape-map:w-px"
+          aria-hidden="true"
+        ></span>
         <Button
           class="{ICON_BUTTON} aria-disabled:text-muted-foreground aria-disabled:active:bg-transparent"
           aria-label="Zoom in"
@@ -1194,7 +1229,7 @@
           {@attach (node: HTMLButtonElement) => {
             chip = node;
           }}
-          class="grid h-11 min-w-11 touch-manipulation place-items-center rounded-xl border border-border bg-card text-xs font-medium whitespace-nowrap text-muted-foreground shadow-sm {creditsFolded
+          class="grid h-11 min-w-11 touch-manipulation place-items-center rounded-control border border-input bg-card text-xs font-medium whitespace-nowrap text-muted-foreground shadow-xs {creditsFolded
             ? 'w-11'
             : 'px-3'} {FOCUS_INSET} {PRESS} active:bg-muted"
           aria-label={creditsFolded ? 'Map credits' : undefined}
@@ -1212,7 +1247,7 @@
           side="top"
           align="start"
           sideOffset={8}
-          class="max-h-(--available-height) w-max max-w-(--available-width) overflow-y-auto overscroll-contain rounded-control border border-input bg-card py-1 text-foreground shadow-sm transition-opacity duration-120 ease-out motion-reduce:transition-none starting:opacity-0"
+          class="max-h-(--available-height) w-max max-w-(--available-width) overflow-y-auto overscroll-contain rounded-control border border-input bg-card py-1 text-foreground shadow-xs transition-opacity duration-120 ease-out motion-reduce:transition-none starting:opacity-0"
         >
           <PopoverTitle class="sr-only">Map credits</PopoverTitle>
           <ul>

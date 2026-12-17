@@ -91,9 +91,9 @@
   <AlertDialogContent
     initialFocus={() => keepButton}
     {finalFocus}
-    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-2xl bg-card p-5 text-foreground shadow-xl backdrop:bg-overlay"
+    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-panel border border-input bg-card p-5 text-foreground shadow-md backdrop:bg-overlay"
   >
-    <AlertDialogTitle class="text-title font-bold [overflow-wrap:anywhere]"
+    <AlertDialogTitle class="text-title font-semibold [overflow-wrap:anywhere]"
       >{title}</AlertDialogTitle
     >
     {#if children}
@@ -105,7 +105,12 @@
         {/snippet}
       </AlertDialogDescription>
     {/if}
-    <p class={said && 'mt-3 text-base leading-snug font-medium'}>
+    <p
+      role={said ? 'status' : undefined}
+      class={said
+        ? 'pointer-events-none fixed top-2 right-4 left-4 z-30 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-control bg-inverse px-3 py-1.5 text-base leading-snug font-medium text-inverse-foreground shadow-sm'
+        : 'sr-only'}
+    >
       {said}
     </p>
     <div class="mt-5 flex flex-wrap gap-2">

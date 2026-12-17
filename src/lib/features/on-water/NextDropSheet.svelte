@@ -60,6 +60,8 @@
   let draft = $state<DetailsDraft>(emptyDraft());
   let openedKind = $state<Kind>('pot');
   let draftKind = $state<Kind>('pot');
+  let openedSuggestions = $state.raw<SetupChoices>({ baits: [], depths: [] });
+  let openedPrior = $state.raw<PrepSetup | null>(null);
   let asking = $state(false);
   let discarding = $state(false);
   const draftVersion = $derived({ ...draft, kind: draftKind });
@@ -78,13 +80,15 @@
       draft = { ...opened };
       openedKind = kind;
       draftKind = kind;
+      openedSuggestions = suggestions;
+      openedPrior = prior;
       asking = false;
     });
   });
 
   const pending = $derived({
     ...draft,
-    bait: savedBait(draft.bait, opened.bait, suggestions.baits)
+    bait: savedBait(draft.bait, opened.bait, openedSuggestions.baits)
   });
 
   const dirty = $derived(
@@ -188,11 +192,11 @@
     >{/snippet}
 
   <form id={FORM_ID} class="grid gap-4" onsubmit={save} novalidate>
-    <RepeatSetup bind:draft {prior} {heading} />
+    <RepeatSetup bind:draft prior={openedPrior} {heading} />
     {#key opened}
       <DetailsFields
         bind:draft
-        {suggestions}
+        suggestions={openedSuggestions}
         idPrefix={ID_PREFIX}
         hideLabel={coded}
         gear={coded ? undefined : kindPicker}

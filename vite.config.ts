@@ -13,11 +13,14 @@ const CLOUD = [
   { name: 'cloud-convex', test: /node_modules[\\/]convex[\\/]/ }
 ];
 const VIEWS =
-  /on-water[\\/](?:PastTrips|EndTripSheet|AccountSheet|MapFilterSheet)\.svelte$/;
+  /on-water[\\/](?:GearList|PastTrips|EndTripSheet|AccountSheet|MapFilterSheet|CrewSheet|JoinTripSheet)\.svelte$/;
+const SHARED_SESSION =
+  /(?:trip[\\/]shared-(?:reducer|store|types|runtime)\.ts|cloud-sync[\\/](?:shared-controller\.svelte|shared-transport|live-convex)\.ts|on-water[\\/]shared-actions\.ts)$/;
 
 const chunks = () => {
   const boot = new Set<string>();
   const views = new Set<string>();
+  const shared = new Set<string>();
   let cloudFiles: string[] = [];
 
   const plugin: Plugin = {
@@ -26,20 +29,30 @@ const chunks = () => {
       if (this.environment.name !== 'client') return;
       const ids = [...this.getModuleIds()];
       const entry = (id: string) => this.getModuleInfo(id)?.isEntry === true;
-      const reach = (starts: string[], into: Set<string>) => {
+      const reach = (
+        starts: string[],
+        into: Set<string>,
+        skip: (id: string) => boolean
+      ) => {
         const stack = [...starts];
         for (let id = stack.pop(); id !== undefined; id = stack.pop()) {
           const info = this.getModuleInfo(id);
-          if (!info || boot.has(id) || into.has(id)) continue;
+          if (!info || skip(id) || into.has(id)) continue;
           into.add(id);
           stack.push(...info.importedIds);
         }
       };
-      reach(ids.filter(entry), boot);
+      reach(ids.filter(entry), boot, (id) => SHARED_SESSION.test(id));
       for (const id of ids.filter(entry)) boot.delete(id);
       reach(
         ids.filter((id) => VIEWS.test(id)),
-        views
+        views,
+        (id) => boot.has(id) || SHARED_SESSION.test(id)
+      );
+      reach(
+        ids.filter((id) => SHARED_SESSION.test(id)),
+        shared,
+        (id) => boot.has(id) || views.has(id)
       );
     },
     generateBundle(_, bundle) {
@@ -66,7 +79,12 @@ const chunks = () => {
     groups: [
       ...CLOUD.map((group) => ({ ...group, priority: 3 })),
       { name: 'app', test: (id: string) => boot.has(id), priority: 2 },
-      { name: 'views', test: (id: string) => views.has(id), priority: 1 }
+      { name: 'views', test: (id: string) => views.has(id), priority: 1 },
+      {
+        name: 'shared-session',
+        test: (id: string) => shared.has(id),
+        priority: 1
+      }
     ]
   };
 };
@@ -84,15 +102,22 @@ const preloadPage = (base: Adapter): Adapter => ({
         join(builder.getClientDirectory(), '.vite', 'manifest.json'),
         'utf8'
       )
-    ) as Record<string, { file: string; name?: string }>;
-    const page = Object.values(manifest).find(({ name }) => name === 'nodes/2');
+    ) as Record<string, { file: string; name?: string; assets?: string[] }>;
+    const chunks = Object.values(manifest);
+    const page = chunks.find(({ name }) => name === 'nodes/2');
     if (!page) return;
+    const fonts = (chunks.find(({ name }) => name === 'app')?.assets ?? [])
+      .filter((asset) => /\/inter-[^/]*\.woff2$/.test(asset))
+      .map(
+        (asset) =>
+          `<link href="/${asset}" rel="preload" as="font" type="font/woff2" crossorigin>\n  `
+      );
     const shell = readFileSync(SHELL, 'utf8');
     writeFileSync(
       SHELL,
       shell.replace(
         '</head>',
-        `<link href="/${page.file}" rel="modulepreload">\n  </head>`
+        `${fonts.join('')}<link href="/${page.file}" rel="modulepreload">\n  </head>`
       )
     );
   }

@@ -10,6 +10,19 @@ const args = process.argv.slice(2);
 const buildsNext = !args.includes(skipNextBuild);
 const playwrightArgs = args.filter((arg) => arg !== skipNextBuild);
 
+const FORWARDED_ENV = [
+  'PUBLIC_CLERK_PUBLISHABLE_KEY',
+  'PUBLIC_CONVEX_URL',
+  'PUBLIC_GOOGLE_SIGN_IN',
+  'PUBLIC_FACEBOOK_SIGN_IN'
+] as const;
+
+const forwardedEnvArgs = () =>
+  FORWARDED_ENV.flatMap((name) => {
+    const value = process.env[name];
+    return value === undefined ? [] : ['--env', `${name}=${value}`];
+  });
+
 const test = (image: string) => {
   const build = run('bun', ['run', 'build']);
   if (build !== 0) return build;
@@ -26,6 +39,7 @@ const test = (image: string) => {
     'HOME=/tmp',
     '--env',
     'NPM_CONFIG_UPDATE_NOTIFIER=false',
+    ...forwardedEnvArgs(),
     '--volume',
     `${process.cwd()}:/work`,
     '--workdir',

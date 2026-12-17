@@ -1,0 +1,319 @@
+import { strict as assert } from 'node:assert';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, rmSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const TLA_VERSION = 'v1.7.4';
+const TLA_JAR_URL = `https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar`;
+const TLA_JAR_SHA256 =
+  '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88';
+const EXPECTED_TLC_BANNER = 'TLC2 Version 2.19';
+const DOCKER_IMAGE =
+  'eclipse-temurin:21-jre@sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b';
+const TIMEOUT_MS = 55_000;
+const JAR_RELATIVE_PATH = '.tools/tla2tools.jar';
+const SPEC_PATH = 'tla/KrabMultiplayer.tla';
+
+const LANES = ['protocol', 'rebase', 'accounts-switch', 'ending'] as const;
+type Lane = (typeof LANES)[number];
+
+type LaneResult = {
+  readonly lane: Lane;
+  readonly version: string;
+  readonly generated: number;
+  readonly distinct: number;
+  readonly depth: number;
+  readonly elapsedMs: number;
+};
+
+const sha256Hex = (bytes: Buffer): string =>
+  createHash('sha256').update(bytes).digest('hex');
+
+const isLane = (value: string): value is Lane =>
+  (LANES as readonly string[]).includes(value);
+
+const readFlag = (argv: readonly string[], flag: string): string | null => {
+  const idx = argv.indexOf(flag);
+  return idx === -1 ? null : (argv[idx + 1] ?? '');
+};
+
+const parseArgs = (
+  argv: readonly string[]
+): {
+  readonly lanes: readonly Lane[];
+  readonly reportDir: string | null;
+} => {
+  const laneArg = readFlag(argv, '--lane');
+  let lanes: readonly Lane[] = LANES;
+  if (laneArg !== null) {
+    assert.ok(
+      isLane(laneArg),
+      `Unknown --lane "${laneArg}". Expected one of: ${LANES.join(', ')}`
+    );
+    lanes = [laneArg];
+  }
+  const reportArg = readFlag(argv, '--report-dir');
+  if (reportArg !== null) {
+    assert.ok(
+      reportArg.trim() !== '',
+      'Expected a non-empty directory path after --report-dir'
+    );
+  }
+  return {
+    lanes,
+    reportDir: reportArg === null ? null : resolve(reportArg)
+  };
+};
+
+const ensurePinnedJar = async (repoRoot: string): Promise<string> => {
+  const jarPath = join(repoRoot, JAR_RELATIVE_PATH);
+  if (existsSync(jarPath)) {
+    const cached = await readFile(jarPath);
+    assert.ok(
+      sha256Hex(cached) === TLA_JAR_SHA256,
+      `Cached ${JAR_RELATIVE_PATH} SHA-256 mismatch`
+    );
+    return jarPath;
+  }
+  const response = await fetch(TLA_JAR_URL);
+  assert.ok(
+    response.ok,
+    `Failed to download tla2tools.jar (${String(response.status)})`
+  );
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.ok(
+    sha256Hex(bytes) === TLA_JAR_SHA256,
+    'Downloaded tla2tools.jar SHA-256 mismatch'
+  );
+  await mkdir(join(repoRoot, '.tools'), { recursive: true });
+  const pendingPath = `${jarPath}.${String(process.pid)}.pending`;
+  await writeFile(pendingPath, bytes, { mode: 0o644 });
+  await rename(pendingPath, jarPath);
+  return jarPath;
+};
+
+const isJava21Binary = (bin: string): boolean => {
+  const probe = spawnSync(bin, ['-version'], { encoding: 'utf8' });
+  if (probe.status !== 0) return false;
+  const text = `${probe.stdout}\n${probe.stderr}`;
+  const match = /version "(\d+)/.exec(text);
+  return match !== null && Number(match[1]) >= 21;
+};
+
+const resolveLocalJava21 = (): string | null => {
+  const envHomes = [
+    process.env.JAVA_HOME_21_X64,
+    process.env.JAVA_HOME_21_ARM64,
+    process.env.JAVA_HOME
+  ];
+  const candidates: string[] = [];
+  for (const home of envHomes) {
+    const trimmed = home?.trim();
+    if (trimmed) candidates.push(join(trimmed, 'bin', 'java'));
+  }
+  candidates.push('java');
+  for (const bin of candidates) {
+    if (bin !== 'java' && !existsSync(bin)) continue;
+    if (isJava21Binary(bin)) return bin;
+  }
+  return null;
+};
+
+const invokeTlc = (
+  repoRoot: string,
+  jarPath: string,
+  configRelPath: string,
+  localJavaBin: string | null,
+  metaDir: string
+): {
+  readonly status: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly timedOut: boolean;
+  readonly output: string;
+  readonly elapsedMs: number;
+} => {
+  const start = Date.now();
+  if (localJavaBin !== null) {
+    const res = spawnSync(
+      localJavaBin,
+      [
+        '-XX:+UseParallelGC',
+        '-Xmx1g',
+        '-cp',
+        jarPath,
+        'tlc2.TLC',
+        '-workers',
+        '1',
+        '-metadir',
+        metaDir,
+        '-config',
+        configRelPath,
+        SPEC_PATH
+      ],
+      {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        timeout: TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024
+      }
+    );
+    return {
+      status: res.status,
+      signal: res.signal,
+      timedOut: res.error?.message.includes('ETIMEDOUT') ?? false,
+      output: `${res.stdout}\n${res.stderr}`,
+      elapsedMs: Date.now() - start
+    };
+  }
+  const res = spawnSync(
+    'docker',
+    [
+      'run',
+      '--rm',
+      '--mount',
+      `type=bind,src=${repoRoot},dst=/work,readonly`,
+      '--tmpfs',
+      '/tlc-work',
+      '-w',
+      '/work',
+      DOCKER_IMAGE,
+      'java',
+      '-XX:+UseParallelGC',
+      '-Xmx1g',
+      '-cp',
+      `/work/${JAR_RELATIVE_PATH}`,
+      'tlc2.TLC',
+      '-workers',
+      '1',
+      '-metadir',
+      '/tlc-work',
+      '-config',
+      configRelPath,
+      SPEC_PATH
+    ],
+    {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024
+    }
+  );
+  return {
+    status: res.status,
+    signal: res.signal,
+    timedOut: res.error?.message.includes('ETIMEDOUT') ?? false,
+    output: `${res.stdout}\n${res.stderr}`,
+    elapsedMs: Date.now() - start
+  };
+};
+
+const parseTlcOutput = (
+  lane: Lane,
+  output: string,
+  elapsedMs: number
+): LaneResult => {
+  const versionMatch = /(TLC2 Version [^\r\n]+)/.exec(output);
+  assert.ok(
+    versionMatch !== null && versionMatch[1].includes(EXPECTED_TLC_BANNER),
+    `[${lane}] Expected banner "${EXPECTED_TLC_BANNER}" in TLC output`
+  );
+  assert.ok(
+    !/Running Random Simulation|Simulation mode/i.test(output),
+    `[${lane}] Simulation mode is forbidden; exhaustive BFS is required`
+  );
+  assert.ok(
+    output.includes('Model checking completed. No error has been found.'),
+    `[${lane}] TLC did not complete cleanly:\n${output}`
+  );
+  const statsMatch =
+    /(\d+) states generated,\s+(\d+) distinct states found,\s+(\d+) states left on queue\./.exec(
+      output
+    );
+  assert.ok(
+    statsMatch !== null,
+    `[${lane}] Missing TLC state count summary:\n${output}`
+  );
+  const generated = Number(statsMatch[1]);
+  const distinct = Number(statsMatch[2]);
+  const leftOnQueue = Number(statsMatch[3]);
+  assert.equal(
+    leftOnQueue,
+    0,
+    `[${lane}] TLC stopped with ${String(leftOnQueue)} states left on queue`
+  );
+  assert.ok(
+    distinct > 1,
+    `[${lane}] State graph is trivial (${String(distinct)} distinct states)`
+  );
+  const depthMatch =
+    /The depth of the complete state graph search is (\d+)\./.exec(output);
+  const depth = depthMatch ? Number(depthMatch[1]) : 0;
+  return {
+    lane,
+    version: versionMatch[1].trim(),
+    generated,
+    distinct,
+    depth,
+    elapsedMs
+  };
+};
+
+const repoRoot = resolve('.');
+const { lanes: selectedLanes, reportDir } = parseArgs(process.argv.slice(2));
+const jarPath = await ensurePinnedJar(repoRoot);
+const localJavaBin = resolveLocalJava21();
+const scratchDir = await mkdtemp(join(tmpdir(), 'krab-tla-check-'));
+process.on('exit', () => {
+  rmSync(scratchDir, { recursive: true, force: true });
+});
+
+if (reportDir !== null) {
+  await mkdir(reportDir, { recursive: true });
+}
+
+const backend =
+  localJavaBin !== null
+    ? `local Java 21+ (${localJavaBin})`
+    : `Docker (${DOCKER_IMAGE})`;
+console.log(`TLC backend: ${backend}`);
+
+const results: LaneResult[] = [];
+for (const lane of selectedLanes) {
+  const configRelPath = `tla/KrabMultiplayer.${lane}.cfg`;
+  const run = invokeTlc(
+    repoRoot,
+    jarPath,
+    configRelPath,
+    localJavaBin,
+    join(scratchDir, lane)
+  );
+  if (reportDir !== null) {
+    await writeFile(join(reportDir, `${lane}.log`), run.output, 'utf8');
+  }
+  assert.ok(
+    !run.timedOut,
+    `[${lane}] TLC exceeded ${String(TIMEOUT_MS / 1000)}s hard timeout`
+  );
+  assert.ok(
+    run.status === 0 && run.signal === null,
+    `[${lane}] TLC exited with status=${String(run.status)} signal=${String(run.signal)}\n${run.output}`
+  );
+  const parsed = parseTlcOutput(lane, run.output, run.elapsedMs);
+  results.push(parsed);
+  console.log(
+    `PASS [${parsed.lane}] ${String(parsed.generated)} generated, ${String(parsed.distinct)} distinct, depth ${String(parsed.depth)}, ${(parsed.elapsedMs / 1000).toFixed(2)}s (${parsed.version})`
+  );
+}
+
+if (reportDir !== null) {
+  await writeFile(
+    join(reportDir, 'summary.json'),
+    `${JSON.stringify({ backend, lanes: results }, null, 2)}\n`,
+    'utf8'
+  );
+}
+
+console.log(`All ${String(results.length)} TLA+ lanes verified cleanly.`);

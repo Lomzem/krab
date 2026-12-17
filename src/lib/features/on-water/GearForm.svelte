@@ -80,11 +80,18 @@
     void switchMode(before.length + text.length);
   };
 
-  const submit = (event: SubmitEvent) => {
+  const commitEntry = () => {
+    if (roster.shared) {
+      return slot
+        ? roster.renameShared(slot.item, name, kind, gear)
+        : roster.addManyShared(name, kind, gear);
+    }
+    return slot ? slot.rename(name, kind) : roster.addMany(name, kind, gear);
+  };
+
+  const submit = async (event: SubmitEvent) => {
     event.preventDefault();
-    const outcome = slot
-      ? slot.rename(name, kind)
-      : roster.addMany(name, kind, gear);
+    const outcome = await commitEntry();
     if (outcome === 'renamed' || outcome === 'added') {
       ondone(slot ? name.trim() : entry?.names[0]);
       return;
@@ -116,7 +123,7 @@
   novalidate
 >
   {#if slot}
-    <p class="text-control font-bold">{slot.item.code}</p>
+    <p class="text-control font-semibold">{slot.item.code}</p>
   {/if}
   <RadioGroup
     class="grid grid-cols-2 gap-1 rounded-control bg-muted p-0.5"
@@ -127,7 +134,7 @@
     {#each KINDS as option (option)}
       <Radio
         value={option}
-        class="{KIND_CHOICE} min-h-11 flex-wrap gap-x-1.5 rounded-md px-1 text-control {FOCUS}"
+        class="{KIND_CHOICE} min-h-11 flex-wrap gap-x-1.5 rounded-tag px-1 text-control {FOCUS}"
       >
         <GearIcon kind={option} size={18} />
         {KIND_NAMES[option]}

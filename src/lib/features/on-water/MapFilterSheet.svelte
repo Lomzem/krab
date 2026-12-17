@@ -37,7 +37,7 @@
   const choiceClass =
     'relative flex min-h-14 touch-manipulation items-center gap-3 bg-secondary px-3.5 py-2 text-base font-medium text-foreground has-data-checked:bg-accent has-data-checked:text-accent-foreground';
   const overlayClass = `peer absolute inset-0 size-full cursor-pointer ${FOCUS_INSET}`;
-  const dayChoiceClass = `relative flex min-h-12 cursor-pointer touch-manipulation items-center justify-center gap-1 rounded-lg px-2 text-center text-base font-medium text-muted-foreground data-checked:bg-primary data-checked:font-semibold data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground ${FOCUS_INSET} ${PRESS}`;
+  const dayChoiceClass = `relative flex min-h-12 cursor-pointer touch-manipulation items-center justify-center gap-1 rounded-tag px-2 text-center text-base font-medium text-muted-foreground data-checked:bg-primary data-checked:font-semibold data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground ${FOCUS_INSET} ${PRESS}`;
 </script>
 
 <Sheet {open} {onclose} {returnFocus}>
@@ -49,7 +49,7 @@
       >Also show</legend
     >
     <div
-      class="divide-y divide-border overflow-hidden rounded-xl border border-border"
+      class="divide-y divide-border overflow-hidden rounded-panel border border-border"
     >
       <div class={choiceClass}>
         <Checkbox
@@ -100,7 +100,7 @@
           aria-labelledby="{TITLE_ID}-time"
         />
         <span
-          class="pointer-events-none rounded bg-map-stone px-1.5 py-0.5 text-xs leading-tight font-semibold text-map-ink tabular-nums outline-1 outline-border"
+          class="pointer-events-none rounded-tag bg-map-stone px-1.5 py-0.5 text-xs leading-tight font-semibold text-map-ink tabular-nums outline-1 outline-border"
           aria-hidden="true">2 h 5 min</span
         >
         <span id="{TITLE_ID}-time" class="pointer-events-none flex-1"
@@ -120,7 +120,7 @@
         Days on this trip
       </p>
       <RadioGroup
-        class="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1 ring-1 ring-border/80 ring-inset"
+        class="grid grid-cols-3 gap-1 rounded-control bg-muted p-1 ring-1 ring-border/80 ring-inset"
         aria-labelledby="{TITLE_ID}-days"
         name="map-filter-days"
         bind:value={
@@ -144,7 +144,7 @@
 
 {#snippet check()}
   <span
-    class="pointer-events-none flex size-6 items-center justify-center rounded-md border-2 border-input bg-card text-transparent peer-data-checked:border-primary peer-data-checked:bg-primary peer-data-checked:text-primary-foreground"
+    class="pointer-events-none flex size-6 items-center justify-center rounded-tag border-2 border-input bg-card text-transparent peer-data-checked:border-primary peer-data-checked:bg-primary peer-data-checked:text-primary-foreground"
     aria-hidden="true"
   >
     <Icon name="check" size={16} />

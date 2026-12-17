@@ -2,7 +2,7 @@
   import { FOCUS, PRESS } from '#lib/shared/control-states.js';
 
   const BASE = [
-    'inline-flex touch-manipulation items-center justify-center gap-2 rounded-control py-2 font-semibold',
+    'inline-flex touch-manipulation items-center justify-center gap-2 rounded-control py-2',
     FOCUS,
     PRESS,
     'not-aria-disabled:active:brightness-90 disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-60',
@@ -15,13 +15,13 @@
   };
 
   const VARIANTS = {
-    action: 'bg-action text-action-foreground',
-    primary: 'bg-primary text-primary-foreground',
-    outline: 'bg-secondary text-secondary-foreground',
-    'accent-outline': 'bg-accent text-accent-foreground',
-    destructive: 'bg-destructive/10 text-destructive',
+    action: 'bg-action font-semibold text-action-foreground',
+    primary: 'bg-primary font-semibold text-primary-foreground',
+    outline: 'bg-secondary font-medium text-secondary-foreground',
+    'accent-outline': 'bg-accent font-medium text-accent-foreground',
+    destructive: 'bg-destructive/10 font-semibold text-destructive',
     'destructive-ghost':
-      'text-destructive not-aria-disabled:active:bg-destructive/10'
+      'font-medium text-destructive not-aria-disabled:active:bg-destructive/10'
   };
 
   export type UiButtonVariant = keyof typeof VARIANTS;

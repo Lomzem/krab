@@ -8,7 +8,7 @@
 </script>
 
 <section
-  class="flex min-h-16 items-center justify-center gap-2.5 rounded-xl border border-border bg-secondary compact:min-h-14"
+  class="flex min-h-16 items-center justify-center gap-2.5 rounded-control border border-border bg-secondary compact:min-h-14"
   aria-labelledby="saving-drop-title"
   aria-busy="true"
 >

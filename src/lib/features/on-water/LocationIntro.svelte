@@ -19,7 +19,7 @@
   </div>
   <UiButton
     variant="action"
-    class="min-h-16 grow basis-40 rounded-xl shadow-xs compact:min-h-14"
+    class="min-h-16 grow basis-40 rounded-control compact:min-h-14"
     onclick={onallow}>Turn on location</UiButton
   >
 </section>
