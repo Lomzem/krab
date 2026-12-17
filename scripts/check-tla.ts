@@ -35,15 +35,37 @@ const sha256Hex = (bytes: Buffer): string =>
 const isLane = (value: string): value is Lane =>
   (LANES as readonly string[]).includes(value);
 
-const parseSelectedLanes = (argv: readonly string[]): readonly Lane[] => {
-  const idx = argv.indexOf('--lane');
-  if (idx === -1) return LANES;
-  const candidate = argv[idx + 1] ?? '';
-  assert.ok(
-    isLane(candidate),
-    `Unknown --lane "${candidate}". Expected one of: ${LANES.join(', ')}`
-  );
-  return [candidate];
+const readFlag = (argv: readonly string[], flag: string): string | null => {
+  const idx = argv.indexOf(flag);
+  return idx === -1 ? null : (argv[idx + 1] ?? '');
+};
+
+const parseArgs = (
+  argv: readonly string[]
+): {
+  readonly lanes: readonly Lane[];
+  readonly reportDir: string | null;
+} => {
+  const laneArg = readFlag(argv, '--lane');
+  let lanes: readonly Lane[] = LANES;
+  if (laneArg !== null) {
+    assert.ok(
+      isLane(laneArg),
+      `Unknown --lane "${laneArg}". Expected one of: ${LANES.join(', ')}`
+    );
+    lanes = [laneArg];
+  }
+  const reportArg = readFlag(argv, '--report-dir');
+  if (reportArg !== null) {
+    assert.ok(
+      reportArg.trim() !== '',
+      'Expected a non-empty directory path after --report-dir'
+    );
+  }
+  return {
+    lanes,
+    reportDir: reportArg === null ? null : resolve(reportArg)
+  };
 };
 
 const ensurePinnedJar = async (repoRoot: string): Promise<string> => {
@@ -67,25 +89,45 @@ const ensurePinnedJar = async (repoRoot: string): Promise<string> => {
     'Downloaded tla2tools.jar SHA-256 mismatch'
   );
   await mkdir(join(repoRoot, '.tools'), { recursive: true });
-  const pendingPath = `${jarPath}.pending`;
+  const pendingPath = `${jarPath}.${String(process.pid)}.pending`;
   await writeFile(pendingPath, bytes, { mode: 0o644 });
   await rename(pendingPath, jarPath);
   return jarPath;
 };
 
-const hasLocalJava21 = (): boolean => {
-  const probe = spawnSync('java', ['-version'], { encoding: 'utf8' });
+const isJava21Binary = (bin: string): boolean => {
+  const probe = spawnSync(bin, ['-version'], { encoding: 'utf8' });
   if (probe.status !== 0) return false;
   const text = `${probe.stdout}\n${probe.stderr}`;
   const match = /version "(\d+)/.exec(text);
   return match !== null && Number(match[1]) >= 21;
 };
 
+const resolveLocalJava21 = (): string | null => {
+  const envHomes = [
+    process.env.JAVA_HOME_21_X64,
+    process.env.JAVA_HOME_21_ARM64,
+    process.env.JAVA_HOME
+  ];
+  const candidates: string[] = [];
+  for (const home of envHomes) {
+    const trimmed = home?.trim();
+    if (trimmed) candidates.push(join(trimmed, 'bin', 'java'));
+  }
+  candidates.push('java');
+  for (const bin of candidates) {
+    if (bin !== 'java' && !existsSync(bin)) continue;
+    if (isJava21Binary(bin)) return bin;
+  }
+  return null;
+};
+
 const invokeTlc = (
   repoRoot: string,
   jarPath: string,
   configRelPath: string,
-  useLocalJava: boolean
+  localJavaBin: string | null,
+  metaDir: string
 ): {
   readonly status: number | null;
   readonly signal: NodeJS.Signals | null;
@@ -94,10 +136,9 @@ const invokeTlc = (
   readonly elapsedMs: number;
 } => {
   const start = Date.now();
-  if (useLocalJava) {
-    const metaDir = join(tmpdir(), `krab-tlc-${String(Date.now())}`);
+  if (localJavaBin !== null) {
     const res = spawnSync(
-      'java',
+      localJavaBin,
       [
         '-XX:+UseParallelGC',
         '-Xmx1g',
@@ -119,7 +160,6 @@ const invokeTlc = (
         maxBuffer: 16 * 1024 * 1024
       }
     );
-    rmSync(metaDir, { recursive: true, force: true });
     return {
       status: res.status,
       signal: res.signal,
@@ -222,22 +262,37 @@ const parseTlcOutput = (
 };
 
 const repoRoot = resolve('.');
-const selectedLanes = parseSelectedLanes(process.argv.slice(2));
+const { lanes: selectedLanes, reportDir } = parseArgs(process.argv.slice(2));
 const jarPath = await ensurePinnedJar(repoRoot);
-const useLocalJava = hasLocalJava21();
+const localJavaBin = resolveLocalJava21();
 const scratchDir = await mkdtemp(join(tmpdir(), 'krab-tla-check-'));
 process.on('exit', () => {
   rmSync(scratchDir, { recursive: true, force: true });
 });
 
-console.log(
-  `TLC backend: ${useLocalJava ? 'local Java 21+' : `Docker (${DOCKER_IMAGE})`}`
-);
+if (reportDir !== null) {
+  await mkdir(reportDir, { recursive: true });
+}
+
+const backend =
+  localJavaBin !== null
+    ? `local Java 21+ (${localJavaBin})`
+    : `Docker (${DOCKER_IMAGE})`;
+console.log(`TLC backend: ${backend}`);
 
 const results: LaneResult[] = [];
 for (const lane of selectedLanes) {
   const configRelPath = `tla/KrabMultiplayer.${lane}.cfg`;
-  const run = invokeTlc(repoRoot, jarPath, configRelPath, useLocalJava);
+  const run = invokeTlc(
+    repoRoot,
+    jarPath,
+    configRelPath,
+    localJavaBin,
+    join(scratchDir, lane)
+  );
+  if (reportDir !== null) {
+    await writeFile(join(reportDir, `${lane}.log`), run.output, 'utf8');
+  }
   assert.ok(
     !run.timedOut,
     `[${lane}] TLC exceeded ${String(TIMEOUT_MS / 1000)}s hard timeout`
@@ -250,6 +305,14 @@ for (const lane of selectedLanes) {
   results.push(parsed);
   console.log(
     `PASS [${parsed.lane}] ${String(parsed.generated)} generated, ${String(parsed.distinct)} distinct, depth ${String(parsed.depth)}, ${(parsed.elapsedMs / 1000).toFixed(2)}s (${parsed.version})`
+  );
+}
+
+if (reportDir !== null) {
+  await writeFile(
+    join(reportDir, 'summary.json'),
+    `${JSON.stringify({ backend, lanes: results }, null, 2)}\n`,
+    'utf8'
   );
 }
 

@@ -922,6 +922,7 @@ const runScenario = async (
   const runBody = async (): Promise<ScenarioRunResult> => {
     const needsNoSandbox =
       process.env.CI === 'true' ||
+      existsSync('/.dockerenv') ||
       (typeof process.getuid === 'function' && process.getuid() === 0);
     const chromeArgs = [
       `--remote-debugging-port=${String(cdpPort)}`,

@@ -134,3 +134,52 @@ jobs:
         run: bun run build:next
       - name: Run browser tests
         run: bun run ${{ matrix.script }} --shard ${{ matrix.shard }}
+
+  formal:
+    name: test:formal ${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [protocol, rebase, accounts-switch, ending]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: package.json
+      - name: Run TLA+ model check
+        run: bun run test:tla -- --lane ${{ matrix.lane }}
+
+  properties:
+    name: test:properties ${{ matrix.scenario }}
+    env:
+      PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ matrix.scenario == 'shared-393' && 'pk_test_ZmljdGlvbmFsLWNyZXctNDIuY2xlcmsuYWNjb3VudHMuZGV2JA==' || '' }}
+      PUBLIC_CONVEX_URL: ${{ matrix.scenario == 'shared-393' && 'https://fictional-crew-42.convex.cloud' || '' }}
+      PUBLIC_GOOGLE_SIGN_IN: ${{ matrix.scenario == 'shared-393' && 'true' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    container:
+      image: mcr.microsoft.com/playwright:v1.64.1-noble
+      options: --ipc=host
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [solo-320, solo-393, shared-393]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up Bun
+        run: npm install --global --no-fund --no-audit "$(node -p "require('./package.json').packageManager")"
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build static site
+        run: bun run build
+      - name: Run Bombadil UI property tests
+        run: bun run test:properties -- --scenario ${{ matrix.scenario }} --duration 30s --trace-dir /tmp/bombadil-traces
