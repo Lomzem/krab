@@ -758,8 +758,6 @@ const runPartnerEdit = async (
   }
 ): Promise<void> => {
   await partnerPage.getByRole('tab', { name: 'Gear', exact: true }).click();
-  const showUpdates = partnerPage.getByRole('button', { name: 'Show updates' });
-  if (await showUpdates.isVisible()) await showUpdates.click();
   await partnerPage
     .getByRole('main')
     .getByRole('button')

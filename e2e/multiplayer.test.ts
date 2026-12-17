@@ -122,17 +122,6 @@ const hasDropInSession = (
   sessionId: string
 ) => relay.rowsOf('sharedDrops').some((row) => row['sessionId'] === sessionId);
 
-const flushUpdatesIfShown = async (page: Page) => {
-  const updates = page.getByRole('button', { name: 'Show updates' });
-  if (await updates.isVisible()) await updates.click();
-};
-
-const waitAndFlushUpdates = async (page: Page) => {
-  const updates = page.getByRole('button', { name: 'Show updates' });
-  await expect(updates).toBeVisible();
-  await updates.click();
-};
-
 type SharedPair = {
   readonly relay: ReturnType<typeof createConvexRelay>;
   readonly hostContext: BrowserContext;
@@ -352,13 +341,12 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
   await expect(hostNextSheet).toBeHidden();
   await expect(hostPage.getByRole('main')).toContainText('R10');
 
-  await expect(
-    crewPage.getByRole('button', { name: 'Show updates' })
-  ).toBeVisible();
-  await crewPage.getByRole('button', { name: 'Show updates' }).click();
   await expect(crewPage.getByRole('main')).toContainText('R10');
   await expect(crewPage.getByRole('main')).toContainText('Squid');
   await expect(crewPage.getByRole('main')).toContainText('45 ft');
+  await expect(
+    crewPage.getByRole('button', { name: 'Show updates' })
+  ).toHaveCount(0);
 
   await tabOf(crewPage, 'Map').click();
   await crewPage.getByRole('button', { name: 'Drop R10' }).click();
@@ -372,7 +360,6 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
   ).toBeVisible();
 
   await tabOf(crewPage, 'Gear').click();
-  await flushUpdatesIfShown(crewPage);
   await clickGearRow(crewPage, 'R10');
   const crewSheet = crewPage.getByRole('dialog');
   await crewSheet.getByRole('button', { name: 'Collect' }).click();
@@ -400,14 +387,14 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
   await hostSheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(hostSheet).toBeHidden();
 
-  await waitAndFlushUpdates(crewPage);
+  await expect(crewPage.getByRole('main')).toContainText('Chicken');
   await clickGearRow(crewPage, 'R2');
   const crewPot = crewPage.getByRole('dialog');
   await crewPot.getByLabel('Depth').fill('60');
   await crewPot.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(crewPot).toBeHidden();
 
-  await waitAndFlushUpdates(hostPage);
+  await expect(hostPage.getByRole('main')).toContainText('60 ft');
   await clickGearRow(hostPage, 'R2');
   await expect(
     hostPage.getByRole('dialog').getByRole('combobox', { name: 'Bait' })
@@ -468,12 +455,14 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await expect(crewDialog(crewPage)).toContainText('Edit reapplied');
   await closeSheet(crewDialog(crewPage));
 
-  await waitAndFlushUpdates(hostPage);
-  await clickGearRow(hostPage, 'Pot 1');
-  await expect(hostPage.getByRole('dialog').getByLabel('Notes')).toHaveValue(
-    'Crew note'
-  );
-  await closeSheet(hostPage.getByRole('dialog'));
+  await expect(async () => {
+    await clickGearRow(hostPage, 'Pot 1');
+    const dialog = hostPage.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    const notes = await dialog.getByLabel('Notes').inputValue();
+    await closeSheet(dialog);
+    expect(notes).toBe('Crew note');
+  }).toPass({ timeout: 10_000 });
 
   crewHandle.setOffline(true);
   await crewContext.setOffline(true);
@@ -532,7 +521,7 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await closeSheet(crewDialog(crewPage));
 
   await tabOf(crewPage, 'Gear').click();
-  await flushUpdatesIfShown(crewPage);
+  await expect(crewPage.getByRole('main')).toContainText('Sardine');
   await clickGearRow(crewPage, 'Pot 2');
   await expect(
     crewPage.getByRole('dialog').getByRole('combobox', { name: 'Bait' })
@@ -546,7 +535,6 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await expect(hostPage.getByRole('dialog')).toBeHidden();
   await expect(crewPage.getByRole('dialog')).toBeHidden();
 
-  await flushUpdatesIfShown(crewPage);
   await clickGearRow(crewPage, 'Pot 1');
   const dirtySheet = crewPage.getByRole('dialog');
   await fillNotes(dirtySheet, 'Keep my draft');
@@ -570,7 +558,6 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await hostPage.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(hostPage)).toContainText('Pot 3 dropped');
 
-  await waitAndFlushUpdates(crewPage);
   await expect(crewPage.getByRole('main')).toContainText('Pot 3');
   await clickGearRow(crewPage, 'Pot 3');
   await crewPage
@@ -818,19 +805,16 @@ test('passes WCAG 2.2 AA, focus trap, and responsive geometry on CrewSheet, Join
   await hostPage.getByRole('button', { name: 'Add gear' }).click();
   await hostPage.getByLabel('Gear name').fill('B1');
   await hostPage.getByRole('button', { name: 'Add pot', exact: true }).click();
-  const updates = crewPage.getByRole('button', { name: 'Show updates' });
-  await expect(updates).toBeVisible();
+  await expect(crewPage.getByRole('main')).toContainText('B1');
+  await expect(
+    crewPage.getByRole('button', { name: 'Show updates' })
+  ).toHaveCount(0);
   const overflow320 = await crewPage.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth
   );
   expect(overflow320).toBe(false);
   const crewBox = await crewButton(crewPage).boundingBox();
-  const updatesBox = await updates.boundingBox();
   expect(crewBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-  expect(updatesBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-  expect((crewBox?.x ?? 0) + (crewBox?.width ?? 0)).toBeLessThanOrEqual(
-    (updatesBox?.x ?? 0) + 1
-  );
 
   await hostPage.setViewportSize({ width: 852, height: 300 });
   await tabOf(hostPage, 'Map').click();
@@ -960,7 +944,6 @@ test('guards concurrent crew roster rename with opening revision and handles rem
     .click();
   await closeSheet(crewDialog(crewPage));
 
-  await flushUpdatesIfShown(crewPage);
   await crewPage.getByRole('button', { name: /^M2\b/ }).first().click();
   const cleanNext = crewPage.getByRole('dialog', { name: 'M2' });
   await expect(cleanNext).toBeVisible();
@@ -975,7 +958,6 @@ test('guards concurrent crew roster rename with opening revision and handles rem
   await expect(hostRemoveM2).toBeHidden();
   await expect(cleanNext).toBeHidden();
 
-  await flushUpdatesIfShown(crewPage);
   await crewPage.getByRole('button', { name: /^M3\b/ }).first().click();
   const dirtyNext = crewPage.getByRole('dialog', { name: 'M3' });
   await expect(dirtyNext).toBeVisible();

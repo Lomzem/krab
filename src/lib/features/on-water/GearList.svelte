@@ -27,6 +27,7 @@
   import GearForm from './GearForm.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
+  import { modalOpen } from './modal.svelte';
   import ListTotal from './ListTotal.svelte';
   import GearListRow from './GearListRow.svelte';
   import type {
@@ -56,8 +57,6 @@
     crewStatus = 'idle',
     conflictCount = 0,
     recoveryCount = 0,
-    remoteTick = 0,
-    localTick = 0,
     onshare,
     onjoin,
     oncrew,
@@ -86,8 +85,6 @@
     crewStatus?: SharedStatus;
     conflictCount?: number;
     recoveryCount?: number;
-    remoteTick?: number;
-    localTick?: number;
     onshare?: () => void;
     onjoin?: () => void;
     oncrew?: () => void;
@@ -98,86 +95,193 @@
     heading?: HTMLHeadingElement;
   } = $props();
 
-  const sharedFingerprint = (
-    nextGear: ActiveGear | null,
-    nextBoard: GearBoard
-  ): string => {
-    const inWater = (nextGear?.inWater ?? []).map(
-      ({ drop, gear: g }) =>
-        `${drop.id}|${g.id}|${g.code ?? ''}|${g.kind}|${String(g.number)}|${drop.label}|${drop.bait}|${String(drop.depthFt ?? '')}|${drop.notes}|${String(drop.liftedAt ?? '')}`
-    );
-    const done = (nextGear?.collected ?? []).map(
-      ({ drop, gear: g }) =>
-        `${drop.id}|${g.id}|${g.code ?? ''}|${g.kind}|${String(g.number)}|${drop.label}|${drop.bait}|${String(drop.depthFt ?? '')}|${drop.notes}|${String(drop.collectedAt ?? '')}|${JSON.stringify(drop.catch)}`
-    );
-    const avail = nextBoard.available.map(
-      ({ item }) => `${item.gearId ?? ''}|${item.code}|${item.kind}`
-    );
-    return `${inWater.join(';')}#${done.join(';')}#${avail.join(';')}`;
+  const POINTER_HOLD_MS = 1000;
+
+  type ScrollCandidate = {
+    readonly el: HTMLElement;
+    readonly top: number;
+  };
+  type ScrollAnchor = {
+    readonly main: HTMLElement;
+    readonly candidates: readonly ScrollCandidate[];
   };
 
-  let shownGear = $state.raw<ActiveGear | null>(untrack(() => gear));
-  let shownBoard = $state.raw<GearBoard>(untrack(() => board));
-  let shownFp = untrack(() => sharedFingerprint(gear, board));
-  let shownRemoteTick = untrack(() => remoteTick);
-  let shownLocalTick = untrack(() => localTick);
-  let wasActive = untrack(() => active);
-  let wasShared = untrack(() => sharedActive);
-  let hasBuffered = $state(false);
+  let panel = $state<HTMLDivElement>();
+  let latestGear = untrack(() => gear);
+  let latestBoard = untrack(() => board);
+  let frozenGear = $state.raw<ActiveGear | null>(untrack(() => gear));
+  let frozenBoard = $state.raw<GearBoard>(untrack(() => board));
+  let wasHolding = false;
+  let pointerHeld = $state(false);
+  let pointerReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let pointerReleaseFrame = 0;
+  const covered = $derived(modalOpen());
+  const holding = $derived(sharedActive && active && (pointerHeld || covered));
 
   $effect.pre(() => {
     const nextGear = gear;
     const nextBoard = board;
-    const nextActive = active;
-    const nextShared = sharedActive;
-    const nextRemote = remoteTick;
-    const nextLocal = localTick;
+    const nextHolding = holding;
     untrack(() => {
-      const entering = (nextActive && !wasActive) || nextShared !== wasShared;
-      wasActive = nextActive;
-      wasShared = nextShared;
-      const nextFp = sharedFingerprint(nextGear, nextBoard);
-      if (!nextActive || !nextShared || entering) {
-        shownGear = nextGear;
-        shownBoard = nextBoard;
-        shownFp = nextFp;
-        shownRemoteTick = nextRemote;
-        shownLocalTick = nextLocal;
-        hasBuffered = false;
-        return;
+      if (nextHolding && !wasHolding) {
+        frozenGear = latestGear;
+        frozenBoard = latestBoard;
       }
-      if (nextLocal !== shownLocalTick) {
-        shownGear = nextGear;
-        shownBoard = nextBoard;
-        shownFp = nextFp;
-        shownRemoteTick = nextRemote;
-        shownLocalTick = nextLocal;
-        hasBuffered = false;
-        return;
-      }
-      if (nextFp !== shownFp || nextRemote !== shownRemoteTick) {
-        if (nextFp !== shownFp) hasBuffered = true;
-        else shownRemoteTick = nextRemote;
-        return;
-      }
-      if (!hasBuffered) {
-        shownGear = nextGear;
-        shownBoard = nextBoard;
+      wasHolding = nextHolding;
+      if (!nextHolding) {
+        latestGear = nextGear;
+        latestBoard = nextBoard;
       }
     });
   });
 
-  const flushUpdates = () => {
-    shownGear = gear;
-    shownBoard = board;
-    shownFp = sharedFingerprint(gear, board);
-    shownRemoteTick = remoteTick;
-    shownLocalTick = localTick;
-    hasBuffered = false;
+  const liveGear = $derived(holding ? frozenGear : gear);
+  const liveBoard = $derived(holding ? frozenBoard : board);
+
+  const stopPointerHold = () => {
+    clearTimeout(pointerReleaseTimer);
+    pointerReleaseTimer = undefined;
+    cancelAnimationFrame(pointerReleaseFrame);
+    pointerReleaseFrame = 0;
+    pointerHeld = false;
   };
 
-  const viewGear = $derived(sharedActive && active ? shownGear : gear);
-  const viewBoard = $derived(sharedActive && active ? shownBoard : board);
+  const releaseAfterClick = () => {
+    if (!pointerHeld) return;
+    clearTimeout(pointerReleaseTimer);
+    pointerReleaseTimer = undefined;
+    cancelAnimationFrame(pointerReleaseFrame);
+    pointerReleaseFrame = requestAnimationFrame(() => {
+      pointerReleaseFrame = 0;
+      pointerHeld = false;
+    });
+  };
+
+  const watchPointerHold: Attachment<HTMLElement> = (panelNode) => {
+    const onDown = (event: PointerEvent) => {
+      if (!sharedActive) return;
+      if (!(event.target instanceof Element) || !event.target.closest('li'))
+        return;
+      cancelAnimationFrame(pointerReleaseFrame);
+      pointerReleaseFrame = 0;
+      clearTimeout(pointerReleaseTimer);
+      frozenGear = gear;
+      frozenBoard = board;
+      pointerHeld = true;
+      pointerReleaseTimer = setTimeout(stopPointerHold, POINTER_HOLD_MS);
+    };
+    panelNode.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointerup', releaseAfterClick, true);
+    window.addEventListener('pointercancel', stopPointerHold, true);
+    window.addEventListener('blur', stopPointerHold);
+    return () => {
+      panelNode.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointerup', releaseAfterClick, true);
+      window.removeEventListener('pointercancel', stopPointerHold, true);
+      window.removeEventListener('blur', stopPointerHold);
+      stopPointerHold();
+    };
+  };
+
+  const captureScrollAnchor = (container: HTMLElement): ScrollAnchor | null => {
+    const main = container.closest('main');
+    if (!main || main.scrollTop <= 0) return null;
+    const bounds = main.getBoundingClientRect();
+    const rows = [...container.querySelectorAll<HTMLElement>('li')];
+    if (rows.length === 0) return null;
+    const candidates: ScrollCandidate[] = [];
+    const activeRow = document.activeElement?.closest('li');
+    const focused =
+      activeRow instanceof HTMLElement && container.contains(activeRow)
+        ? activeRow
+        : null;
+    if (focused) {
+      const rect = focused.getBoundingClientRect();
+      if (
+        rect.height > 0 &&
+        rect.bottom > bounds.top &&
+        rect.top < bounds.bottom
+      ) {
+        candidates.push({ el: focused, top: rect.top });
+      }
+    }
+    const partial: ScrollCandidate[] = [];
+    for (const row of rows) {
+      if (row === focused && candidates.length > 0) continue;
+      const rect = row.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5) {
+        candidates.push({ el: row, top: rect.top });
+      } else if (rect.bottom > bounds.top && rect.top < bounds.bottom) {
+        partial.push({ el: row, top: rect.top });
+      }
+    }
+    candidates.push(...partial);
+    return candidates.length > 0 ? { main, candidates } : null;
+  };
+
+  let scrollAnchor: ScrollAnchor | null = null;
+
+  const watchScrollAnchor: Attachment<HTMLElement> = (panelNode) => {
+    const main = panelNode.closest('main');
+    const refresh = () => {
+      scrollAnchor = captureScrollAnchor(panelNode);
+    };
+    refresh();
+    main?.addEventListener('scroll', refresh, { passive: true });
+    panelNode.addEventListener('focusin', refresh, true);
+    return () => {
+      main?.removeEventListener('scroll', refresh);
+      panelNode.removeEventListener('focusin', refresh, true);
+      scrollAnchor = null;
+    };
+  };
+
+  $effect.pre(() => {
+    const nextActive = active;
+    const trackedGear = liveGear;
+    const trackedBoard = liveBoard;
+    if (!nextActive || (trackedGear === null && !trackedBoard.configured)) {
+      scrollAnchor = null;
+      return;
+    }
+    untrack(() => {
+      if (panel && scrollAnchor === null) {
+        scrollAnchor = captureScrollAnchor(panel);
+      }
+    });
+  });
+
+  const applyScrollAnchor = (pending: ScrollAnchor) => {
+    if (pending.main.scrollTop <= 0) return;
+    for (const candidate of pending.candidates) {
+      if (!candidate.el.isConnected) continue;
+      const rect = candidate.el.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      const delta = rect.top - candidate.top;
+      if (Math.abs(delta) >= 0.25) pending.main.scrollTop += delta;
+      return;
+    }
+  };
+
+  $effect(() => {
+    const isActive = active;
+    const trackedGear = liveGear;
+    const trackedBoard = liveBoard;
+    if (!isActive || (trackedGear === null && !trackedBoard.configured)) return;
+    untrack(() => {
+      if (scrollAnchor) applyScrollAnchor(scrollAnchor);
+      scrollAnchor = panel ? captureScrollAnchor(panel) : null;
+    });
+  });
+
+  $effect(() => {
+    const uiKey = `${filter}|${search ?? ''}|${String(adding)}|${String(collectedExpanded)}`;
+    if (!uiKey) return;
+    untrack(() => {
+      scrollAnchor = panel ? captureScrollAnchor(panel) : null;
+    });
+  });
 
   const crewIcon = $derived(
     crewStatus === 'offline' || crewStatus === 'error'
@@ -200,12 +304,12 @@
     return `${base}, offline`;
   });
 
-  const collected = $derived(viewGear?.collected ?? []);
+  const collected = $derived(liveGear?.collected ?? []);
   const ready = $derived(
-    viewBoard.available.filter((slot) => slot.state === 'ready').length
+    liveBoard.available.filter((slot) => slot.state === 'ready').length
   );
-  const available = $derived(viewBoard.available.length - ready);
-  const empty = $derived(!viewBoard.configured && !viewGear);
+  const available = $derived(liveBoard.available.length - ready);
+  const empty = $derived(!liveBoard.configured && !liveGear);
   let adding = $state(false);
   let names = $state('');
   let multiple = $state(false);
@@ -220,34 +324,34 @@
     {
       value: 'all',
       label: 'All',
-      count: viewBoard.slots.length + viewBoard.extraInWater.length
+      count: liveBoard.slots.length + liveBoard.extraInWater.length
     },
     { value: 'available', label: 'Available', count: available },
     { value: 'ready', label: 'Ready', count: ready },
     {
       value: 'in-water',
       label: 'In water',
-      count: viewGear?.inWater.length ?? 0
+      count: liveGear?.inWater.length ?? 0
     }
   ] as const);
   const matches = (name: string) =>
     !search || gearCodeKey(name).includes(gearCodeKey(search));
   const aboard = $derived(
     filter === 'all'
-      ? (viewGear?.aboard
+      ? (liveGear?.aboard
           .filter((row) => matches(row.name))
           .toSorted(compareGearRows) ?? [])
       : []
   );
   const slots = $derived(
-    viewBoard.slots.filter(
+    liveBoard.slots.filter(
       (slot) =>
         (filter === 'all' || slot.state === filter) && matches(slot.item.code)
     )
   );
   const extras = $derived(
     filter === 'all' || filter === 'in-water'
-      ? viewBoard.extraInWater
+      ? liveBoard.extraInWater
           .filter((row) => matches(row.name))
           .toSorted(compareGearRows)
       : []
@@ -268,15 +372,15 @@
   );
   const collectedByDay = $derived(dayGroups(shownCollected));
   const searchable = $derived(
-    viewBoard.configured
-      ? viewBoard.slots.length >= 8
-      : viewBoard.extraInWater.length +
-          (viewGear?.aboard.length ?? 0) +
+    liveBoard.configured
+      ? liveBoard.slots.length >= 8
+      : liveBoard.extraInWater.length +
+          (liveGear?.aboard.length ?? 0) +
           collected.length >=
           10
   );
   const nothingMatches = $derived(
-    (viewBoard.configured || Boolean(search)) &&
+    (liveBoard.configured || Boolean(search)) &&
       slots.length === 0 &&
       extras.length === 0 &&
       aboard.length === 0 &&
@@ -377,7 +481,7 @@
   };
 
   export const clearEmptyFilters = () => {
-    if (!viewBoard.configured) {
+    if (!liveBoard.configured) {
       search = null;
       filter = 'all';
     }
@@ -498,7 +602,7 @@
       kind={slot.item.kind}
       name={slot.item.code}
       state={slot.state}
-      next={viewBoard.selected === slot.item}
+      next={liveBoard.selected === slot.item}
       onopen={(opener) => {
         onprepare(slot.item, opener);
       }}
@@ -553,7 +657,10 @@
 
 {#if active}
   <div
+    bind:this={panel}
     {@attach fitKeyboard}
+    {@attach watchPointerHold}
+    {@attach watchScrollAnchor}
     class="@container mx-auto w-full max-w-2xl px-3 pt-3 pb-8 sm:px-5 sm:pt-6"
   >
     <header class="flex flex-wrap items-center justify-between gap-2">
@@ -621,14 +728,6 @@
               ></span>
             {/if}
           </UiButton>
-          {#if hasBuffered}
-            <UiButton
-              size="compact"
-              variant="accent-outline"
-              class="ml-auto shrink-0"
-              onclick={flushUpdates}>Show updates</UiButton
-            >
-          {/if}
         {:else}
           <UiButton
             attach={attachShareButton}
@@ -690,7 +789,7 @@
       >
         <GearForm
           {roster}
-          gear={viewGear}
+          gear={liveGear}
           bind:name={names}
           bind:multiple
           bind:kind
@@ -699,18 +798,18 @@
       </div>
     {/if}
     {#if !empty}
-      {#if viewGear}
+      {#if liveGear}
         <div class="my-2 flex flex-wrap items-center gap-2">
-          {#if !viewBoard.configured}
+          {#if !liveBoard.configured}
             <ListTotal
-              count={viewGear.inWater.length}
+              count={liveGear.inWater.length}
               label="in the water"
-              spoken={viewGear.counts.inWater}
+              spoken={liveGear.counts.inWater}
             />
             <ListTotal
-              count={viewGear.collectedCount}
+              count={liveGear.collectedCount}
               label="collected"
-              spoken={viewGear.counts.collected}
+              spoken={liveGear.counts.collected}
             />
           {/if}
           {#if !sharedActive || isHost}
@@ -738,7 +837,7 @@
           autocomplete="off"
         />
       {/if}
-      {#if viewBoard.configured}
+      {#if liveBoard.configured}
         <div
           role="group"
           aria-label="Gear status"
@@ -772,32 +871,32 @@
       {/if}
       {#if slots.length}
         <ul aria-label="My gear" class={listClass}>
-          {#each slots as slot (slot.item.code)}
+          {#each slots as slot (slot.item.gearId ?? gearCodeKey(slot.item.code))}
             {@render boardRow(slot)}
           {/each}
         </ul>
       {/if}
       {#if extras.length > 0}
         <div
-          role={viewBoard.configured ? 'region' : undefined}
-          aria-labelledby={viewBoard.configured
+          role={liveBoard.configured ? 'region' : undefined}
+          aria-labelledby={liveBoard.configured
             ? 'other-in-water-title'
             : undefined}
         >
-          {#if viewBoard.configured}
+          {#if liveBoard.configured}
             <h2 id="other-in-water-title" class="mt-6 {groupClass}">
               Other in water
             </h2>
           {/if}
           {#each inWaterByDay as group (group.day.number)}
-            {@const id = `${viewBoard.configured ? 'extra-' : ''}day-${String(group.day.number)}-title`}
+            {@const id = `${liveBoard.configured ? 'extra-' : ''}day-${String(group.day.number)}-title`}
             <section
-              aria-labelledby={viewBoard.configured
+              aria-labelledby={liveBoard.configured
                 ? `other-in-water-title ${id}`
                 : id}
               class="mt-4"
             >
-              {#if viewBoard.configured}
+              {#if liveBoard.configured}
                 <h3
                   {id}
                   class="mb-2 text-sm font-semibold text-muted-foreground"
@@ -851,7 +950,7 @@
         <section aria-labelledby="collected-title" class="mt-6">
           <h2 id="collected-title" class={groupClass}>
             Collected
-            {#if viewBoard.configured}<span
+            {#if liveBoard.configured}<span
                 class="text-muted-foreground tabular-nums"
                 aria-hidden="true">{collected.length}</span
               >{/if}

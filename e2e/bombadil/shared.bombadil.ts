@@ -415,9 +415,6 @@ const sharedScreenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
     if (snap.crewAlertAttr !== null && snap.targets.crewButton) {
       return [[26, clickOf(snap.targets.crewButton)]];
     }
-    if (snap.targets.showUpdates) {
-      return [[24, clickOf(snap.targets.showUpdates)]];
-    }
     if (snap.activeTab !== 'Gear') {
       const gearTab = snap.targets.tabs.find((t) => t.label === 'Gear');
       if (gearTab) return [[24, clickOf(gearTab)]];
@@ -425,9 +422,6 @@ const sharedScreenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
   }
   if (snap.crewAlertAttr !== null && snap.targets.crewButton) {
     choices.push([20, clickOf(snap.targets.crewButton)]);
-  }
-  if (snap.targets.showUpdates) {
-    choices.push([10, clickOf(snap.targets.showUpdates)]);
   }
   if (!progress.undoPartnerTested) {
     if (snap.hasUndoButton) {

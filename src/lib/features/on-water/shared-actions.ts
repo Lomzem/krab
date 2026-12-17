@@ -43,7 +43,6 @@ export type SharedOnWaterHost = {
   readonly positions: PositionSource;
   readonly roster: GearRoster;
   readonly next: NextDrop;
-  readonly bumpLocalTick: () => void;
   readonly trackSaving: <T>(ids: string[], run: () => Promise<T>) => Promise<T>;
   readonly setEnding: (value: boolean) => void;
   readonly clearUnsaved: () => void;
@@ -218,10 +217,7 @@ export const createSharedOnWaterActions = (
     opId?: string
   ): Promise<Result.Result<string, 'not-active' | 'storage'>> => {
     if (!shared.active) return Result.fail('not-active');
-    host.bumpLocalTick();
-    const res = await shared.enqueueSharedOp(op, opId);
-    if (Result.isSuccess(res)) host.bumpLocalTick();
-    return res;
+    return shared.enqueueSharedOp(op, opId);
   };
 
   host.roster.setSharedBridge({

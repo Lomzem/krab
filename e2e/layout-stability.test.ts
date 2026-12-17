@@ -520,7 +520,46 @@ const runCrewRemoteStability = async (
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await expect(page.getByRole('main')).toContainText('Pot 3');
   await resetLayout(page);
-  const gearReport = await withPermit(page, async () => {
+  const sameHeightReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+      sessionId,
+      membershipGen: 1,
+      ops: [
+        {
+          opId: 'op_remote_same_height_edit',
+          op: {
+            type: 'editDrop',
+            dropId: 'drop_1',
+            patch: { bait: 'Herring', depthFt: 50 },
+            baseFieldRevs: { bait: 0, depthFt: 0 }
+          }
+        }
+      ]
+    });
+    await expect(page.getByRole('main')).toContainText('Herring · 50 ft');
+    await settleLayout(page);
+  });
+  steady(sameHeightReport, 'remote same-height edit on Gear');
+
+  const pot1Row = page
+    .getByRole('main')
+    .getByRole('button')
+    .filter({ hasText: 'Pot 1' })
+    .first();
+  await pot1Row.focus();
+  await expect(pot1Row).toBeFocused();
+  const chromeBoxes = async () => {
+    const targets = [
+      page.getByRole('heading', { name: 'Gear', exact: true }),
+      page.getByRole('button', { name: /^Crew 2/ }),
+      page.getByRole('tablist', { name: 'Screens' }),
+      page.getByRole('button', { name: /^Account/ })
+    ];
+    return Promise.all(targets.map((locator) => locator.boundingBox()));
+  };
+  const chromeBefore = await chromeBoxes();
+  await resetLayout(page);
+  const insertReport = await withPermit(page, async () => {
     await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
       sessionId,
       membershipGen: 1,
@@ -552,15 +591,26 @@ const runCrewRemoteStability = async (
         }
       ]
     });
+    await expect(page.getByRole('main')).toContainText('Net 1');
+    await expect(page.getByRole('main')).toContainText('Z1');
     await expect(
       page.getByRole('button', { name: 'Show updates' })
-    ).toBeVisible();
+    ).toHaveCount(0);
     await settleLayout(page);
   });
-  steady(gearReport, 'remote structural updates buffered on Gear');
-  await page.getByRole('button', { name: 'Show updates' }).click();
-  await expect(page.getByRole('main')).toContainText('Net 1');
-  await expect(page.getByRole('main')).toContainText('Z1');
+  expect(
+    insertReport.focusLosses,
+    'live remote inserts preserve focus'
+  ).toEqual([]);
+  await expect(pot1Row).toBeFocused();
+  const chromeAfter = await chromeBoxes();
+  expect(chromeAfter, 'fixed chrome stays steady on live inserts').toEqual(
+    chromeBefore
+  );
+  const chromeShifts = insertReport.shifts.filter(({ label }) =>
+    /^(h1|button "Crew 2|button\[tab\]|button "Account)/.test(label)
+  );
+  expect(chromeShifts, 'no tracked shifts on fixed chrome').toEqual([]);
 
   await page
     .getByRole('main')
@@ -787,6 +837,153 @@ const runHostEndTripStability = async (
   steady(endReport, 'remote drop on open EndTripSheet');
 };
 
+const runScrolledListAnchoring = async (
+  viewport: (typeof VIEWPORTS)[number],
+  context: BrowserContext,
+  page: Page
+) => {
+  await page.setViewportSize(viewport);
+  const relay = createConvexRelay();
+  const { sessionId, code } = await seedSharedSession(relay);
+  const rosterOps = Array.from({ length: 16 }, (_, index) => {
+    const label = `M${String(index + 1).padStart(2, '0')}`;
+    return {
+      opId: `op_seed_roster_${label}`,
+      op: {
+        type: 'upsertRosterGear' as const,
+        gearId: `gear_${label}`,
+        code: label,
+        kind: 'pot' as const
+      }
+    };
+  });
+  await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+    sessionId,
+    membershipGen: 1,
+    ops: rosterOps
+  });
+  await relay.attachContext(context, [CREW_USER], {
+    initialSignedIn: CREW_USER.userId,
+    routeTiles: false
+  });
+
+  await observeLayout(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('krab.location-explained', 'yes');
+  });
+  await page.goto(`/?join=${code}`);
+  const joinSheet = page.getByRole('dialog', { name: 'Join trip' });
+  await expect(joinSheet).toBeVisible();
+  await joinSheet.getByRole('button', { name: 'Join trip' }).click();
+  await expect(joinSheet).toBeHidden();
+  await expect(
+    page.getByRole('button', { name: 'Crew 2, live' })
+  ).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await expect(page.getByRole('main')).toContainText('M16');
+
+  const beforeAnchor = await page.evaluate(() => {
+    const main = document.querySelector('main');
+    if (!main) return null;
+    main.scrollTop = 260;
+    const bounds = main.getBoundingClientRect();
+    for (const row of main.querySelectorAll<HTMLElement>('li')) {
+      const rect = row.getBoundingClientRect();
+      if (rect.top >= bounds.top && rect.bottom <= bounds.bottom) {
+        const button = row.querySelector<HTMLElement>('[data-roster-code]');
+        const codeText = button?.dataset.rosterCode ?? null;
+        if (codeText) {
+          return {
+            code: codeText,
+            top: rect.top,
+            scrollTop: main.scrollTop
+          };
+        }
+      }
+    }
+    return null;
+  });
+  expect(beforeAnchor).not.toBeNull();
+  const anchorCode = beforeAnchor?.code ?? '';
+  const anchorTop = beforeAnchor?.top ?? 0;
+  const scrollBefore = beforeAnchor?.scrollTop ?? 0;
+  expect(scrollBefore).toBeGreaterThan(0);
+
+  await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+    sessionId,
+    membershipGen: 1,
+    ops: ['A01', 'A02', 'A03', 'A04'].map((label) => ({
+      opId: `op_remote_above_${label}`,
+      op: {
+        type: 'upsertRosterGear' as const,
+        gearId: `gear_${label}`,
+        code: label,
+        kind: 'pot' as const
+      }
+    }))
+  });
+  await expect(page.getByRole('main')).toContainText('A04');
+  await settleLayout(page);
+
+  const afterAnchor = await page.evaluate((targetCode) => {
+    const main = document.querySelector('main');
+    const button = main?.querySelector<HTMLElement>(
+      `[data-roster-code="${CSS.escape(targetCode)}"]`
+    );
+    const row = button?.closest('li');
+    if (!main || !row) return null;
+    return {
+      top: row.getBoundingClientRect().top,
+      scrollTop: main.scrollTop
+    };
+  }, anchorCode);
+  expect(afterAnchor).not.toBeNull();
+  expect(
+    Math.abs((afterAnchor?.top ?? 0) - anchorTop),
+    'scrolled anchor row viewport y stays within 1 px'
+  ).toBeLessThanOrEqual(1);
+  expect(afterAnchor?.scrollTop ?? 0).toBeGreaterThan(scrollBefore + 100);
+
+  await page.evaluate(() => {
+    const main = document.querySelector('main');
+    if (main) main.scrollTop = 0;
+  });
+  const m01Row = page
+    .getByRole('list', { name: 'My gear' })
+    .getByRole('button', { name: /^A01\b/ });
+  await expect(m01Row).toBeVisible();
+  const boxBeforeHold = await m01Row.boundingBox();
+  expect(boxBeforeHold).not.toBeNull();
+  await page.mouse.move(
+    (boxBeforeHold?.x ?? 0) + (boxBeforeHold?.width ?? 0) / 2,
+    (boxBeforeHold?.y ?? 0) + (boxBeforeHold?.height ?? 0) / 2
+  );
+  await page.mouse.down();
+  await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+    sessionId,
+    membershipGen: 1,
+    ops: [
+      {
+        opId: 'op_remote_during_hold',
+        op: {
+          type: 'upsertRosterGear',
+          gearId: 'gear_A00',
+          code: 'A00',
+          kind: 'pot'
+        }
+      }
+    ]
+  });
+  await pause(250);
+  await expect(page.getByRole('main')).not.toContainText('A00');
+  const boxDuringHold = await m01Row.boundingBox();
+  expect(boxDuringHold?.y).toBe(boxBeforeHold?.y);
+  await page.mouse.move(1, 1);
+  await page.mouse.up();
+  await expect(page.getByRole('main')).toContainText('A00');
+};
+
 test.describe('multiplayer remote layout stability', () => {
   test.skip(
     process.env.PUBLIC_CONVEX_URL !== CONVEX_ORIGIN,
@@ -806,4 +1003,9 @@ test.describe('multiplayer remote layout stability', () => {
       page
     }) => runHostEndTripStability(viewport, context, page));
   }
+
+  test('scrolled Gear list anchors the surviving visible row within 1 px and holds remote inserts while a pointer presses a row', ({
+    context,
+    page
+  }) => runScrolledListAnchoring(VIEWPORTS[0], context, page));
 });

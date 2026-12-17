@@ -476,7 +476,7 @@
     }
   });
 
-  $effect(() => {
+  $effect.pre(() => {
     water.syncSharedRoster();
   });
 
@@ -1097,8 +1097,6 @@
           crewStatus={shared?.status ?? 'idle'}
           conflictCount={shared?.conflicts.length ?? 0}
           recoveryCount={shared?.recovery.length ?? 0}
-          remoteTick={shared?.remoteTick ?? 0}
-          localTick={water.localTick}
           onshare={requestShareTrip}
           onjoin={requestJoinTrip}
           oncrew={() => {
