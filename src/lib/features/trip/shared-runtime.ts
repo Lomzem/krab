@@ -7,13 +7,10 @@ import { findDrop, gearName, type DropCommand } from './rules';
 import {
   applySharedOp,
   buildConfirmedState,
-  entityKeysOf,
-  estimateSessionBytes,
   isValidCatch,
   projectSharedTrip,
   replaySharedState,
-  soakEndedAtOf,
-  stripSharedArchiveTrip
+  soakEndedAtOf
 } from './shared-reducer';
 import { sharedTripStore, type SharedTripStore } from './shared-store';
 import {
@@ -226,14 +223,9 @@ export type SharedTripRuntime = {
   readonly isSharedMember: typeof isSharedMember;
   readonly isSharedRemoteOp: typeof isSharedRemoteOp;
   readonly isSharedSnapshotOk: typeof isSharedSnapshotOk;
-  readonly applySharedOp: typeof applySharedOp;
   readonly buildConfirmedState: typeof buildConfirmedState;
-  readonly entityKeysOf: typeof entityKeysOf;
-  readonly estimateSessionBytes: typeof estimateSessionBytes;
   readonly isValidCatch: typeof isValidCatch;
-  readonly projectSharedTrip: typeof projectSharedTrip;
   readonly replaySharedState: typeof replaySharedState;
-  readonly stripSharedArchiveTrip: typeof stripSharedArchiveTrip;
   readonly placeInShared: typeof placeInShared;
   readonly projectActive: typeof projectActive;
   readonly createSharedStore: (storage: TripStorage) => SharedTripStore;
@@ -247,14 +239,9 @@ export const sharedTripRuntime: SharedTripRuntime = {
   isSharedMember,
   isSharedRemoteOp,
   isSharedSnapshotOk,
-  applySharedOp,
   buildConfirmedState,
-  entityKeysOf,
-  estimateSessionBytes,
   isValidCatch,
-  projectSharedTrip,
   replaySharedState,
-  stripSharedArchiveTrip,
   placeInShared,
   projectActive,
   createSharedStore: sharedTripStore

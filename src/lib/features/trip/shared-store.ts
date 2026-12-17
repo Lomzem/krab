@@ -56,7 +56,6 @@ export type InstallSnapshotParams = {
   readonly deleteSoloTripId?: string | null;
   readonly endSoloTripId?: string | null;
   readonly endSoloAt?: number;
-  readonly preserveOutbox?: boolean;
   readonly clearPendingTransition?: boolean;
   readonly sourceDropIds?: readonly string[];
   readonly now?: number;
@@ -562,7 +561,10 @@ const preservedOutbox = (
   }
   const confirmedOpIds = new Set<string>();
   for (const drop of Object.values(confirmed.drops)) {
-    if (drop) confirmedOpIds.add(drop.createdOpId);
+    if (!drop) continue;
+    confirmedOpIds.add(drop.createdOpId);
+    if (drop.lastRetrievalOpId) confirmedOpIds.add(drop.lastRetrievalOpId);
+    if (drop.lastMoveOpId) confirmedOpIds.add(drop.lastMoveOpId);
   }
   return shared.outbox.filter((entry) => {
     if (entry.owner !== owner || entry.sessionId !== session.sessionId)
@@ -589,8 +591,9 @@ const isRollback = (
 ): boolean =>
   shared.owner === params.owner &&
   shared.session?.sessionId === params.session.sessionId &&
-  params.confirmed.rev <
-    Math.max(shared.session.rev, shared.confirmed?.rev ?? 0);
+  (params.confirmed.rev <
+    Math.max(shared.session.rev, shared.confirmed?.rev ?? 0) ||
+    params.session.membershipGen < shared.session.membershipGen);
 
 const nextTransition = (
   shared: SharedLocalState,
@@ -616,6 +619,7 @@ const displacedSessionForInstall = (
   readonly conflicts: readonly SharedConflict[];
   readonly recovery: readonly SharedRecoveryItem[];
   readonly ownedArchives: Readonly<Record<string, readonly string[]>>;
+  readonly clearedProvisionalId: string | null;
 } => {
   let ownedArchives = shared.ownedArchives;
   const put: Trip[] = [];
@@ -672,24 +676,34 @@ const displacedSessionForInstall = (
   const targetFinalized = (shared.archivedByOwner[params.owner] ?? []).includes(
     params.session.sessionId
   );
-  if (params.session.endedAt === null && !targetFinalized) {
-    const provisionalId = archiveTripIdFor(
-      params.session.sessionId,
-      params.owner
-    );
-    if ((ownedArchives[params.owner] ?? []).includes(provisionalId)) {
-      if (trips.some((trip) => trip.id === provisionalId)) {
-        remove.push(provisionalId);
-      }
-      ownedArchives = withoutOwnerValue(
-        ownedArchives,
-        params.owner,
-        provisionalId
-      );
+  const removedProvisionalId =
+    params.session.endedAt === null && !targetFinalized
+      ? archiveTripIdFor(params.session.sessionId, params.owner)
+      : null;
+  let clearedProvisionalId: string | null = null;
+  if (
+    removedProvisionalId !== null &&
+    (ownedArchives[params.owner] ?? []).includes(removedProvisionalId)
+  ) {
+    if (trips.some((trip) => trip.id === removedProvisionalId)) {
+      remove.push(removedProvisionalId);
     }
+    ownedArchives = withoutOwnerValue(
+      ownedArchives,
+      params.owner,
+      removedProvisionalId
+    );
+    clearedProvisionalId = removedProvisionalId;
   }
 
-  return { put, remove, conflicts, recovery, ownedArchives };
+  return {
+    put,
+    remove,
+    conflicts,
+    recovery,
+    ownedArchives,
+    clearedProvisionalId
+  };
 };
 
 const soloSyncForInstall = (
@@ -928,14 +942,23 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
       }
       const solo = soloSyncForInstall(trips, sync, params);
       const displaced = displacedSessionForInstall(trips, shared, params);
-      const preserved = params.preserveOutbox
-        ? preservedOutbox(
-            shared,
-            params.owner,
-            params.session,
-            params.confirmed
-          )
-        : [];
+      let nextSync = solo.nextSync;
+      if (
+        displaced.clearedProvisionalId !== null &&
+        sync.owner === params.owner &&
+        displaced.clearedProvisionalId in (nextSync ?? sync).pending
+      ) {
+        nextSync = removePendingKey(
+          nextSync ?? sync,
+          displaced.clearedProvisionalId
+        );
+      }
+      const preserved = preservedOutbox(
+        shared,
+        params.owner,
+        params.session,
+        params.confirmed
+      );
       const gen = params.session.membershipGen;
       const stale = preserved.filter((entry) => isStaleGen(entry, gen));
       const quarantined = stale.map((entry) =>
@@ -965,7 +988,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
       return Result.succeed({
         put: [...solo.put, ...displaced.put],
         remove: [...new Set([...solo.remove, ...displaced.remove])],
-        ...(solo.nextSync !== undefined ? { sync: solo.nextSync } : {}),
+        ...(nextSync !== undefined ? { sync: nextSync } : {}),
         shared: next,
         notifyQueued: solo.notifyQueued,
         result: next
@@ -1191,11 +1214,13 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
           tripId,
           params.endedAt
         );
-        archivedByOwner = withOwnerList(
-          archivedByOwner,
-          params.owner,
-          params.sessionId
-        );
+        if (params.reason !== 'left') {
+          archivedByOwner = withOwnerList(
+            archivedByOwner,
+            params.owner,
+            params.sessionId
+          );
+        }
         if (archiveTrip.drops.length > 0) {
           put.push(archiveTrip);
           archivedTripId = tripId;

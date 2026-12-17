@@ -1853,3 +1853,245 @@ it('retries outbox drain without an unhandled rejection when Web Locks rejects',
 
   disconnect();
 });
+
+const pastDropIds = async (
+  book: TripBook,
+  tripId: string
+): Promise<readonly string[] | undefined> => {
+  const trips = await run(book.trips());
+  const found = trips.past.find((trip) => trip.id === tripId);
+  return found?.drops.map((drop) => drop.id);
+};
+
+it('preserves same-owner same-session outbox entries when a delayed join snapshot installs', async () => {
+  const host = createDevice(server, timers, 'host');
+  await host.controller.createSession();
+  const code = host.controller.session?.inviteCode ?? '';
+
+  const crew = createDevice(server, timers, 'crew');
+  const queueOfflineDropFromSecondTab = async () => {
+    const tab = createDevice(server, timers, 'crew', { idb: crew.idb });
+    await tab.controller.syncNow();
+    await vi.waitFor(() => {
+      expect(tab.controller.status).toBe('live');
+    });
+    tab.net.setOffline(true);
+    await tab.controller.enqueueSharedOp(placeOp('d-race', 'g-race'));
+    const before = await run(tab.book.shared.read());
+    expect(before.outbox).toHaveLength(1);
+    tab.disconnect();
+  };
+  crew.net.setOnSnapshotPage(queueOfflineDropFromSecondTab);
+
+  expect((await crew.controller.joinSession({ code })).kind).toBe('ok');
+  const afterInstall = await run(crew.book.trips());
+  expect(afterInstall.active?.drops.map((drop) => drop.id)).toContain('d-race');
+
+  await crew.controller.syncNow();
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(1);
+    expect(crew.controller.session?.rev).toBe(1);
+    expect(crew.controller.pendingCount).toBe(0);
+  });
+  expect(
+    (await run(host.book.trips())).active?.drops.map((drop) => drop.id)
+  ).toContain('d-race');
+
+  crew.disconnect();
+  host.disconnect();
+});
+
+it('resumes finalization on restart after durable ended state, both online and across transient final pull failure', async () => {
+  const host = createDevice(server, timers, 'host');
+  await host.controller.createSession();
+  const sessionId = host.controller.session?.sessionId ?? '';
+  const code = host.controller.session?.inviteCode ?? '';
+  await host.controller.enqueueSharedOp(placeOp('d1', 'g1'));
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(1);
+  });
+
+  const crew = createDevice(server, timers, 'crew');
+  await crew.controller.joinSession({ code });
+  await vi.waitFor(() => {
+    expect(crew.controller.session?.rev).toBe(1);
+  });
+  crew.disconnect();
+
+  await host.controller.enqueueSharedOp(placeOp('d2', 'g2'));
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(2);
+  });
+  host.disconnect();
+
+  const endAt = T0 + 3_000;
+  await server.call(endSession, 'host', {
+    sessionId,
+    opId: 'finish-durable',
+    endedAt: endAt
+  });
+  const hostPage = await server.call<PullOpsResponse>(pullOps, 'host', {
+    sessionId,
+    afterRev: 2
+  });
+  expect(hostPage.kind).toBe('ok');
+  if (hostPage.kind === 'ok') {
+    await run(
+      host.book.shared.applyRemoteOps({
+        owner: 'host',
+        sessionId,
+        ops: hostPage.ops
+      })
+    );
+  }
+  expect((await run(host.book.shared.read())).session?.endedAt).toBe(endAt);
+
+  const restartedHost = createDevice(server, timers, 'host', { idb: host.idb });
+  await restartedHost.controller.syncNow();
+  const hostArchiveId = archiveTripIdFor(sessionId, 'host');
+  await vi.waitFor(async () => {
+    expect(await pastDropIds(restartedHost.book, hostArchiveId)).toEqual([
+      'd1',
+      'd2'
+    ]);
+  });
+  expect(restartedHost.controller.session).toBeNull();
+  restartedHost.disconnect();
+
+  await run(
+    crew.book.shared.updateHeadMeta({
+      owner: 'crew',
+      sessionId,
+      patch: { endedAt: endAt }
+    })
+  );
+  const restartedCrew = createDevice(server, timers, 'crew', { idb: crew.idb });
+  restartedCrew.net.setFailPulls(true);
+  await restartedCrew.controller.syncNow();
+  expect((await run(restartedCrew.book.trips())).past).toEqual([]);
+
+  restartedCrew.net.setFailPulls(false);
+  timers.advance(2_000);
+  const crewArchiveId = archiveTripIdFor(sessionId, 'crew');
+  await vi.waitFor(async () => {
+    expect(await pastDropIds(restartedCrew.book, crewArchiveId)).toEqual([
+      'd1',
+      'd2'
+    ]);
+  });
+  expect(restartedCrew.controller.session).toBeNull();
+  restartedCrew.disconnect();
+});
+
+it('keeps leave archives provisional so leaving, rejoining, and ending preserves all drops without duplicates', async () => {
+  const host = createDevice(server, timers, 'host');
+  const crew = createDevice(server, timers, 'crew');
+  await host.controller.createSession();
+  const sessionId = host.controller.session?.sessionId ?? '';
+  const code = host.controller.session?.inviteCode ?? '';
+  await host.controller.enqueueSharedOp(placeOp('d1', 'g1'));
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(1);
+  });
+
+  await crew.controller.joinSession({ code });
+  await vi.waitFor(() => {
+    expect(crew.controller.session?.rev).toBe(1);
+  });
+  await crew.controller.leaveSession();
+  await vi.waitFor(() => {
+    expect(crew.controller.session).toBeNull();
+  });
+
+  const archiveId = archiveTripIdFor(sessionId, 'crew');
+  const afterLeave = await run(crew.book.trips());
+  expect(afterLeave.past.map((trip) => trip.id)).toEqual([archiveId]);
+  expect(afterLeave.past[0]?.drops.map((drop) => drop.id)).toEqual(['d1']);
+
+  await crew.controller.joinSession({ code });
+  await vi.waitFor(() => {
+    expect(crew.controller.status).toBe('live');
+  });
+  expect((await run(crew.book.trips())).past).toEqual([]);
+  expect((await run(crew.book.sync.readSyncState())).missing).toBe(0);
+
+  await host.controller.enqueueSharedOp(placeOp('d2', 'g2'));
+  await vi.waitFor(() => {
+    expect(crew.controller.session?.rev).toBe(2);
+  });
+
+  await host.controller.endSession();
+  await vi.waitFor(() => {
+    expect(crew.controller.session).toBeNull();
+  });
+  await vi.waitFor(async () => {
+    expect(await pastDropIds(crew.book, archiveId)).toEqual(['d1', 'd2']);
+  });
+  expect((await run(crew.book.trips())).past.map((trip) => trip.id)).toEqual([
+    archiveId
+  ]);
+  expect((await run(crew.book.shared.read())).archivedByOwner.crew).toContain(
+    sessionId
+  );
+
+  host.disconnect();
+  crew.disconnect();
+});
+
+it('routes unexpected #flushUnderLock defects through exponential backoff instead of 250ms lock retries', async () => {
+  const idb = new IDBFactory();
+  const book = tripBook({
+    idb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  const auth = createFakeAuth('defect-host', true);
+  const net = server.createTransport();
+  let applyAttempts = 0;
+  const wrappedTransport: SharedTransport = {
+    ...net.transport,
+    applyOps: (args) =>
+      Effect.suspend(() => {
+        applyAttempts += 1;
+        if (applyAttempts === 1) return Effect.die('unexpected-flush-defect');
+        return net.transport.applyOps(args);
+      })
+  };
+  const controller = new SharedSessionController({
+    store: book.shared,
+    transport: wrappedTransport,
+    auth: auth.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0
+  });
+  const disconnect = controller.connect();
+
+  await controller.createSession();
+  await vi.waitFor(() => {
+    expect(controller.status).toBe('live');
+  });
+  await controller.enqueueSharedOp(placeOp('d-defect', 'g-defect'));
+  await vi.waitFor(() => {
+    expect(applyAttempts).toBe(1);
+    expect(controller.status).toBe('reconnecting');
+  });
+
+  timers.advance(300);
+  await Promise.resolve();
+  expect(applyAttempts).toBe(1);
+
+  timers.advance(300);
+  await vi.waitFor(() => {
+    expect(applyAttempts).toBe(2);
+    expect(controller.session?.rev).toBe(1);
+    expect(controller.pendingCount).toBe(0);
+  });
+
+  disconnect();
+});

@@ -1222,8 +1222,7 @@ it('rejects snapshot rev rollback and quarantines stale-generation outbox ops wi
     book.shared.installSnapshot({
       owner: 'userA',
       session: sessionMeta('s-gen'),
-      confirmed: buildConfirmedState(snapshotSession('s-gen'), [], []),
-      preserveOutbox: true
+      confirmed: buildConfirmedState(snapshotSession('s-gen'), [], [])
     })
   );
   expect(rolledBack.confirmed?.rev).toBe(2);
@@ -1245,7 +1244,6 @@ it('rejects snapshot rev rollback and quarantines stale-generation outbox ops wi
         gear,
         drops
       ),
-      preserveOutbox: true,
       now: T0 + 6_000
     })
   );
@@ -1557,4 +1555,120 @@ it('preserves prior owner unsent outbox, unresolved conflicts, and last-known ar
   expect((await run(book.trips())).past.map((trip) => trip.id)).toEqual([
     archiveIdA
   ]);
+});
+
+it('preserves same-owner outbox unconditionally on snapshot install, rejects membershipGen rollback, and keeps left archives provisional and idempotent', async () => {
+  const idb = new IDBFactory();
+  const { book } = makeBook(idb, { owner: 'userA' });
+  await run(book.sync.resetSyncState('userA'));
+
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-b1', { rev: 0, membershipGen: 2 }),
+      confirmed: buildConfirmedState(
+        snapshotSession('s-b1', { rev: 0, membershipGen: 2 }),
+        [],
+        []
+      )
+    })
+  );
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userA',
+      sessionId: 's-b1',
+      membershipGen: 2,
+      opId: 'pending-drop',
+      op: placeDropOp('d-pending', 'g-pending'),
+      createdAt: T0 + 1_000
+    })
+  );
+
+  const afterSameGen = await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-b1', { rev: 0, membershipGen: 2 }),
+      confirmed: buildConfirmedState(
+        snapshotSession('s-b1', { rev: 0, membershipGen: 2 }),
+        [],
+        []
+      )
+    })
+  );
+  expect(afterSameGen.outbox.map((entry) => entry.opId)).toEqual([
+    'pending-drop'
+  ]);
+
+  const afterGenRollback = await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-b1', { rev: 0, membershipGen: 1 }),
+      confirmed: buildConfirmedState(
+        snapshotSession('s-b1', { rev: 0, membershipGen: 1 }),
+        [],
+        []
+      )
+    })
+  );
+  expect(afterGenRollback.session?.membershipGen).toBe(2);
+  expect(afterGenRollback.outbox.map((entry) => entry.opId)).toEqual([
+    'pending-drop'
+  ]);
+  expect(afterGenRollback.recovery).toEqual([]);
+
+  await run(
+    book.shared.applyRemoteOps({
+      owner: 'userA',
+      sessionId: 's-b1',
+      ops: [
+        {
+          rev: 1,
+          opId: 'pending-drop',
+          actorId: 'userA',
+          op: placeDropOp('d-pending', 'g-pending')
+        }
+      ]
+    })
+  );
+
+  const left1 = await run(
+    book.shared.finalizeSession({
+      owner: 'userA',
+      sessionId: 's-b1',
+      reason: 'left',
+      endedAt: T0 + 2_000
+    })
+  );
+  const archiveId = archiveTripIdFor('s-b1', 'userA');
+  expect(left1.archivedTripId).toBe(archiveId);
+  expect(left1.state.archivedByOwner.userA).toBeUndefined();
+  expect(left1.state.ownedArchives.userA).toEqual([archiveId]);
+
+  const left2 = await run(
+    book.shared.finalizeSession({
+      owner: 'userA',
+      sessionId: 's-b1',
+      reason: 'left',
+      endedAt: T0 + 2_500
+    })
+  );
+  expect(left2.archivedTripId).toBeNull();
+  expect((await run(book.trips())).past.map((trip) => trip.id)).toEqual([
+    archiveId
+  ]);
+
+  const rejoined = await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-b1', { rev: 1, membershipGen: 3 }),
+      confirmed: buildConfirmedState(
+        snapshotSession('s-b1', { rev: 1, membershipGen: 3 }),
+        [],
+        []
+      )
+    })
+  );
+  expect(rejoined.ownedArchives.userA).toBeUndefined();
+  expect((await run(book.trips())).past).toEqual([]);
+  expect((await run(book.sync.readSyncState())).missing).toBe(0);
 });

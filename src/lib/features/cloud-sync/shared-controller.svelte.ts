@@ -829,6 +829,24 @@ export class SharedSessionController {
     this.#syncFromStore(installed.success);
     this.clearPendingJoin();
     if (args.endSoloTripId) this.#deps.onSoloSyncNeeded?.();
+    const installedEndedAt =
+      installed.success.confirmed?.endedAt ??
+      installed.success.session?.endedAt ??
+      null;
+    if (installedEndedAt !== null) {
+      await this.#finalizeAndDetach(
+        userId,
+        res.sessionId,
+        'ended',
+        installedEndedAt,
+        true
+      );
+      return {
+        kind: 'ok',
+        sessionId: res.sessionId,
+        alreadyMember: res.alreadyMember
+      };
+    }
     await this.#attachLiveSession(userId, res.sessionId);
     return {
       kind: 'ok',
@@ -1292,11 +1310,21 @@ export class SharedSessionController {
       state = await this.#recoverPendingTransition(userId, state);
     }
 
-    if (
-      state.owner === userId &&
-      state.session !== null &&
-      state.session.endedAt === null
-    ) {
+    if (state.owner === userId && state.session !== null) {
+      const endedAt = state.confirmed?.endedAt ?? state.session.endedAt;
+      if (endedAt !== null) {
+        const ended = await this.#finishEnded({
+          userId,
+          sessionId: state.session.sessionId,
+          endedAt,
+          targetRev: null,
+          remote: true
+        });
+        if (ended.kind !== 'pending') {
+          await this.#adoptServerSession(userId, state.session.sessionId);
+        }
+        return;
+      }
       await this.#attachLiveSession(userId, state.session.sessionId);
       void this.#requestDrain();
       return;
@@ -1462,7 +1490,6 @@ export class SharedSessionController {
         owner: userId,
         session: metaFromSnapshot(page.session, 1),
         confirmed: page.confirmed,
-        preserveOutbox: true,
         clearPendingTransition: true,
         now: this.#now()
       })
@@ -1817,11 +1844,15 @@ export class SharedSessionController {
       this.#handleFlushError(failure);
       return { kind: 'pending', failure };
     }
+    const resolvedEndedAt =
+      Result.isSuccess(local) && local.success.confirmed?.endedAt !== null
+        ? (local.success.confirmed?.endedAt ?? ending.endedAt)
+        : ending.endedAt;
     const archivedTripId = await this.#finalizeAndDetach(
       ending.userId,
       ending.sessionId,
       'ended',
-      ending.endedAt,
+      resolvedEndedAt,
       ending.remote
     );
     return { kind: 'finalized', archivedTripId };
@@ -1862,31 +1893,73 @@ export class SharedSessionController {
         Result.isFailure(loaded) ||
         loaded.success.owner !== userId ||
         loaded.success.session === null ||
-        loaded.success.session.endedAt !== null ||
         loaded.success.confirmed === null
       ) {
         return;
       }
+      const persistedEndedAt =
+        loaded.success.confirmed.endedAt ?? loaded.success.session.endedAt;
+      if (persistedEndedAt !== null) {
+        const ended = await this.#finishEnded({
+          userId,
+          sessionId: loaded.success.session.sessionId,
+          endedAt: persistedEndedAt,
+          targetRev: null,
+          remote: true
+        });
+        if (ended.kind !== 'pending') {
+          await this.#adoptServerSession(
+            userId,
+            loaded.success.session.sessionId
+          );
+        }
+        return;
+      }
       const sessionId = loaded.success.session.sessionId;
-      const lockName = `krab-shared-sync-${sessionId}`;
-      const locked = await Promise.resolve()
-        .then(() =>
-          this.#requestLock(lockName, () =>
-            this.#flushUnderLock(gen, userId, sessionId)
-          )
-        )
-        .then(
-          (shouldContinue) => ({ ok: true as const, shouldContinue }),
-          () => ({ ok: false as const })
-        );
-      if (!locked.ok) {
+      const locked = await this.#runLockedFlush(gen, userId, sessionId);
+      if (locked.kind === 'lock-failed') {
         if (this.#sessionGen === gen) this.#scheduleRetry(250);
+        return;
+      }
+      if (locked.kind === 'flush-failed') {
+        if (this.#sessionGen === gen) {
+          this.#handleFlushError(syncFailed('failed'));
+        }
         return;
       }
       if (locked.shouldContinue && this.#sessionGen === gen) {
         this.#drainAgain = true;
       }
     }
+  }
+
+  #runLockedFlush(
+    gen: number,
+    userId: string,
+    sessionId: string
+  ): Promise<
+    | { readonly kind: 'ok'; readonly shouldContinue: boolean }
+    | { readonly kind: 'lock-failed' }
+    | { readonly kind: 'flush-failed' }
+  > {
+    const lockName = `krab-shared-sync-${sessionId}`;
+    let entered = false;
+    const runFlush = () => {
+      entered = true;
+      return this.#flushUnderLock(gen, userId, sessionId).then(
+        (shouldContinue) => ({ kind: 'ok' as const, shouldContinue }),
+        () => ({ kind: 'flush-failed' as const })
+      );
+    };
+    return Promise.resolve()
+      .then(() => this.#requestLock(lockName, runFlush))
+      .then(
+        (outcome) => outcome,
+        () =>
+          entered
+            ? { kind: 'flush-failed' as const }
+            : { kind: 'lock-failed' as const }
+      );
   }
 
   async #flushUnderLock(
