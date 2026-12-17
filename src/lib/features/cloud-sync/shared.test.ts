@@ -423,6 +423,10 @@ const createDevice = (
   let soloSyncCalls = 0;
   const undoChanged: string[] = [];
   const renumbered: { opId: string; dropId: string; number: number }[] = [];
+  const remoteEvents: {
+    readonly kind: string;
+    readonly owner: string | null;
+  }[] = [];
   const lockCalls: string[] = [];
   const controller = new SharedSessionController({
     store: book.shared,
@@ -443,6 +447,9 @@ const createDevice = (
     },
     onRenumbered: (info) => {
       renumbered.push(info);
+    },
+    onRemoteEvent: (event) => {
+      remoteEvents.push({ kind: event.kind, owner: controller.owner });
     }
   });
   const disconnect = controller.connect();
@@ -456,6 +463,7 @@ const createDevice = (
     soloSyncCalls: () => soloSyncCalls,
     undoChanged,
     renumbered,
+    remoteEvents,
     lockCalls
   };
 };
@@ -1678,4 +1686,117 @@ it('preserves user writes on server not-found acks and across direct account swi
   host.disconnect();
   crew.disconnect();
   sharedPhone.disconnect();
+});
+
+it('suppresses late conflict notices when the signed-in owner changes during recordOpResults', async () => {
+  const host = createDevice(server, timers, 'host-notice');
+  const idb = new IDBFactory();
+  const book = tripBook({
+    idb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  let holdNextRecord = false;
+  let releaseRecord: (() => void) | null = null;
+  let recordEntered: (() => void) | null = null;
+  const entered = new Promise<void>((resolve) => {
+    recordEntered = resolve;
+  });
+  const pauseGate = new Promise<void>((resolve) => {
+    releaseRecord = resolve;
+  });
+  const pauseResult = <T>(result: T) =>
+    Effect.promise(async () => {
+      recordEntered?.();
+      await pauseGate;
+      return result;
+    });
+  const wrappedStore = {
+    ...book.shared,
+    recordOpResults: (
+      args: Parameters<typeof book.shared.recordOpResults>[0]
+    ) => {
+      const inner = book.shared.recordOpResults(args);
+      if (!holdNextRecord) return inner;
+      holdNextRecord = false;
+      return Effect.flatMap(inner, pauseResult);
+    }
+  };
+  const auth = createFakeAuth('acct-a', true);
+  const net = server.createTransport();
+  const remoteEvents: {
+    readonly kind: string;
+    readonly owner: string | null;
+  }[] = [];
+  const controller = new SharedSessionController({
+    store: wrappedStore,
+    transport: net.transport,
+    auth: auth.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5,
+    onRemoteEvent: (event) => {
+      remoteEvents.push({ kind: event.kind, owner: controller.owner });
+    }
+  });
+  const disconnect = controller.connect();
+
+  await host.controller.createSession();
+  const code = host.controller.session?.inviteCode ?? '';
+  await host.controller.enqueueSharedOp(placeOp('d1', 'g1'));
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(1);
+  });
+
+  await controller.joinSession({ code });
+  await vi.waitFor(() => {
+    expect(controller.status).toBe('live');
+  });
+
+  net.setOffline(true);
+  await host.controller.enqueueSharedOp({
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'host-won' },
+    baseFieldRevs: { notes: 0 }
+  });
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(2);
+  });
+
+  await controller.enqueueSharedOp({
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'acct-a-conflict' },
+    baseFieldRevs: { notes: 0 }
+  });
+
+  holdNextRecord = true;
+  net.setOffline(false);
+  await entered;
+
+  auth.setUser('acct-b', true);
+  await vi.waitFor(() => {
+    expect(controller.owner).toBe('acct-b');
+  });
+  const release = releaseRecord as (() => void) | null;
+  release?.();
+  await vi.waitFor(() => {
+    expect(controller.inFlight).toBe(false);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(
+    remoteEvents.filter(
+      (entry) => entry.kind === 'conflict' && entry.owner === 'acct-b'
+    )
+  ).toEqual([]);
+
+  disconnect();
+  host.disconnect();
 });

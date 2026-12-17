@@ -472,6 +472,16 @@
     if (shared && !shared.active && crewOpen) crewOpen = false;
   });
 
+  let previousOwner: string | null = null;
+  $effect(() => {
+    const currentOwner = cloud.userId ?? cloud.rememberedUserId;
+    if (previousOwner !== null && previousOwner !== currentOwner) {
+      water.clearNotice();
+      endedTripId = null;
+    }
+    previousOwner = currentOwner;
+  });
+
   $effect(() => {
     if (!cloud.verified || !shared) return;
     if (pendingIntent === 'share') {

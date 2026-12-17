@@ -1613,6 +1613,7 @@ export class SharedSessionController {
       );
       if (
         Result.isSuccess(applied) &&
+        this.owner === userId &&
         applied.success.remoteOps.length > 0 &&
         applied.success.state.confirmed !== null
       ) {
@@ -1736,7 +1737,11 @@ export class SharedSessionController {
       };
     }
     const state = applied.success.state;
-    if (applied.success.remoteOps.length > 0 && state.confirmed !== null) {
+    if (
+      this.owner === userId &&
+      applied.success.remoteOps.length > 0 &&
+      state.confirmed !== null
+    ) {
       this.remoteTick += 1;
       this.#deps.onRemoteEvent?.({
         kind: 'ops',
@@ -1980,7 +1985,13 @@ export class SharedSessionController {
         now: this.#now()
       })
     );
-    if (Result.isFailure(recorded)) return false;
+    if (
+      Result.isFailure(recorded) ||
+      this.#sessionGen !== gen ||
+      this.owner !== userId
+    ) {
+      return false;
+    }
 
     for (const opId of recorded.success.changedOpIds) {
       this.#deps.onUndoChanged?.(opId);
@@ -2096,6 +2107,7 @@ export class SharedSessionController {
       })
     );
     if (Result.isFailure(finalized)) return null;
+    if (this.owner !== userId) return finalized.success.archivedTripId;
     this.#syncFromStore(finalized.success.state);
     this.members = [];
     this.status = 'idle';

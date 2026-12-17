@@ -795,6 +795,10 @@ export class OnWater {
     if (this.#notice?.key === key) this.#notice = null;
   }
 
+  clearNotice() {
+    this.#notice = null;
+  }
+
   async reload() {
     const shown = this.#shown;
     const loaded = await resultOf(this.#book.trips());
