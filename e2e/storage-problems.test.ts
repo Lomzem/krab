@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import {
   expect,
+  positionReady,
   storedDrops,
   test,
   toastOf,
@@ -45,7 +46,7 @@ const startWithLocation = async (page: Page) => {
   await page.clock.install({ time: MORNING });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 };
 
 const endTheTrip = async (page: Page) => {
@@ -122,9 +123,9 @@ test('storage that fails to open says the trip could not load, Retry opens it ag
   await tab(page, 'Gear').click();
   await expect(main).toContainText(TRIP_LOAD_FAILED);
   await failStorage(page, null);
-  await expect(page.getByText('Finding position')).toBeHidden();
   await tab(page, 'Map').click();
   await dropPot(page, 'Pot 2');
+  await positionReady(page);
   await tab(page, 'Gear').click();
   await expect(inWaterRow(page, 'Pot 1')).toBeVisible();
   await expect(inWaterRow(page, 'Pot 2')).toBeVisible();
@@ -142,7 +143,7 @@ test('a double tap while storage is still opening makes one drop attempt, and it
   await expect(page.getByRole('main')).toContainText('Loading trip');
   await expect(page.getByText(EMPTY_GEAR)).toHaveCount(0);
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(page.getByText('Finding position')).toHaveCount(0);
   await page
     .getByRole('button', { name: 'Drop pot' })
     .evaluate((button: HTMLElement) => {
@@ -150,14 +151,14 @@ test('a double tap while storage is still opening makes one drop attempt, and it
       button.click();
     });
   await expect(
-    page.getByRole('heading', { name: 'Finding drop position' })
+    page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeFocused();
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(toastOf(page)).toContainText('Drop cancelled');
   await releaseFirstOpen(page);
 
   await deliverFix(page, MADE_UP_SEA);
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await dropPot(page, 'Pot 1');
   await tab(page, 'Gear').click();
   await expect(main).toContainText('1 in the water');
@@ -177,7 +178,6 @@ test('a drop tapped while storage is still opening keeps the tap time and the fi
   await expect(page.getByText(EMPTY_GEAR)).toHaveCount(0);
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await deliverFix(page, MADE_UP_SEA);
-  await expect(page.getByText('Finding position')).toBeHidden();
   await page.getByRole('button', { name: 'Drop pot' }).click();
 
   await page.clock.fastForward('10:00');

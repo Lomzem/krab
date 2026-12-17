@@ -8,7 +8,14 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrowserContext, Page } from '@playwright/test';
-import { controlled, expect, test, toastOf, workerReady } from './fixtures';
+import {
+  controlled,
+  expect,
+  positionReady,
+  test,
+  toastOf,
+  workerReady
+} from './fixtures';
 import { CURRENT_BUILD, PREVIOUS_BUILD } from './builds';
 import { siteAt, type Site } from './static-host';
 
@@ -40,7 +47,7 @@ const servesVersion = async (page: Page, version: string) =>
 
 const dropPot = async (page: Page) => {
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 };

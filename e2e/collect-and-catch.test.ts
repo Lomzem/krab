@@ -4,6 +4,7 @@ import {
   crabs,
   expect,
   holdStorage,
+  positionReady,
   releaseStorage,
   seedTrips,
   storedBaits,
@@ -47,7 +48,7 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await gearTab(page).click();
@@ -222,7 +223,7 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await gearTab(page).click();
@@ -360,7 +361,7 @@ const collectPot = async (page: Page) => {
   const sheet = page.getByRole('dialog');
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await gearTab(page).click();
@@ -918,7 +919,7 @@ test('the open sheet shows what Collect and End trip did, including a failed wri
   await injectStorageFaults(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await gearTab(page).click();

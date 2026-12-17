@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test, toastOf } from './fixtures';
+import { expect, positionReady, test, toastOf } from './fixtures';
 import { MADE_UP_SEA } from '../playwright.config';
 import { deliverFix, holdFixes } from './held-geolocation';
 
@@ -10,7 +10,7 @@ const dropPotAt = async (page: Page, north: number, name: string) => {
     latitude: MADE_UP_SEA.latitude + north,
     longitude: MADE_UP_SEA.longitude
   });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText(`${name} dropped`);
 };

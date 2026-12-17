@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { expect, test, testWithFixtureProviders } from './recipe';
 import AxeBuilder from '@axe-core/playwright';
 import { MADE_UP_SEA } from '../../playwright.config';
-import { toastOf } from '../../e2e/fixtures';
+import { positionReady, toastOf } from '../../e2e/fixtures';
 import { gearSpots, markerAt } from '../../e2e/gear-on-map';
 import { deliverFix, holdFixes, letFixAge } from '../../e2e/held-geolocation';
 import {
@@ -286,7 +286,7 @@ test('supplemental UI review with live maps and accessibility observations', asy
       latitude: MADE_UP_SEA.latitude + number * 0.001,
       accuracy: 8
     });
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
     await expect(toastOf(page)).toContainText(`Pot ${String(number)} dropped`);
   }
@@ -494,7 +494,7 @@ test('Street controls as the map opens, settled and after a pan', async ({
       ];
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   const map = page.getByRole('region', { name: 'Map', exact: true });
@@ -650,9 +650,8 @@ testWithFixtureProviders(
     await page.clock.install();
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
-    const finding = page.getByText('Finding position');
     await deliverFix(page, MADE_UP_SEA);
-    await expect(finding).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await expect(map.getByRole('region', { name: 'Map view' })).toBeVisible();
@@ -665,7 +664,7 @@ testWithFixtureProviders(
       ...MADE_UP_SEA,
       latitude: MADE_UP_SEA.latitude - 0.02
     });
-    await expect(finding).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
     await expect(toastOf(page)).toContainText('Pot 2 dropped');
     const holding = (await gearSpots(map)).find(({ gear }) =>
@@ -737,7 +736,7 @@ test('a single newest drop and its time label stay clear of Undo as the map cred
   await page.clock.install();
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.mouse.move(0, 0);
@@ -801,7 +800,7 @@ test('Trip ended shows, then leaves on its own', async ({
   await page.clock.install();
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
@@ -881,7 +880,6 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   await holdFixes(page);
   const map = page.getByRole('region', { name: 'Map', exact: true });
   const sheet = page.getByRole('dialog');
-  const finding = page.getByText('Finding position');
   const names = ['Pot 1', 'Pot 2', 'Pot 3', 'Pot 4', 'Pot 5', 'Net 1'];
   const fixAt = (index: number) => ({
     latitude: MADE_UP_SEA.latitude + index * 0.0012,
@@ -892,7 +890,7 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   await page.getByRole('button', { name: 'Turn on location' }).click();
   for (const [index, name] of names.entries()) {
     await deliverFix(page, fixAt(index));
-    await expect(finding).toBeHidden();
+    await positionReady(page);
     const kind = name.startsWith('Net') ? 'Net' : 'Pot';
     await page
       .getByRole('radiogroup', { name: 'Gear to drop' })
@@ -964,7 +962,7 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   await capture('selected-2-single-focus-moved');
 
   await deliverFix(page, MADE_UP_SEA);
-  await expect(finding).toBeHidden();
+  await positionReady(page);
   await page
     .getByRole('radiogroup', { name: 'Gear to drop' })
     .getByText('Pot', { exact: true })

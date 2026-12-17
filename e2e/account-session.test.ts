@@ -1,5 +1,11 @@
 import type { BrowserContext, Page, Route } from '@playwright/test';
-import { expect, test as base, toastOf, workerReady } from './fixtures';
+import {
+  expect,
+  positionReady,
+  test as base,
+  toastOf,
+  workerReady
+} from './fixtures';
 
 type SessionConflict = 'none' | 'matching-id' | 'missing-id' | 'unresolved';
 const test = base.extend<{ sessionConflict: SessionConflict }>({
@@ -480,7 +486,7 @@ test.describe('offline relaunch', () => {
     await signInByEmail(page);
     await close(page);
     await page.getByRole('button', { name: 'Turn on location' }).click();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await page.reload();

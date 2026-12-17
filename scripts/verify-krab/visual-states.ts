@@ -2,7 +2,7 @@
 import { strict as assert } from 'node:assert';
 import AxeBuilder from '@axe-core/playwright';
 import type { Locator } from '@playwright/test';
-import { toastOf } from '../../e2e/fixtures';
+import { positionReady, toastOf } from '../../e2e/fixtures';
 import { testWithFixtureProviders as test, expect } from './recipe';
 import { holdFixes, deliverFix } from '../../e2e/held-geolocation';
 import { MADE_UP_SEA } from '../../playwright.config';
@@ -49,7 +49,9 @@ test('visual inventory through a dense overnight trip', async ({
   ).toBeVisible();
   await capture('01-location-explanation');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Centre on my position' })
+  ).toHaveAttribute('aria-disabled', 'true');
   await capture('02-finding-position');
   const tab = (name: string) => page.getByRole('tab', { name, exact: true });
   const sheet = page.getByRole('dialog');
@@ -81,12 +83,12 @@ test('visual inventory through a dense overnight trip', async ({
   await capture('05-empty-map');
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(
-    page.getByRole('heading', { name: 'Finding drop position' })
+    page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeVisible();
   await capture('05b-getting-position');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(
-    page.getByRole('heading', { name: 'Finding drop position' })
+    page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeHidden();
   log(
     'first-launch explanation, finding position, empty Gear, Past trips and Map'
@@ -98,7 +100,7 @@ test('visual inventory through a dense overnight trip', async ({
       latitude: MADE_UP_SEA.latitude + number * 0.001,
       longitude: MADE_UP_SEA.longitude
     });
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(`Pot ${String(number)} dropped`);
     if (number === 1) await capture('06-drop-toast');
@@ -364,7 +366,7 @@ test('visual inventory for bait picker', async ({ page }, info) => {
       latitude: MADE_UP_SEA.latitude + number * 0.001,
       longitude: MADE_UP_SEA.longitude
     });
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
     await expect(toastOf(page)).toContainText(`Pot ${String(number)} dropped`);
   }

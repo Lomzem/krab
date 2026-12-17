@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test, toastOf } from './fixtures';
+import { expect, positionReady, test, toastOf } from './fixtures';
 import { animationsSettled } from './settled';
 
 type Recorded = Window & {
@@ -123,7 +123,7 @@ const shownAfterDone = async () => {
 const drop = async (page: Page) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 };

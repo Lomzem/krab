@@ -332,8 +332,7 @@
     tab === 'map' ||
       water.notice !== null ||
       water.unsaved.length > 0 ||
-      (tab === 'gear' &&
-        (dockStatus?.kind === 'denied' || dockStatus?.kind === 'finding'))
+      (tab === 'gear' && dockStatus?.kind === 'denied')
   );
   const dockShown = $derived(rowShown || panelShown);
   const sheetDirection = $derived.by(() => {
@@ -1088,7 +1087,7 @@
       {:else if readiness.status.kind === 'denied'}
         <p class="text-sm text-muted-foreground">Location is off</p>
       {:else if readiness.status.kind === 'finding'}
-        <p class="text-sm text-muted-foreground">Finding position</p>
+        <p class="text-sm text-muted-foreground">Direction unavailable</p>
       {/if}
     {/snippet}
   </GearSheet>
@@ -1219,8 +1218,6 @@
                 dropButton = element;
               })}
               denied={readiness.status.kind === 'denied'}
-              finding={(water.notice !== null || water.unsaved.length > 0) &&
-                readiness.status.kind === 'finding'}
               busy={water.placementBlocked(board.selected?.code)}
               pending={water.pending !== null}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {

@@ -14,6 +14,7 @@ import {
   type SharedFieldRevs,
   type Trip
 } from '#lib/features/trip/index.js';
+import { compareGearNames } from './gear-order';
 import { setupChoices, savedBait, type SetupChoices } from './setup-options';
 import {
   catchDraftOf,
@@ -470,10 +471,12 @@ export class GearSheetSession {
   labelChoices(roster: LabelRoster): LabelChoice[] {
     const subject = this.#subject;
     if (!subject) return [];
-    return roster.flatMap(({ code, kind }) => {
-      if (kind !== subject.gear.kind) return [];
-      return labelChoice(subject, code) ?? [];
-    });
+    return roster
+      .flatMap(({ code, kind }) => {
+        if (kind !== subject.gear.kind) return [];
+        return labelChoice(subject, code) ?? [];
+      })
+      .toSorted((a, b) => compareGearNames(a.code, b.code));
   }
 
   labelLocked(swapId: string | null = null) {

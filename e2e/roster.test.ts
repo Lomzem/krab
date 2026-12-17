@@ -4,6 +4,8 @@ import { contrastRatio, expectAccessibleInBothThemes } from './accessibility';
 import {
   crabs,
   expect,
+  inNaturalOrder,
+  positionReady,
   storedCollections,
   storedDrops,
   storedPlacements,
@@ -16,7 +18,7 @@ import { deliverFix, holdFixes } from './held-geolocation';
 const start = async (page: Page) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 };
 
 const sheetOf = (page: Page) => page.getByRole('dialog');
@@ -115,7 +117,7 @@ test('keeps a single gear draft across modes and tabs and saves it with Enter', 
   await page.keyboard.insertText('East');
   await expect(field).toHaveValue('East');
   await field.press('Enter');
-  await expect(board.getByRole('listitem')).toContainText(['West', 'East']);
+  await expect(board.getByRole('listitem')).toContainText(['East', 'West']);
 });
 
 test('pasting multiple names into Gear name adds separate items', async ({
@@ -190,7 +192,7 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   await page.getByRole('button', { name: 'Add 14 pots' }).tap();
   const rows = board.getByRole('listitem');
   await expect(rows).toHaveCount(14);
-  await expect(rows).toContainText(names);
+  await expect(rows).toContainText(inNaturalOrder(names));
   const edit = page.getByRole('button', { name: 'Edit gear Seven' });
   await edit.tap();
   const rename = page.getByRole('textbox', { name: 'Gear name', exact: true });
@@ -224,7 +226,9 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
     .getByRole('button', { name: 'Remove', exact: true })
     .tap();
   await expect(page.getByRole('alertdialog')).toBeHidden();
-  await expect(edit).toBeFocused();
+  await expect(
+    page.getByRole('button', { name: 'Edit gear Ten' })
+  ).toBeFocused();
   await page.getByRole('button', { name: 'Search', exact: true }).tap();
   const search = page.getByRole('textbox', { name: 'Search gear' });
   await search.fill('#14');
@@ -244,8 +248,11 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
     page.getByRole('button', { name: 'Edit gear Bluejay', exact: true })
   ).toBeFocused();
   await expect(
-    rows.last().getByRole('button', { name: 'Bluejay Available Prepare' })
-  ).toHaveAccessibleDescription('Net');
+    rows
+      .filter({ hasText: 'Bluejay' })
+      .first()
+      .getByRole('button', { name: 'Bluejay Available Prepare' })
+  ).toHaveAccessibleDescription(/^Net\b/);
   await page.getByRole('button', { name: 'Add gear' }).tap();
   const draft = page.getByLabel('Gear name', { exact: true });
   await expect(draft).toBeFocused();
@@ -254,8 +261,9 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   await page.getByRole('button', { name: 'Resume draft' }).tap();
   await expect(draft).toHaveValue('Harbor');
   await page.getByRole('button', { name: 'Add pot', exact: true }).tap();
-  await expect(rows.last()).toContainText('Harbor');
-  await expect(rows.last()).toBeInViewport({ ratio: 0.99 });
+  const harbor = rows.filter({ hasText: 'Harbor' });
+  await expect(harbor).toHaveCount(1);
+  await expect(harbor).toBeInViewport({ ratio: 0.99 });
 });
 
 test('shows the whole prepared row above the tabs on return to Gear', async ({
@@ -378,7 +386,7 @@ test('configures arbitrary named gear, prepares and renames without a duplicate 
 
   await page.reload();
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 
   const gearRadios = bar.getByRole('radiogroup', { name: 'Gear to drop' });
   await expect(
@@ -483,24 +491,24 @@ test('a double tap drops one named trap and a deliberate selection works immedia
   await deliverFix(page, MADE_UP_SEA);
 
   const bar = dropRegion(page);
-  const west = bar.getByRole('button', { name: 'Drop West' });
+  const north = bar.getByRole('button', { name: 'Drop North' });
   await bar.getByRole('button', { name: 'Drop East' }).tap();
   await expect
     .poll(async () => {
       await page.clock.runFor(0);
-      return west.isVisible();
+      return north.isVisible();
     })
     .toBe(true);
   await page.clock.runFor(120);
-  await west.tap();
+  await north.tap();
   await page.clock.runFor(0);
   expect(await storedDrops(page)).toBe(1);
   await expect(toastOf(page)).toContainText('East dropped');
 
-  await bar.getByRole('radio', { name: 'North' }).tap();
-  await bar.getByRole('button', { name: 'Drop North' }).tap();
+  await bar.getByRole('radio', { name: 'West' }).tap();
+  await bar.getByRole('button', { name: 'Drop West' }).tap();
   await expect.poll(() => storedDrops(page)).toBe(2);
-  await expect(west).toBeVisible();
+  await expect(north).toBeVisible();
 });
 
 test('two same-minute pot catches stay distinct when a prepared net takes the same name', async ({
@@ -712,4 +720,43 @@ test('clears prepared gear, guards active gear removal, and keeps the distance v
   const row = page.getByRole('button', { name: /Red buoy.*0\.5 miles south/ });
   await expect(row.getByText('0.5 mi', { exact: true })).toBeVisible();
   expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});
+
+test('sorts gear names naturally across the Gear list, dock strip, Choose gear sheet, and default Drop target', async ({
+  page
+}) => {
+  const seeded = ['C3', 'C2', 'B1', 'C1', 'Pot 10', 'Pot 2'];
+  const expected = ['B1', 'C1', 'C2', 'C3', 'Pot 2', 'Pot 10'];
+  const gearTab = page.getByRole('tab', { name: 'Gear', exact: true });
+  const mapTab = page.getByRole('tab', { name: 'Map', exact: true });
+  const bar = dropRegion(page);
+
+  await start(page);
+  await gearTab.click();
+  await page.getByRole('button', { name: 'Add several' }).click();
+  await page.getByLabel('Gear names', { exact: true }).fill(seeded.join('\n'));
+  await page.getByRole('button', { name: 'Add 6 pots', exact: true }).click();
+
+  const listItems = page
+    .getByRole('list', { name: 'My gear' })
+    .getByRole('listitem');
+  await expect(listItems).toHaveCount(expected.length);
+  await expect(listItems).toContainText(expected);
+
+  await mapTab.click();
+  await expect(bar.getByRole('button', { name: 'Drop B1' })).toBeVisible();
+  const radios = bar
+    .getByRole('radiogroup', { name: 'Gear to drop' })
+    .getByRole('radio');
+  await expect(radios).toHaveCount(expected.length);
+  for (const [index, code] of expected.entries()) {
+    await expect(radios.nth(index)).toHaveAccessibleName(code);
+  }
+
+  await bar.getByRole('button', { name: 'Choose gear, 6 available' }).click();
+  const sheet = sheetOf(page);
+  await expect(
+    sheet.getByRole('heading', { name: 'Choose gear' })
+  ).toBeVisible();
+  await expect(sheet.getByRole('listitem')).toContainText(expected);
 });

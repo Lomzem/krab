@@ -1,7 +1,14 @@
 import type { Locator, Page } from '@playwright/test';
 import { MADE_UP_SEA } from '../playwright.config';
 import { expectAccessibleInBothThemes } from './accessibility';
-import { expect, tapsDuring, test, toastOf } from './fixtures';
+import {
+  expect,
+  inNaturalOrder,
+  positionReady,
+  tapsDuring,
+  test,
+  toastOf
+} from './fixtures';
 
 const PREPARED = {
   Label: 'red float',
@@ -13,7 +20,7 @@ const PREPARED = {
 const start = async (page: Page) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 };
 
 const nextDrop = (page: Page) =>
@@ -92,7 +99,7 @@ const addRoster = async (page: Page, names: readonly string[]) => {
     .getByRole('list', { name: 'My gear' })
     .getByRole('listitem');
   await expect(rows).toHaveCount(names.length);
-  await expect(rows).toContainText([...names]);
+  await expect(rows).toContainText(inNaturalOrder(names));
 };
 
 const blockPrepStorage = async (
@@ -191,7 +198,7 @@ test('on a 320 by 640 screen, a next drop prepared with label, bait, depth and n
   await page.reload();
   await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await expect(drop).toHaveAccessibleDescription('Squid · 40 ft');
   const dropTaps = await tapsDuring(page, async () => {
     await drop.tap();
@@ -377,7 +384,7 @@ test('preparing individual gear reuses the prior setup, keeps the first ready se
 
   await page.reload();
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await expect(bar.getByRole('button', { name: 'Drop Narrows' })).toBeVisible();
   await expect(nextDrop(page)).toHaveAccessibleName('Next drop ready');
 

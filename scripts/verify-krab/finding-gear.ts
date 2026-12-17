@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { expect, test } from './recipe';
-import { toastOf } from '../../e2e/fixtures';
+import { positionReady, toastOf } from '../../e2e/fixtures';
 import { readTrips, recorder } from './evidence';
 import { MADE_UP_SEA } from '../../playwright.config';
 
@@ -16,8 +16,8 @@ test('finding gear on the Map tab and from the Gear list', async ({
   await page.clock.install();
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
-  log('fresh context; made-up mid-ocean fix; Finding position clears');
+  await positionReady(page);
+  log('fresh context; made-up mid-ocean fix; position ready');
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   log('tap Drop pot on the Map tab; saved toast visible');

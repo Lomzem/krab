@@ -21,7 +21,7 @@
 
 <Button
   aria-haspopup="dialog"
-  class="flex min-h-11 min-w-11 flex-none touch-manipulation items-center justify-center gap-1.5 rounded-control border border-input bg-card px-2.5 text-base font-semibold text-foreground active:bg-muted @max-[13rem]:px-0 {FOCUS} {PRESS}"
+  class="flex min-h-11 min-w-11 flex-none touch-manipulation items-center justify-center gap-1.5 rounded-control border border-input bg-card px-2.5 text-base font-semibold text-foreground active:bg-muted @max-[13rem]/dock:px-0 {FOCUS} {PRESS}"
   onclick={(event) => {
     if (event.currentTarget instanceof HTMLElement)
       opener = event.currentTarget;
@@ -29,7 +29,7 @@
   }}
 >
   <Icon name="grid" size={16} />
-  <span aria-hidden="true" class="@max-[13rem]:hidden">Choose</span>
+  <span aria-hidden="true" class="@max-[13rem]/dock:hidden">Choose</span>
   <span class="sr-only">Choose gear, {board.available.length} available</span>
 </Button>
 

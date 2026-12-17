@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, storedBaits, test, toastOf } from './fixtures';
+import { expect, positionReady, storedBaits, test, toastOf } from './fixtures';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -20,7 +20,7 @@ test('Drop and Undo commit when next drop changes last for this session only', a
 }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await page.getByRole('button', { name: 'Add several' }).tap();
   await page.getByLabel('Gear names').fill('West\nNorth\nSouth');
@@ -39,8 +39,8 @@ test('Drop and Undo commit when next drop changes last for this session only', a
   await drop.tap();
   await expect(toast).toContainText(/North dropped.*setup not saved/i);
   expect(await storedBaits(page)).toEqual(['Squid']);
-  await bar.getByRole('radio', { name: 'South' }).tap();
-  await expect(bar.getByRole('button', { name: 'Drop South' })).toBeVisible();
+  await bar.getByRole('radio', { name: 'West' }).tap();
+  await expect(bar.getByRole('button', { name: 'Drop West' })).toBeVisible();
 
   await refuseWrite(page);
   await toast.getByRole('button', { name: 'Undo' }).tap();
@@ -48,7 +48,7 @@ test('Drop and Undo commit when next drop changes last for this session only', a
   expect(await storedBaits(page)).toEqual([]);
   await expect(drop).toHaveAccessibleDescription('Squid');
   await page.reload();
-  await expect(bar.getByRole('radio', { name: 'South' })).toBeChecked();
+  await expect(bar.getByRole('radio', { name: 'West' })).toBeChecked();
   await expect(
     bar.getByRole('radio', { name: 'North', exact: true })
   ).toBeVisible();
@@ -127,7 +127,7 @@ test('offline, gear prepared one at a time and by Repeat setup stays ready after
 }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
   });

@@ -81,7 +81,7 @@ it('starts empty, keeps arbitrary pot/net labels in fixed order across reload, r
   expect(new GearRoster(new NextDrop()).items).toEqual([]);
 });
 
-it('projects a fixed-order board with in-water, ready, available and extra active drops, advances selection, and returns no target when all gear is in water', async () => {
+it('projects an alphabetical board with in-water, ready, available and extra active drops, advances selection, and returns no target when all gear is in water', async () => {
   phoneStorage();
   const water = await onWater();
   const roster = water.roster;
@@ -103,8 +103,8 @@ it('projects a fixed-order board with in-water, ready, available and extra activ
 
   expect(boardBefore.slots.map((slot) => [slot.item.code, slot.state])).toEqual(
     [
-      ['Red float', 'available'],
-      ['Blue net', 'ready']
+      ['Blue net', 'ready'],
+      ['Red float', 'available']
     ]
   );
   expect(boardBefore.prepared).toBe(true);
@@ -125,8 +125,8 @@ it('projects a fixed-order board with in-water, ready, available and extra activ
     : null;
   const boardMid = roster.board(gearMid);
   expect(boardMid.slots.map((slot) => [slot.item.code, slot.state])).toEqual([
-    ['Red float', 'available'],
-    ['Blue net', 'in-water']
+    ['Blue net', 'in-water'],
+    ['Red float', 'available']
   ]);
   expect(boardMid.prepared).toBe(false);
   expect(boardMid.selected).toEqual({ code: 'Red float', kind: 'pot' });
@@ -195,7 +195,7 @@ it('renames in place without changing history, taking a deployed name or moving 
   const details = { label: '', bait: 'Fish', depthFt: 30, notes: 'ledge' };
   roster.prepare(roster.items[1]).onsave(details);
   roster.select('West');
-  const [south, east] = roster.board(gear).slots;
+  const [east, south] = roster.board(gear).slots;
   assert(south.state === 'in-water' && east.state === 'ready');
   expect(east.rename('  ')).toBe('empty');
   expect(east.rename('  wEST ')).toBe('duplicate');
@@ -246,7 +246,7 @@ it('keeps legacy names, selection and preparations together through refused edit
     expect(current.prepare(current.items[0]).prepared).toBe(false);
   };
   checkOriginal(roster);
-  const slot = roster.board(null).slots[1];
+  const slot = roster.board(null).slots[0];
   assert(slot.state === 'ready');
   const writes = refuseWrites();
   expect(roster.add('West', 'net')).toBe('failed');
@@ -467,4 +467,19 @@ it('keeps the roster, drafts, selection and Undo intact after a refused addMany 
   writes.mockRestore();
   next.undone('drop');
   expect(new NextDrop().detailsFor('First')).toEqual(squid);
+});
+
+it('sorts board slots and available gear naturally by name without mutating persisted insertion order', () => {
+  phoneStorage();
+  const roster = new GearRoster(new NextDrop());
+  const seeded = ['C3', 'C2', 'B1', 'C1', 'Pot 10', 'Pot 2'];
+  expect(roster.addMany(seeded.join('\n'), 'pot', null)).toBe('added');
+
+  expect(roster.items.map(({ code }) => code)).toEqual(seeded);
+
+  const board = roster.board(null);
+  const expected = ['B1', 'C1', 'C2', 'C3', 'Pot 2', 'Pot 10'];
+  expect(board.slots.map(({ item }) => item.code)).toEqual(expected);
+  expect(board.available.map(({ item }) => item.code)).toEqual(expected);
+  expect(board.selected?.code).toBe('B1');
 });

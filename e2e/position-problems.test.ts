@@ -1,5 +1,12 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, holdStorage, releaseStorage, test, toastOf } from './fixtures';
+import {
+  expect,
+  holdStorage,
+  positionReady,
+  releaseStorage,
+  test,
+  toastOf
+} from './fixtures';
 import { expectAccessibleInBothThemes } from './accessibility';
 import {
   deliverFix,
@@ -93,7 +100,7 @@ test.describe('with location denied', () => {
     await steps.getByRole('button', { name: 'Try again' }).click();
     await expect(steps).toBeHidden();
     await expect(guidance).toBeHidden();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await expect(toastOf(page)).not.toContainText('no position');
@@ -132,7 +139,7 @@ test.describe('with location denied', () => {
   });
 });
 
-test('while getting a position, Cancel and Save without position are reachable 44 px targets the row above stops repeating Finding position, and the map keeps its size', async ({
+test('while getting a position, Cancel and Save without position are reachable 44 px targets, no passive Finding position appears, and the map keeps its size', async ({
   page
 }) => {
   await page.addInitScript(() => {
@@ -141,15 +148,18 @@ test('while getting a position, Cancel and Save without position are reachable 4
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Centre on my position' })
+  ).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByText('Finding position')).toHaveCount(0);
   const view = page.getByRole('region', { name: 'Map view' });
   const viewBox = await view.boundingBox();
 
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(
-    page.getByRole('heading', { name: 'Finding drop position' })
+    page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeFocused();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await expect(page.getByText('Finding position')).toHaveCount(0);
   expect(await view.boundingBox()).toEqual(viewBox);
   const cancel = page.getByRole('button', { name: 'Cancel' });
   const save = page.getByRole('button', { name: 'Save without position' });
@@ -233,42 +243,45 @@ test('when Settings already allow location, a denied Try again keeps the page wh
   );
 });
 
-const findingDropPositionShown = async (page: Page) => {
+const waitingForPositionShown = async (page: Page) => {
   await page.clock.runFor(0);
-  return page.getByRole('heading', { name: 'Finding drop position' }).count();
+  return page.getByRole('heading', { name: 'Waiting for position' }).count();
 };
 
-test('Finding position returns just after 5 seconds or on resume with a stale fix, and a drop waits', async ({
+test('a fix goes stale just after 5 seconds or on resume without passive Finding position, and a drop waits', async ({
   page
 }) => {
-  const finding = page.getByText('Finding position');
+  const centre = page.getByRole('button', { name: 'Centre on my position' });
   await holdFixes(page);
   await letFixAge(page);
   await page.clock.install({ time: START });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(finding).toBeVisible();
+  await expect(centre).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByText('Finding position')).toHaveCount(0);
   await page.clock.pauseAt(PAUSED);
 
   await deliverFix(page, MADE_UP_SEA, PAUSED);
-  await expect(finding).toBeHidden();
+  await expect(centre).not.toHaveAttribute('aria-disabled', 'true');
 
   await page.clock.runFor(5000);
   await page.evaluate(resume);
-  await expect(finding).toBeHidden();
+  await expect(centre).not.toHaveAttribute('aria-disabled', 'true');
 
   await page.clock.runFor(1);
-  await expect(finding).toBeVisible();
+  await expect(centre).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByText('Finding position')).toHaveCount(0);
 
   await deliverFix(page, MADE_UP_SEA, new Date('2031-03-04T06:00:05.001Z'));
-  await expect(finding).toBeHidden();
+  await expect(centre).not.toHaveAttribute('aria-disabled', 'true');
 
   await page.clock.setSystemTime(new Date('2031-03-04T06:01:00Z'));
   await page.evaluate(resume);
-  await expect(finding).toBeVisible();
+  await expect(centre).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByText('Finding position')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Drop pot' }).click();
-  await expect.poll(() => findingDropPositionShown(page)).toBe(1);
+  await expect.poll(() => waitingForPositionShown(page)).toBe(1);
 });
 
 test('a stale fix shows as Last position with no distances, and Centre on my position waits for a fresh fix', async ({
@@ -290,7 +303,7 @@ test('a stale fix shows as Last position with no distances, and Centre on my pos
 
   await deliverFix(page, MADE_UP_SEA, new Date(PAUSED.getTime() - 5001));
   await expect(last).toBeVisible();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(page.getByText('Finding position')).toHaveCount(0);
   await expect(centre).toHaveAttribute('aria-disabled', 'true');
 
   await deliverFix(page, MADE_UP_SEA, PAUSED);
@@ -331,7 +344,7 @@ test('a stale fix shows as Last position with no distances, and Centre on my pos
   await expect(centre).not.toHaveAttribute('aria-disabled');
 });
 
-test('Drop again from a sheet on Gear shows Finding position with Cancel and Save without position on Gear', async ({
+test('Drop again from a sheet on Gear shows Waiting for position with Cancel and Save without position on Gear', async ({
   page
 }) => {
   const sheet = page.getByRole('dialog');
@@ -360,7 +373,7 @@ test('Drop again from a sheet on Gear shows Finding position with Cancel and Sav
   await expect(sheet).toBeHidden();
   await expect(gearTab).toHaveAttribute('aria-selected', 'true');
   await expect(
-    page.getByRole('heading', { name: 'Finding drop position' })
+    page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeFocused();
   const cancel = page.getByRole('button', { name: 'Cancel' });
   const save = page.getByRole('button', { name: 'Save without position' });
@@ -381,7 +394,7 @@ test('Drop again from a sheet on Gear shows Finding position with Cancel and Sav
   ).toContainText('No position');
 });
 
-test('a stale fix says Finding position on Gear and in an open sheet, and distances return with a fresh fix', async ({
+test('a stale fix stays quiet on Gear, says Direction unavailable in an open sheet, and restores distances with a fresh fix', async ({
   page
 }) => {
   const sheet = page.getByRole('dialog');
@@ -406,7 +419,7 @@ test('a stale fix says Finding position on Gear and in an open sheet, and distan
     .getByRole('main')
     .getByRole('button')
     .filter({ hasText: 'Pot 1' });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await expect(page.getByText('Finding position')).toHaveCount(0);
   await expect(row).toContainText('ft');
 
   await row.click();
@@ -417,24 +430,24 @@ test('a stale fix says Finding position on Gear and in an open sheet, and distan
   const readyHeight = (await statusRow.boundingBox())?.height;
 
   await page.clock.runFor(5001);
-  await expect(statusRow.getByText('Finding position')).toBeVisible();
+  await expect(statusRow.getByText('Direction unavailable')).toBeVisible();
   await expect(statusRow).not.toContainText('ft');
   expect((await statusRow.boundingBox())?.height).toBe(readyHeight);
 
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(page.getByText('Finding position')).toHaveCount(0);
+  await expect(row).not.toContainText('ft');
   await expect(
     page.getByRole('button', { name: /^Nearest gear: / })
   ).toHaveCount(0);
 
   await deliverFix(page, away, new Date(later.getTime() + 5001));
-  await expect(page.getByText('Finding position')).toBeHidden();
   await expect(row).toContainText('ft');
 
   await row.click();
   await expect(sheet).toContainText('ft');
-  await expect(sheet.getByText('Finding position')).toBeHidden();
+  await expect(sheet.getByText('Direction unavailable')).toHaveCount(0);
 
   await denyLocation(page);
   await expect(sheet.getByText('Location is off')).toBeVisible();
@@ -487,7 +500,7 @@ for (const width of [320, 393]) {
   });
 }
 
-test("a fix that goes stale under a drop's Undo toast says Finding position on Drop in the same 64 px box", async ({
+test("a fix that goes stale under a drop's Undo toast keeps Drop pot steady in the same 64 px box without passive Finding position", async ({
   page
 }) => {
   await page.setViewportSize({ width: 320, height: 700 });
@@ -500,10 +513,7 @@ test("a fix that goes stale under a drop's Undo toast says Finding position on D
   await deliverFix(page, MADE_UP_SEA, PAUSED);
 
   const ready = page.getByRole('button', { name: 'Drop pot', exact: true });
-  const finding = page.getByRole('button', {
-    name: 'Drop pot Finding position',
-    exact: true
-  });
+  const centre = page.getByRole('button', { name: 'Centre on my position' });
   const readyBox = await ready.boundingBox();
   expect(readyBox?.height).toBe(64);
 
@@ -513,17 +523,19 @@ test("a fix that goes stale under a drop's Undo toast says Finding position on D
 
   await page.clock.runFor(4999);
   await expect(ready).toBeVisible();
+  await expect(centre).not.toHaveAttribute('aria-disabled', 'true');
 
   await page.clock.runFor(2);
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
-  await expect(finding).toBeVisible();
-  expect(await finding.boundingBox()).toEqual(readyBox);
+  await expect(ready).toBeVisible();
+  expect(await ready.boundingBox()).toEqual(readyBox);
+  await expect(centre).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByText('Finding position')).toHaveCount(0);
 
   await page.clock.runFor(3000);
   await expect(toastOf(page)).toBeHidden();
   await expect(ready).toBeVisible();
-  await expect(finding).toHaveCount(0);
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(page.getByText('Finding position')).toHaveCount(0);
 });
 
 test('a touch on the nearest gear opens that gear even when a new fix makes other gear nearest before release', async ({
@@ -588,10 +600,12 @@ test('a drop with no fix within 5 seconds saves without a position by itself, a 
   await page.clock.install({ time: START });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Centre on my position' })
+  ).toHaveAttribute('aria-disabled', 'true');
   await page.clock.pauseAt(PAUSED);
   const dropPot = page.getByRole('button', { name: 'Drop pot' });
-  const waiting = page.getByRole('heading', { name: 'Finding drop position' });
+  const waiting = page.getByRole('heading', { name: 'Waiting for position' });
 
   await dropPot.click();
   await expect(waiting).toBeFocused();
@@ -612,7 +626,7 @@ test('a drop with no fix within 5 seconds saves without a position by itself, a 
   await expect(dropPot).toBeFocused();
 
   await deliverFix(page, MADE_UP_SEA, new Date('2031-03-04T06:00:05.500Z'));
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await dropPot.click();
   await expect(toastOf(page)).toContainText('Pot 2 dropped');
   await expect(toastOf(page)).not.toContainText('no position');
@@ -640,11 +654,13 @@ test('once a fix arrives, Cancel and Save without position give way to saving fe
   await page.clock.install({ time: START });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Centre on my position' })
+  ).toHaveAttribute('aria-disabled', 'true');
   await page.clock.pauseAt(PAUSED);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(
-    page.getByRole('heading', { name: 'Finding drop position' })
+    page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeFocused();
 
   await holdStorage(page);
@@ -671,10 +687,12 @@ test('a drop with a fresh fix shows saving feedback only once saving has taken h
   await page.clock.install({ time: START });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Centre on my position' })
+  ).toHaveAttribute('aria-disabled', 'true');
   await page.clock.pauseAt(PAUSED);
   await deliverFix(page, MADE_UP_SEA, PAUSED);
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   const dropPot = page.getByRole('button', { name: 'Drop pot' });
   const saving = page.getByRole('heading', { name: 'Saving drop' });
 
@@ -788,7 +806,7 @@ test('the position watch stops while Krab is hidden and resumes as one watch whe
   await page.addInitScript(countWatches);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   expect(await watches(page)).toEqual({ active: 1, most: 1 });
 
   await setHidden(page, true);
@@ -800,7 +818,7 @@ test('the position watch stops while Krab is hidden and resumes as one watch whe
   expect(await watches(page)).toEqual({ active: 1, most: 1 });
   await setHidden(page, false);
   expect(await watches(page)).toEqual({ active: 1, most: 1 });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 });
 
 test.describe('with location denied on Android', () => {

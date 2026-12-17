@@ -4,6 +4,7 @@ import {
   crabs,
   expect,
   holdStorage,
+  positionReady,
   releaseStorage,
   storedBaits,
   storedCollections,
@@ -53,7 +54,7 @@ test('a gear sheet with unsaved changes ignores a backdrop tap and asks before C
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   for (const name of ['Pot 1', 'Pot 2']) {
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(`${name} dropped`);
@@ -184,7 +185,7 @@ test('browser Back during a pending Save closes the gear sheet at once and keeps
   await page.goto('data:text/html,<title>Before Krab</title>');
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
@@ -247,7 +248,7 @@ test('on a 640 by 320 screen, the second press of a double press on Show on map 
   await page.clock.install({ time: new Date('2031-03-04T05:00:00Z') });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.clock.pauseAt(new Date('2031-03-04T06:00:00Z'));
@@ -323,7 +324,7 @@ test('scrolling the sheet viewport to its top snap closes a gear sheet with no c
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
@@ -366,7 +367,7 @@ const followsMouseDrag = async ({ page }: { page: Page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
@@ -407,7 +408,7 @@ test('when Delete drop over unsaved changes fails to store, the sheet stays open
   await injectStorageFaults(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
@@ -435,7 +436,7 @@ test('deleting a drop right after closing another gear sheet returns focus to th
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.getByRole('button', { name: 'Drop pot' }).click();
@@ -481,7 +482,7 @@ test('while Drop again waits for a position, another gear can save its catch and
   await sheet.getByRole('button', { name: 'Drop pot again here' }).click();
   await expect(sheet).toBeHidden();
   await expect(
-    page.getByRole('heading', { name: 'Finding drop position' })
+    page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeFocused();
 
   await gearRow(page, 'Pot 2').click();
@@ -517,7 +518,7 @@ test('deleting a drop already deleted in another tab closes the sheet without an
   await withoutTabUpdates(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   for (const name of ['Pot 1', 'Pot 2']) {
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(`${name} dropped`);
@@ -554,7 +555,7 @@ for (const target of ['Pot 2', 'Pot 1']) {
 
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     for (const name of ['Pot 1', 'Pot 2']) {
       await page.getByRole('button', { name: 'Drop pot' }).click();
       await expect(toastOf(page)).toContainText(`${name} dropped`);
@@ -628,7 +629,7 @@ test('while a sheet action is storing, the sheet ignores its other actions, and 
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   for (const name of ['Pot 1', 'Pot 2']) {
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(`${name} dropped`);
@@ -721,7 +722,7 @@ for (const { back, repeat, conflict } of [
     await recordWrites(page);
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();
@@ -814,7 +815,7 @@ for (const anotherSave of [false, true]) {
     await recordWrites(page);
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     for (const name of anotherSave ? ['Pot 1', 'Pot 2'] : ['Pot 1']) {
       await page.getByRole('button', { name: 'Drop pot' }).click();
       await expect(toastOf(page)).toContainText(`${name} dropped`);
@@ -857,7 +858,7 @@ test('on a 320 by 640 screen, tabbing from corrected Depth through Label and Bai
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await gearRow(page, 'Pot 1').click();
@@ -944,7 +945,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     for (const name of ['Pot 1', 'Pot 2']) {
       await page.getByRole('button', { name: 'Drop pot' }).click();
       await expect(toastOf(page)).toContainText(`${name} dropped`);
@@ -1034,7 +1035,7 @@ test('with the page zoomed up to 200% on 320 and 393 wide screens in both themes
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   for (const [width, height] of [
     [320, 640],
     [393, 852]
@@ -1435,7 +1436,7 @@ test('the Bait field filters saved choices and asks before Escape discards typed
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   for (const name of ['Pot 1', 'Pot 2']) {
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(`${name} dropped`);
@@ -1510,7 +1511,7 @@ test('Close, Save, Depth, a kind choice and the bait controls show one 3 px focu
   const sheet = page.getByRole('dialog');
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await gearRow(page, 'Pot 1').click();

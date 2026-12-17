@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { expect, test } from './recipe';
-import { toastOf } from '../../e2e/fixtures';
+import { positionReady, toastOf } from '../../e2e/fixtures';
 import { recorder } from './evidence';
 import { MADE_UP_SEA } from '../../playwright.config';
 
@@ -17,7 +17,7 @@ test('without an iPhone compass the map shows no Compass chip', async ({
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   log('fresh context; made-up mid-ocean fix; Pot 1 dropped');
@@ -71,7 +71,7 @@ test('the compass chip on an iPhone that denies motion access stays north-up', a
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 

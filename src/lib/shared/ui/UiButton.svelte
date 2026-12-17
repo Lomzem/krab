@@ -6,7 +6,7 @@
     FOCUS,
     PRESS,
     'not-aria-disabled:active:brightness-90 disabled:pointer-events-none disabled:opacity-50 aria-disabled:opacity-60',
-    'data-pending:cursor-progress data-pending:opacity-100 motion-safe:data-pending:animate-pulse'
+    'data-pending:opacity-100'
   ];
 
   const SIZES = {

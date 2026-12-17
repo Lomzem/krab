@@ -11,7 +11,7 @@ import {
   type RelayContextHandle,
   type RelayUser
 } from './convex-relay';
-import { expect, test as base, toastOf } from './fixtures';
+import { expect, positionReady, test as base, toastOf } from './fixtures';
 import { animationsSettled } from './settled';
 
 const HOST: RelayUser = {
@@ -72,7 +72,7 @@ const crewButton = (page: Page) =>
 
 const waitReady = async (page: Page) => {
   await expect(page.getByRole('button', { name: 'Drop pot' })).toBeVisible();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 };
 
 const signInEmailInOpenSheet = async (page: Page, user: RelayUser) => {

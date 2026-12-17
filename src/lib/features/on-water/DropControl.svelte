@@ -4,7 +4,6 @@
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
   import {
     ScrollArea,
-    ScrollAreaContent,
     ScrollAreaScrollbar,
     ScrollAreaThumb,
     ScrollAreaViewport
@@ -26,7 +25,6 @@
     attachButton,
     attachPrepare,
     denied,
-    finding = false,
     busy = false,
     pending = false,
     ondrop,
@@ -39,7 +37,6 @@
     attachButton: Attachment<HTMLButtonElement>;
     attachPrepare: Attachment<HTMLButtonElement>;
     denied: boolean;
-    finding?: boolean;
     busy?: boolean;
     pending?: boolean;
     ondrop: () => void;
@@ -76,11 +73,12 @@
     const group = node.parentElement;
     if (!strip || !group) return;
     const layout = new ResizeObserver(() => {
-      const box = strip.getBoundingClientRect();
-      const item = node.getBoundingClientRect();
-      if (item.left < box.left) strip.scrollLeft += item.left - box.left;
-      else if (item.right > box.right)
-        strip.scrollLeft += item.right - box.right;
+      const left = node.offsetLeft;
+      const right = left + node.offsetWidth;
+      if (left < strip.scrollLeft) strip.scrollLeft = left;
+      else if (right > strip.scrollLeft + strip.clientWidth)
+        strip.scrollLeft = right - strip.clientWidth;
+      strip.dispatchEvent(new Event('scroll'));
     });
     layout.observe(strip);
     for (const option of group.children) layout.observe(option);
@@ -116,58 +114,58 @@
       {feedback}
     </p>
   {/if}
-  <div class={['@container', selected && 'flex flex-wrap gap-x-1 gap-y-2']}>
+  <div
+    class={['@container/dock', selected && 'flex flex-wrap gap-x-1 gap-y-2']}
+  >
     {#if selected}
       <div
-        class="flex w-full min-w-0 items-center gap-1.5 @max-[13rem]:flex-1 @max-[13rem]:gap-0 compact:flex-1"
+        class="flex w-full min-w-0 items-center gap-1.5 @max-[13rem]/dock:flex-1 @max-[13rem]/dock:gap-0 compact:flex-1"
       >
         <ScrollArea type="auto" class="-mb-1.5 min-w-0 flex-1 pb-1.5">
-          <ScrollAreaViewport class="gear-strip-viewport w-full">
-            <ScrollAreaContent>
-              <RadioGroup
-                aria-label="Gear to drop"
-                name="drop-gear"
-                class="flex w-max min-w-full items-center gap-1.5"
-                value={selected.code}
-                onValueChange={(next: string | null) => {
-                  if (next) select(next);
-                }}
-              >
-                {#each board.available as { item, state } (item.code)}
-                  {@const itemReady = state === 'ready'}
-                  <Radio
-                    {@attach selected.code === item.code
-                      ? revealSelection
-                      : undefined}
-                    value={item.code}
-                    class={[
-                      'relative flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]:px-0.5 @max-[13rem]:text-sm',
-                      FOCUS_INSET,
-                      itemReady
-                        ? 'border-primary-ink bg-accent text-accent-foreground'
-                        : 'border-border bg-secondary text-foreground'
-                    ]}
+          <ScrollAreaViewport class="gear-strip-viewport relative w-full">
+            <RadioGroup
+              aria-label="Gear to drop"
+              name="drop-gear"
+              class="flex w-full items-center gap-1.5"
+              value={selected.code}
+              onValueChange={(next: string | null) => {
+                if (next) select(next);
+              }}
+            >
+              {#each board.available as { item, state } (item.code)}
+                {@const itemReady = state === 'ready'}
+                <Radio
+                  {@attach selected.code === item.code
+                    ? revealSelection
+                    : undefined}
+                  value={item.code}
+                  class={[
+                    'relative flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]/dock:px-0.5 @max-[13rem]/dock:text-sm',
+                    FOCUS_INSET,
+                    itemReady
+                      ? 'border-primary-ink bg-accent text-accent-foreground'
+                      : 'border-border bg-secondary text-foreground'
+                  ]}
+                >
+                  <span class="contents @max-[13rem]/dock:hidden"
+                    ><GearIcon kind={item.kind} size={16} /></span
                   >
-                    <span class="contents @max-[13rem]:hidden"
-                      ><GearIcon kind={item.kind} size={16} /></span
-                    >
-                    <bdi
+                  <bdi
+                    aria-hidden="true"
+                    class="truncate @max-[13rem]/dock:[overflow-wrap:anywhere] @max-[13rem]/dock:whitespace-normal"
+                    >{marks.get(item.code)}</bdi
+                  ><span class="sr-only"
+                    >{itemReady ? `${item.code}, ready` : item.code}</span
+                  >
+                  {#if itemReady}
+                    <span
+                      class="size-2 flex-none rounded-full bg-action @max-[13rem]/dock:absolute @max-[13rem]/dock:top-0 @max-[13rem]/dock:right-0"
                       aria-hidden="true"
-                      class="truncate @max-[13rem]:[overflow-wrap:anywhere] @max-[13rem]:whitespace-normal"
-                      >{marks.get(item.code)}</bdi
-                    ><span class="sr-only"
-                      >{itemReady ? `${item.code}, ready` : item.code}</span
-                    >
-                    {#if itemReady}
-                      <span
-                        class="size-2 flex-none rounded-full bg-action @max-[13rem]:absolute @max-[13rem]:top-0 @max-[13rem]:right-0"
-                        aria-hidden="true"
-                      ></span>
-                    {/if}
-                  </Radio>
-                {/each}
-              </RadioGroup>
-            </ScrollAreaContent>
+                    ></span>
+                  {/if}
+                </Radio>
+              {/each}
+            </RadioGroup>
           </ScrollAreaViewport>
           <ScrollAreaScrollbar
             orientation="horizontal"
@@ -187,7 +185,7 @@
       class={[
         'flex flex-wrap items-stretch gap-2',
         selected &&
-          'w-full @max-[13rem]:contents compact:w-auto compact:flex-nowrap'
+          'w-full @max-[13rem]/dock:contents compact:w-auto compact:flex-nowrap'
       ]}
     >
       {#if !selected}
@@ -211,7 +209,7 @@
         {@attach attachPrepare}
         aria-label={board.prepared ? 'Next drop ready' : 'Next drop'}
         class={[
-          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-control border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]:w-13 @max-[13rem]:w-11 compact:min-h-14',
+          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-control border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]/dock:w-13 @max-[13rem]/dock:w-11 compact:min-h-14',
           FOCUS,
           PRESS,
           board.prepared
@@ -236,11 +234,11 @@
         data-pending={pending || undefined}
         aria-describedby={summary ? 'drop-summary' : undefined}
         class={[
-          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-control bg-action px-3 py-1.5 text-title leading-tight font-semibold text-action-foreground active:brightness-95 aria-disabled:opacity-60 data-pending:cursor-progress data-pending:opacity-100 motion-safe:data-pending:animate-pulse @max-[21rem]:px-2 compact:min-h-14 compact:py-1',
+          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-control bg-action px-3 py-1.5 text-title leading-tight font-semibold text-action-foreground active:brightness-95 aria-disabled:opacity-60 data-pending:opacity-100 @max-[21rem]/dock:px-2 compact:min-h-14 compact:py-1',
           FOCUS,
           PRESS,
           selected
-            ? 'basis-36 @max-[21rem]:text-control compact:max-w-[min(20rem,50vw)] compact:grow-0 compact:basis-auto compact:text-control'
+            ? 'basis-36 @max-[21rem]/dock:text-control compact:max-w-[min(20rem,50vw)] compact:grow-0 compact:basis-auto compact:text-control'
             : 'basis-28'
         ]}
         onpointerdown={(event) => {
@@ -263,18 +261,14 @@
         }}
       >
         <span class="flex max-w-full items-center gap-2">
-          <span class="flex-none @max-[21rem]:hidden"
+          <span class="flex-none @max-[21rem]/dock:hidden"
             ><GearIcon kind={selected?.kind ?? kind} size={22} /></span
           >
           <span class="[overflow-wrap:anywhere]">Drop {name}</span>
         </span>
         {#if denied}
-          <span class="text-sm font-medium @max-[21rem]:text-xs"
+          <span class="text-sm font-medium @max-[21rem]/dock:text-xs"
             >without position</span
-          >
-        {:else if finding}
-          <span class="text-sm font-medium @max-[21rem]:text-xs"
-            >Finding position</span
           >
         {/if}
         {#if summary}
@@ -283,9 +277,7 @@
             aria-hidden="true"
             class={[
               'max-w-full text-sm font-medium [overflow-wrap:anywhere]',
-              denied || finding
-                ? 'sr-only'
-                : 'line-clamp-2 compact:line-clamp-1'
+              denied ? 'sr-only' : 'line-clamp-2 compact:line-clamp-1'
             ]}>{summary}</span
           >
         {/if}

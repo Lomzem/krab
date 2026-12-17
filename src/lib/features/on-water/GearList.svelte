@@ -23,6 +23,7 @@
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import Confirm from './Confirm.svelte';
   import { crewAlertOf, PROBLEM } from './controls';
+  import { compareGearRows } from './gear-order';
   import GearForm from './GearForm.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
@@ -236,7 +237,9 @@
     !search || gearCodeKey(name).includes(gearCodeKey(search));
   const aboard = $derived(
     filter === 'all'
-      ? (viewGear?.aboard.filter((row) => matches(row.name)) ?? [])
+      ? (viewGear?.aboard
+          .filter((row) => matches(row.name))
+          .toSorted(compareGearRows) ?? [])
       : []
   );
   const slots = $derived(
@@ -247,7 +250,9 @@
   );
   const extras = $derived(
     filter === 'all' || filter === 'in-water'
-      ? viewBoard.extraInWater.filter((row) => matches(row.name))
+      ? viewBoard.extraInWater
+          .filter((row) => matches(row.name))
+          .toSorted(compareGearRows)
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
@@ -330,11 +335,13 @@
       filter = 'all';
     }
     await tick();
-    if (code)
-      document
-        .querySelector<HTMLElement>(`[data-roster-code="${CSS.escape(code)}"]`)
-        ?.focus();
-    else document.getElementById('add-gear')?.focus();
+    if (code) {
+      const target = document.querySelector<HTMLElement>(
+        `[data-roster-code="${CSS.escape(code)}"]`
+      );
+      target?.closest('li')?.scrollIntoView({ block: 'nearest' });
+      target?.focus();
+    } else document.getElementById('add-gear')?.focus();
   };
 
   const showMoreCollected = async () => {

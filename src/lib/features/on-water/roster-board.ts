@@ -4,6 +4,7 @@ import {
   type GearRow,
   type Kind
 } from '#lib/features/trip/index.js';
+import { compareGearNames, compareText } from './gear-order';
 import type { NextDrop } from './next-drop.svelte';
 import { setupSummary } from './next-drop-prep';
 
@@ -77,7 +78,11 @@ export const buildGearBoard = (
       };
     }
     return { state: 'available', item, rename };
-  });
+  }).toSorted(
+    (a, b) =>
+      compareGearNames(a.item.code, b.item.code) ||
+      compareText(a.item.gearId ?? '', b.item.gearId ?? '')
+  );
   const available = slots.filter((slot) => slot.state !== 'in-water');
   const preferredItem = items.get(preferred);
   const selected =

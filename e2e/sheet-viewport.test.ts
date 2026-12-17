@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, toastOf } from './fixtures';
+import { expect, positionReady, test, toastOf } from './fixtures';
 
 const aboveKeyboard = (sheet: Element) => {
   const viewport = window.visualViewport;
@@ -137,7 +137,7 @@ test('Gear keeps multiline entry steady and inline Save reachable above the keyb
 test('Map filter, End trip and Account move focus inside on their first open while their code loads', async ({
   page
 }) => {
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).tap();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 

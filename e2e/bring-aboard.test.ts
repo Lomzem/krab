@@ -1,5 +1,6 @@
 import {
   expect,
+  positionReady,
   storedBaits,
   storedCollections,
   storedPlacements,
@@ -18,7 +19,7 @@ test('bring a pot aboard offline, undo, then lift and drop it again after reload
   await injectStorageFaults(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).tap();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).tap();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   const placements = await storedPlacements(page);
@@ -128,7 +129,7 @@ test('dropping named gear from Aboard uses a new preparation once', async ({
 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).tap();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await gear.tap();
   await page.getByLabel('Gear name', { exact: true }).fill('B7');
   await page.getByRole('button', { name: 'Add pot', exact: true }).tap();

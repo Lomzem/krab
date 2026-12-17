@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test, toastOf } from './fixtures';
+import { expect, positionReady, test, toastOf } from './fixtures';
 
 const PHONES = [
   {
@@ -32,7 +32,7 @@ for (const { phone, setup } of PHONES) {
 
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await page.getByRole('button', { name: 'Drop pot' }).click();
@@ -119,7 +119,7 @@ test('a phone that keeps the screen on holds one lock during a trip, takes it ag
   await page.addInitScript(holdLocksLikeAPhone);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   expect(await locksHeld(page)).toEqual({ held: 0, most: 0 });
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');

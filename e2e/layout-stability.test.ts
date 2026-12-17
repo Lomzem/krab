@@ -10,7 +10,16 @@ import {
   createConvexRelay,
   type RelayUser
 } from './convex-relay';
-import { expect, holdStorage, releaseStorage, test, toastOf } from './fixtures';
+import {
+  expect,
+  holdStorage,
+  positionReady,
+  releaseStorage,
+  test,
+  toastOf
+} from './fixtures';
+import { MADE_UP_SEA } from '../playwright.config';
+import { deliverFix, holdFixes, letFixAge } from './held-geolocation';
 import {
   layoutReport,
   observeLayout,
@@ -59,7 +68,7 @@ const boot = async (page: Page) => {
   });
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Drop pot' })).toBeVisible();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 };
 
 const control = async (page: Page, body: string) => {
@@ -357,6 +366,46 @@ for (const viewport of VIEWPORTS) {
     steady(await layoutReport(page), 'gear saving');
     await releaseStorage(page);
     await expect(sheet).toBeHidden();
+  });
+
+  test(`at ${size} a fix going stale while on Gear causes zero layout shift`, async ({
+    page
+  }) => {
+    const start = new Date('2031-03-04T05:00:00Z');
+    const away = { ...MADE_UP_SEA, latitude: MADE_UP_SEA.latitude + 0.001 };
+
+    await page.setViewportSize(viewport);
+    await observeLayout(page);
+    await holdFixes(page);
+    await letFixAge(page);
+    await page.addInitScript(() => {
+      localStorage.setItem('krab.location-explained', 'yes');
+    });
+    await page.clock.install({ time: start });
+    await page.goto('/');
+    await expect(page.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+    await deliverFix(page, MADE_UP_SEA);
+    await positionReady(page);
+    await page.getByRole('button', { name: 'Drop pot' }).click();
+    await expect(toastOf(page)).toContainText('Pot 1 dropped');
+    await page.clock.fastForward(8500);
+    await expect(toastOf(page)).toBeHidden();
+
+    await deliverFix(page, away);
+    await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    const row = page
+      .getByRole('main')
+      .getByRole('button')
+      .filter({ hasText: 'Pot 1' });
+    await expect(row).toContainText('ft');
+    await settleLayout(page);
+    await resetLayout(page);
+
+    await page.clock.fastForward(5001);
+    await expect(row).not.toContainText('ft');
+    await expect(page.getByText('Finding position')).toHaveCount(0);
+    await settleLayout(page);
+    steady(await layoutReport(page), 'fix goes stale on Gear');
   });
 }
 

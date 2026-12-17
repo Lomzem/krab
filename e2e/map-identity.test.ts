@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, storedDrops, test, toastOf } from './fixtures';
+import { expect, positionReady, storedDrops, test, toastOf } from './fixtures';
 
 const refuseWrite = (page: Page) =>
   page.evaluate(() => {
@@ -16,7 +16,7 @@ const refuseWrite = (page: Page) =>
 const addGear = async (page: Page, names: string[]) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await page.getByRole('button', { name: 'Add several' }).click();
   await page
@@ -117,9 +117,9 @@ test('long gear names stay distinct on the strip and the full list selects witho
   expect(thumbBox?.width ?? 0).toBeGreaterThan(0);
   const all = dock.getByRole('button', { name: 'Choose gear' });
   await all.tap();
-  await expect(
-    sheet.getByRole('button', { name: /TrapAEastRedZZ/ })
-  ).toContainText('45 ft');
+  await expect(sheet.getByRole('button', { name: /^Blue / })).toContainText(
+    '45 ft'
+  );
   const blue = names[13];
   const choose = sheet.getByRole('button', { name: blue });
   await expect(choose).toContainText('Available');

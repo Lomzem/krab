@@ -301,7 +301,7 @@ it('keeps Undo after refused preparation changes and still commits drops when se
 it('restores the gear selection on Undo even without a draft when storage refuses it', async () => {
   phoneStorage();
   const water = await onWater();
-  water.roster.addMany('South\nNorth', 'pot', null);
+  water.roster.addMany('Alpha\nNorth', 'pot', null);
   water.roster.select('North');
   await water.drop('pot', 'North');
   const undo = undoOffer(water);
@@ -315,7 +315,7 @@ it('restores the gear selection on Undo even without a draft when storage refuse
 it('leaves the next drop alone when a stale Undo finds the gear already collected', async () => {
   phoneStorage();
   const water = await onWater();
-  water.roster.addMany('South\nNorth', 'pot', null);
+  water.roster.addMany('Alpha\nNorth', 'pot', null);
   water.next.saveFor('North', PREPARED, 'North');
   await water.drop('pot', 'North');
   const undo = undoOffer(water);
@@ -323,7 +323,7 @@ it('leaves the next drop alone when a stale Undo finds the gear already collecte
   await water.undo(undo);
   expect(water.notice?.text).toMatch(/Couldn't undo.*North changed/);
   expect(water.next.isReadyFor('North')).toBe(false);
-  expect(water.roster.board(null).selected?.code).toBe('South');
+  expect(water.roster.board(null).selected?.code).toBe('Alpha');
 });
 
 it('stores exactly the Drop again setup it previews for a moved drop with zero depth, a blank preparation and a zero-depth preparation', async () => {
