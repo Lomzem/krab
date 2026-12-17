@@ -4,7 +4,11 @@
   import { elementRef } from '#lib/shared/element-ref.js';
   import { onMount, tick } from 'svelte';
   import { keepScreenAwakeWhile } from '#lib/features/app-shell/index.js';
-  import { CloudSync } from '#lib/features/cloud-sync/index.js';
+  import {
+    capturePendingJoin,
+    CloudSync,
+    SharedSessionController
+  } from '#lib/features/cloud-sync/index.js';
   import {
     Compass,
     compassChoice,
@@ -28,6 +32,7 @@
   import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import { lazyView } from '#lib/shared/lazy-view.svelte.js';
+  import Confirm from './Confirm.svelte';
   import DirectionCue from './DirectionCue.svelte';
   import DockRow from './DockRow.svelte';
   import DockStatus from './DockStatus.svelte';
@@ -73,11 +78,34 @@
   const pastTripsView = lazyView(() => import('./PastTrips.svelte'));
   const endTripView = lazyView(() => import('./EndTripSheet.svelte'));
   const accountView = lazyView(() => import('./AccountSheet.svelte'));
+  const crewView = lazyView(() => import('./CrewSheet.svelte'));
+  const joinTripView = lazyView(() => import('./JoinTripSheet.svelte'));
 
+  const initialPendingJoin = capturePendingJoin();
   const watch = new PositionWatch();
   const water = new OnWater(watch);
   const roster = water.roster;
   const cloud = CloudSync.fromEnv(water.sync);
+  let endedTripId = $state<string | null>(null);
+  const shared = SharedSessionController.fromCloud(water.sharedStore, cloud, {
+    onUndoChanged: () => {
+      water.sharedUndoChanged();
+    },
+    onRenumbered: ({ dropId, number }) => {
+      water.sharedRenumbered(dropId, number);
+    },
+    onRemoteEvent: (event) => {
+      water.handleSharedRemoteEvent(event);
+      if (
+        event.kind === 'finalized' &&
+        event.reason === 'ended' &&
+        event.archivedTripId !== null
+      ) {
+        endedTripId = event.archivedTripId;
+      }
+    }
+  });
+  water.attachShared(shared);
   water.observeQueued((pending) => {
     cloud.wrote(pending);
   });
@@ -153,9 +181,25 @@
   let endButton = $state<HTMLButtonElement>();
   let endOpen = $state(false);
   let ending = $state(false);
-  let endedTripId = $state<string | null>(null);
   let accountOpen = $state(cloud.returningProvider !== null);
   let accountButton = $state<HTMLButtonElement>();
+  let crewOpen = $state(false);
+  let joinOpen = $state(
+    initialPendingJoin !== null &&
+      cloud.configured &&
+      cloud.returningProvider === null
+  );
+  let shareConfirmOpen = $state(false);
+  let shareBusy = $state(false);
+  let pendingIntent = $state<'share' | 'join' | null>(
+    initialPendingJoin !== null && cloud.returningProvider !== null
+      ? 'join'
+      : null
+  );
+  let mapCrewButton = $state<HTMLButtonElement>();
+  let gearCrewButton = $state<HTMLButtonElement>();
+  let shareButton = $state<HTMLButtonElement>();
+  let joinButton = $state<HTMLButtonElement>();
   let pastTripId = $state<string | null>(null);
   let pastTrips = $state<{ heading: () => HTMLElement | null }>();
   let pastShow = $state<string | null>(null);
@@ -172,7 +216,8 @@
   const gearSheet = new GearSheetSession({
     trips: () => allTrips,
     prepared: () => preparedSetups,
-    save: (dropId, edit, nextKind) => water.save(dropId, edit, nextKind),
+    save: (dropId, edit, nextKind, sharedBase) =>
+      water.save(dropId, edit, nextKind, sharedBase),
     reassign: (dropId, code, swapId) => water.reassign(dropId, code, swapId),
     collect: (dropId) => water.collect(dropId),
     lift: (dropId) => water.lift(dropId),
@@ -203,7 +248,9 @@
     },
     showOnMap: (target) => {
       show(target);
-    }
+    },
+    isSharedDrop: (dropId) => water.isSharedDrop(dropId),
+    sharedRevOf: (dropId) => water.sharedRevOf(dropId)
   });
   const rowStatus = $derived(explained ? readiness.status : null);
   const dockStatus = $derived(
@@ -318,11 +365,39 @@
     const frame = requestAnimationFrame(() => {
       void loadChartMap();
     });
-    const disconnect = cloud.connect();
+    const disconnectCloud = cloud.connect();
+    const disconnectShared = shared?.connect();
     return () => {
       cancelAnimationFrame(frame);
-      disconnect();
+      disconnectShared?.();
+      disconnectCloud();
     };
+  });
+
+  $effect(() => {
+    water.syncSharedRoster();
+  });
+
+  $effect(() => {
+    if (shared && !shared.active && crewOpen) crewOpen = false;
+  });
+
+  $effect(() => {
+    if (!cloud.verified || !shared) return;
+    if (pendingIntent === 'share') {
+      pendingIntent = null;
+      accountOpen = false;
+      requestShareTrip();
+      return;
+    }
+    if (
+      pendingIntent === 'join' ||
+      (shared.pendingJoin !== null && accountOpen && !joinOpen)
+    ) {
+      pendingIntent = null;
+      accountOpen = false;
+      joinOpen = true;
+    }
   });
 
   $effect(() => {
@@ -340,6 +415,20 @@
     if (!accountOpen) return;
     void accountView.request().then((view) => {
       if (!view) accountOpen = false;
+    });
+  });
+
+  $effect(() => {
+    if (!crewOpen) return;
+    void crewView.request().then((view) => {
+      if (!view) crewOpen = false;
+    });
+  });
+
+  $effect(() => {
+    if (!joinOpen) return;
+    void joinTripView.request().then((view) => {
+      if (!view) joinOpen = false;
     });
   });
 
@@ -463,14 +552,99 @@
     void switchTo('map');
   };
 
+  const performShareTrip = async () => {
+    if (!shared || shareBusy) return;
+    shareBusy = true;
+    const initialRoster = roster.items.map((item) => ({
+      gearId: crypto.randomUUID(),
+      code: item.code,
+      kind: item.kind
+    }));
+    const res = await shared.createSession({
+      ...(water.trip ? { initialTrip: water.trip } : {}),
+      ...(initialRoster.length > 0 ? { initialRoster } : {})
+    });
+    shareBusy = false;
+    shareConfirmOpen = false;
+    if (res.kind === 'ok') {
+      crewOpen = true;
+      return;
+    }
+    if (res.kind === 'already-in-session') {
+      void shared.syncNow();
+      crewOpen = true;
+      return;
+    }
+    water.sayNotice(
+      res.kind === 'offline' ? 'Offline, retry later' : "Couldn't share trip"
+    );
+  };
+
+  const requestShareTrip = () => {
+    if (!shared || shareBusy) return;
+    if (!cloud.verified) {
+      pendingIntent = 'share';
+      accountOpen = true;
+      return;
+    }
+    if (water.unsaved.length > 0 || busy) {
+      water.sayNotice('Save drops first');
+      return;
+    }
+    if (water.trip !== null && water.trip.drops.length > 0) {
+      shareConfirmOpen = true;
+      return;
+    }
+    void performShareTrip();
+  };
+
+  const requestJoinTrip = () => {
+    if (!shared) return;
+    if (!cloud.verified) {
+      pendingIntent = 'join';
+      accountOpen = true;
+      return;
+    }
+    joinOpen = true;
+  };
+
+  const crewReturnFocus = () => {
+    if (tab === 'map' && mapCrewButton?.isConnected) return mapCrewButton;
+    if (tab === 'gear' && gearCrewButton?.isConnected) return gearCrewButton;
+    return restingFocus();
+  };
+
+  const shareReturnFocus = () =>
+    shareButton?.isConnected ? shareButton : restingFocus();
+
+  const joinReturnFocus = () =>
+    joinButton?.isConnected ? joinButton : restingFocus();
+
+  const mapCrew = $derived(
+    shared?.active && shared.session
+      ? {
+          count: shared.session.memberCount,
+          status: shared.status,
+          hasAlert: shared.conflicts.length > 0 || shared.recovery.length > 0,
+          onopen: () => {
+            crewOpen = true;
+          },
+          attachButton: elementRef<HTMLButtonElement>((element) => {
+            mapCrewButton = element;
+          })
+        }
+      : null
+  );
+
   const endTrip = async (choice: 'keep' | 'discard') => {
     const trip = water.trip;
     if (!trip || ending) return;
+    const wasShared = shared?.active === true;
     ending = true;
     const ended = await water.endTrip(trip.id, choice);
     ending = false;
     if (ended) {
-      endedTripId = trip.id;
+      if (!wasShared) endedTripId = trip.id;
       endOpen = false;
       cloud.tripEnded();
     }
@@ -656,6 +830,7 @@
             void switchTo('gear').then(() => {
               gearHeading?.focus();
             })}
+          crew={mapCrew}
           active={tab === 'map'}
         />
       {:else if tab === 'map' && water.load === 'failed'}
@@ -696,6 +871,32 @@
           onviewended={() => void viewEndedTrip()}
           attachEndButton={elementRef<HTMLButtonElement>((element) => {
             endButton = element;
+          })}
+          cloudConfigured={cloud.configured}
+          sharedActive={shared?.active ?? false}
+          isHost={shared?.session?.role !== 'member'}
+          crewCount={shared?.session?.memberCount ?? 0}
+          crewStatus={shared?.status ?? 'idle'}
+          conflictCount={shared?.conflicts.length ?? 0}
+          recoveryCount={shared?.recovery.length ?? 0}
+          remoteTick={shared?.remoteTick ?? 0}
+          localTick={water.localTick}
+          onshare={requestShareTrip}
+          onjoin={requestJoinTrip}
+          oncrew={() => {
+            crewOpen = true;
+          }}
+          ondismissrecovery={() => {
+            void shared?.dismissRecovery();
+          }}
+          attachCrewButton={elementRef<HTMLButtonElement>((element) => {
+            gearCrewButton = element;
+          })}
+          attachShareButton={elementRef<HTMLButtonElement>((element) => {
+            shareButton = element;
+          })}
+          attachJoinButton={elementRef<HTMLButtonElement>((element) => {
+            joinButton = element;
           })}
           bind:heading={gearHeading}
         />
@@ -794,6 +995,7 @@
       unsaved={water.unsaved}
       open={endOpen && endTripView.ready && water.trip !== null}
       busy={ending}
+      crewCount={shared?.active ? (shared.session?.memberCount ?? 1) : 1}
       onend={(choice) => void endTrip(choice)}
       onclose={() => {
         endOpen = false;
@@ -802,6 +1004,68 @@
       notice={water.notice}
     />
   {/if}
+
+  {#if shared && crewView.view}
+    {@const CrewSheet = crewView.view}
+    <CrewSheet
+      open={crewOpen && crewView.ready && shared.active}
+      {shared}
+      onclose={() => {
+        crewOpen = false;
+      }}
+      onend={() => {
+        endOpen = true;
+      }}
+      returnFocus={crewReturnFocus}
+      notice={water.notice}
+    />
+  {/if}
+
+  {#if shared && joinTripView.view}
+    {@const JoinTripSheet = joinTripView.view}
+    <JoinTripSheet
+      open={joinOpen && joinTripView.ready}
+      {cloud}
+      {shared}
+      hasActiveSolo={!shared.active && water.trip !== null}
+      soloTripId={!shared.active ? (water.trip?.id ?? null) : null}
+      blockedByUnsaved={water.unsaved.length > 0 || busy}
+      onclose={() => {
+        joinOpen = false;
+      }}
+      onsignin={() => {
+        pendingIntent = 'join';
+        accountOpen = true;
+      }}
+      onjoined={(alreadyMember: boolean) => {
+        joinOpen = false;
+        if (alreadyMember) crewOpen = true;
+      }}
+      onendcurrent={() => {
+        endOpen = true;
+      }}
+      returnFocus={joinReturnFocus}
+      notice={water.notice}
+    />
+  {/if}
+
+  <Confirm
+    open={shareConfirmOpen}
+    title="Share active trip?"
+    keep="Keep solo"
+    go="Share trip"
+    goVariant="primary"
+    busy={shareBusy}
+    onkeep={() => {
+      shareConfirmOpen = false;
+    }}
+    ongo={() => void performShareTrip()}
+    returnFocus={shareReturnFocus}
+    notice={water.notice}
+  >
+    <p>Crew sees positions and notes</p>
+    <p>All drops move to crew</p>
+  </Confirm>
 
   <footer
     class={[
@@ -962,8 +1226,15 @@
   <AccountSheet
     open={accountOpen && accountView.ready}
     {cloud}
+    {shared}
+    onshare={requestShareTrip}
+    onjoin={requestJoinTrip}
+    oncrew={() => {
+      crewOpen = true;
+    }}
     onclose={() => {
       accountOpen = false;
+      if (!cloud.verified) pendingIntent = null;
     }}
     returnFocus={() =>
       accountButton?.isConnected ? accountButton : restingFocus()}

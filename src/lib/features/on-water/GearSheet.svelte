@@ -205,6 +205,38 @@
     !notice.offer.failed &&
     notice.offer.dropId === subject?.drop.id}
 >
+  {#snippet banner()}
+    {#if session.remoteDeleted}
+      <div
+        role="alert"
+        class="fixed top-2 right-14 left-4 z-30 mx-auto flex w-fit max-w-[calc(100%-4.5rem)] items-center justify-between gap-3 rounded-control border border-input bg-card px-3 py-1.5 text-base font-medium text-foreground shadow-sm"
+      >
+        <span>Removed by crew</span>
+        <UiButton
+          size="compact"
+          variant="outline"
+          onclick={() => {
+            session.close();
+          }}>Close</UiButton
+        >
+      </div>
+    {:else if session.remoteUpdated}
+      <div
+        role="status"
+        class="fixed top-2 right-14 left-4 z-30 mx-auto flex w-fit max-w-[calc(100%-4.5rem)] items-center justify-between gap-3 rounded-control border border-input bg-card px-3 py-1.5 text-base font-medium text-foreground shadow-sm"
+      >
+        <span>Updated by crew</span>
+        <UiButton
+          size="compact"
+          variant="accent-outline"
+          onclick={() => {
+            session.refreshFromRemote();
+          }}>Refresh</UiButton
+        >
+      </div>
+    {/if}
+  {/snippet}
+
   {#snippet icon()}
     {#if subject}
       <span
@@ -263,7 +295,7 @@
         variant="destructive-ghost"
         size="compact"
         class="mt-6 -ml-3"
-        aria-disabled={busy || session.saving}
+        aria-disabled={busy || session.saving || session.remoteDeleted}
         pending={session.pendingControl === 'delete'}
         onclick={() => {
           session.deleteDrop();
@@ -290,7 +322,7 @@
         {failure}
       </p>
     {/if}
-    {#if undoAction}
+    {#if undoAction && !session.remoteDeleted}
       <UiButton
         class="min-w-0 flex-[1_1_8rem] px-2"
         aria-description={undoAction.description}
@@ -304,7 +336,7 @@
       form={FORM_ID}
       variant={saveAction.variant}
       pending={session.writing}
-      aria-disabled={busy || session.saving}
+      aria-disabled={busy || session.saving || session.remoteDeleted}
       class="min-w-0 flex-[1_1_8rem] px-2"
     >
       <span class="inline-grid place-items-center">

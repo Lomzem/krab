@@ -154,7 +154,7 @@
           collectButton = element;
         })}
         class="min-h-14 w-full text-title"
-        aria-disabled={busy}
+        aria-disabled={busy || session.remoteDeleted}
         pending={session.pendingControl === 'collect'}
         onclick={() => {
           session.collect();
@@ -166,7 +166,7 @@
         <UiButton
           size="compact"
           aria-describedby="{idPrefix}-lift"
-          aria-disabled={busy || session.saving}
+          aria-disabled={busy || session.saving || session.remoteDeleted}
           pending={session.pendingControl === 'lift'}
           onclick={() => {
             session.lift();
@@ -175,7 +175,7 @@
         <UiButton
           size="compact"
           aria-describedby="{idPrefix}-move"
-          aria-disabled={busy || session.saving}
+          aria-disabled={busy || session.saving || session.remoteDeleted}
           pending={session.pendingControl === 'move'}
           onclick={() => {
             session.move();

@@ -78,6 +78,8 @@
     beside,
     onactivate,
     controls,
+    wideControls = false,
+    crewShown = false,
     failure,
     status = null,
     keepClear = null,
@@ -98,6 +100,8 @@
     beside?: Snippet<[spot: Spot]>;
     onactivate: (spot: Spot) => void;
     controls?: Snippet;
+    wideControls?: boolean;
+    crewShown?: boolean;
     failure?: Snippet;
     status?: string | null;
     keepClear?: string | null;
@@ -883,7 +887,9 @@
     untrack(() => {
       if (
         framePending ||
-        (overview && drawn.some(outsideSafeArea(safeArea())))
+        (overview &&
+          selected === null &&
+          drawn.some(outsideSafeArea(safeArea())))
       ) {
         framePending = false;
         void frameSoon();
@@ -891,23 +897,44 @@
     });
   });
 
-  const followCover = (shown: HTMLElement | undefined, across: boolean) => {
+  let lastCrewShown = untrack(() => crewShown);
+  let suppressTopCover = false;
+
+  $effect.pre(() => {
+    if (crewShown === lastCrewShown) return;
+    lastCrewShown = crewShown;
+    suppressTopCover = true;
+    const frameId = requestAnimationFrame(() => {
+      suppressTopCover = false;
+    });
+    return () => {
+      cancelAnimationFrame(frameId);
+    };
+  });
+
+  const followCover = (
+    shown: HTMLElement | undefined,
+    across: boolean,
+    guarded = false
+  ) => {
     if (!shown) return;
     const watch = new ResizeObserver(() => {
-      if (!active) return;
+      if (!active || (guarded && suppressTopCover)) return;
       if (overview) void frameSoon();
       else clearOf(shown, across);
     });
     watch.observe(shown);
     return () => {
       watch.disconnect();
-      if (active && overview) void frameSoon();
+      if (active && overview && !(guarded && suppressTopCover)) {
+        void frameSoon();
+      }
     };
   };
 
   $effect(() => followCover(notice, false));
 
-  $effect(() => followCover(topCapsule, true));
+  $effect(() => followCover(topCapsule, true, true));
 
   $effect(() => followCover(statusCover, true));
 
@@ -1090,7 +1117,12 @@
       <div
         bind:this={notice}
         role={active ? 'status' : undefined}
-        class="z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-xs landscape-map:max-w-[calc(100%-8.5rem)]"
+        class={[
+          'z-10 col-start-1 row-start-1 m-3 flex max-w-[calc(100%-5.5rem)] flex-wrap items-center gap-x-1 self-start justify-self-start rounded-control border border-input bg-card px-2.5 py-1.5 text-sm leading-tight font-medium text-foreground shadow-xs',
+          wideControls
+            ? 'landscape-map:max-w-[calc(100%-11.5rem)]'
+            : 'landscape-map:max-w-[calc(100%-8.5rem)]'
+        ]}
       >
         <p>{noticeText}</p>
         {#if canRetry}

@@ -107,6 +107,7 @@ export type SharedTripStore = {
       readonly state: SharedLocalState;
       readonly applied: number;
       readonly gap: boolean;
+      readonly remoteOps: readonly SharedRemoteOp[];
     },
     StorageFailed
   >;
@@ -120,6 +121,7 @@ export type SharedTripStore = {
       readonly state: SharedLocalState;
       readonly needsPull: boolean;
       readonly changedOpIds: readonly string[];
+      readonly newConflictCount: number;
       readonly ended: boolean;
     },
     StorageFailed
@@ -666,7 +668,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         return Result.succeed({
           put: [],
           remove: [],
-          result: { state: shared, applied: 0, gap: false }
+          result: { state: shared, applied: 0, gap: false, remoteOps: [] }
         });
       }
       const ordered = [...ops].toSorted((a, b) => a.rev - b.rev);
@@ -674,6 +676,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
       let outbox = shared.outbox;
       let applied = 0;
       let gap = false;
+      const remoteOps: SharedRemoteOp[] = [];
 
       for (const remote of ordered) {
         if (remote.rev <= confirmed.rev) continue;
@@ -691,6 +694,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
           ? outcome.nextState
           : { ...confirmed, rev: remote.rev };
         const wasOwn = outbox.some((entry) => entry.opId === remote.opId);
+        if (!wasOwn && outcome.mutated) remoteOps.push(remote);
         const newRev = confirmed.rev;
         outbox = outbox.filter(
           (entry) =>
@@ -724,7 +728,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         put: [],
         remove: [],
         shared: next,
-        result: { state: next, applied, gap }
+        result: { state: next, applied, gap, remoteOps }
       });
     }),
   updateHeadMeta: ({ owner, sessionId, patch }) =>
@@ -761,6 +765,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
             state: shared,
             needsPull: false,
             changedOpIds: [],
+            newConflictCount: 0,
             ended: false
           }
         });
@@ -803,6 +808,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
           state: next,
           needsPull: state.needsPull,
           changedOpIds: state.changedOpIds,
+          newConflictCount: state.newConflicts.length,
           ended: state.ended
         }
       });

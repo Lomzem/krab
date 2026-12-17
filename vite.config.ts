@@ -13,7 +13,7 @@ const CLOUD = [
   { name: 'cloud-convex', test: /node_modules[\\/]convex[\\/]/ }
 ];
 const VIEWS =
-  /on-water[\\/](?:PastTrips|EndTripSheet|AccountSheet|MapFilterSheet)\.svelte$/;
+  /on-water[\\/](?:PastTrips|EndTripSheet|AccountSheet|MapFilterSheet|CrewSheet|JoinTripSheet)\.svelte$/;
 
 const chunks = () => {
   const boot = new Set<string>();

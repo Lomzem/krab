@@ -658,7 +658,14 @@ export const liveConvexTransport = (url: string): SharedTransport => {
         activeClient = null;
         if (!pending) return;
         const resolved = await pending.catch(() => null);
-        if (resolved) await resolved.client.close().catch(() => undefined);
+        if (resolved) {
+          await Promise.race([
+            resolved.client.close().catch(() => undefined),
+            new Promise<void>((resolve) => {
+              setTimeout(resolve, 250);
+            })
+          ]);
+        }
       })
   };
 };

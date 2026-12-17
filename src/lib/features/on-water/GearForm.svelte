@@ -80,11 +80,18 @@
     void switchMode(before.length + text.length);
   };
 
-  const submit = (event: SubmitEvent) => {
+  const commitEntry = () => {
+    if (roster.shared) {
+      return slot
+        ? roster.renameShared(slot.item, name, kind, gear)
+        : roster.addManyShared(name, kind, gear);
+    }
+    return slot ? slot.rename(name, kind) : roster.addMany(name, kind, gear);
+  };
+
+  const submit = async (event: SubmitEvent) => {
     event.preventDefault();
-    const outcome = slot
-      ? slot.rename(name, kind)
-      : roster.addMany(name, kind, gear);
+    const outcome = await commitEntry();
     if (outcome === 'renamed' || outcome === 'added') {
       ondone(slot ? name.trim() : entry?.names[0]);
       return;

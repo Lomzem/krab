@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import type { GearRow } from '#lib/features/trip/index.js';
   import { Button } from '@ui-sdk/svelte/button';
   import { FOCUS, PRESS } from '#lib/shared/control-states.js';
@@ -12,6 +13,7 @@
     unsaved,
     open,
     busy,
+    crewCount = 1,
     onend,
     onclose,
     returnFocus,
@@ -21,6 +23,7 @@
     unsaved: readonly Capture[];
     open: boolean;
     busy: boolean;
+    crewCount?: number;
     onend: (choice: 'keep' | 'discard') => void;
     onclose: () => void;
     returnFocus: () => HTMLElement | null | undefined;
@@ -28,8 +31,18 @@
   } = $props();
 
   let expanded = $state(false);
-  $effect(() => {
-    if (!open) expanded = false;
+  let shownUncollected = $state.raw<readonly GearRow[]>([]);
+  let shownCrewCount = $state(1);
+
+  $effect.pre(() => {
+    if (!open) {
+      expanded = false;
+      return;
+    }
+    untrack(() => {
+      shownUncollected = uncollected;
+      shownCrewCount = crewCount;
+    });
   });
 </script>
 
@@ -46,6 +59,9 @@
   {returnFocus}
   {notice}
 >
+  {#if shownCrewCount > 1}
+    <p class="text-muted-foreground">Ends trip for everyone</p>
+  {/if}
   {#if unsaved.length}
     <p class="font-semibold">
       {unsaved.length} unsaved {unsaved.length === 1 ? 'drop' : 'drops'}
@@ -56,7 +72,7 @@
     <p>Ending discards unsaved drops</p>
     <p>Keep going to retry</p>
   {/if}
-  {#if uncollected.length}
+  {#if shownUncollected.length}
     <div class="border-y border-border py-2.5">
       <Button
         class={[
@@ -69,16 +85,16 @@
           expanded = !expanded;
         }}
       >
-        <UncollectedMark size={20} />{uncollected.length} uncollected
+        <UncollectedMark size={20} />{shownUncollected.length} uncollected
         <span class="underline underline-offset-4"
           >{expanded ? 'Hide names' : 'Show names'}</span
         >
       </Button>
       {#if expanded}
         <ul
-          class="max-h-36 list-inside list-disc overflow-y-auto overscroll-contain [overflow-wrap:anywhere]"
+          class="h-28 list-inside list-disc overflow-y-auto overscroll-contain [overflow-wrap:anywhere]"
         >
-          {#each uncollected as row (row.drop.id)}
+          {#each shownUncollected as row (row.drop.id)}
             <li>{row.name}</li>
           {/each}
         </ul>

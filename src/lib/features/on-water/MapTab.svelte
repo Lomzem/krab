@@ -3,6 +3,8 @@
   import { Toggle } from '@ui-sdk/svelte/toggle';
   import { elementRef } from '#lib/shared/element-ref.js';
   import type { Snippet } from 'svelte';
+  import type { Attachment } from 'svelte/attachments';
+  import type { SharedStatus } from '#lib/features/cloud-sync/index.js';
   import Icon from '#lib/shared/Icon.svelte';
   import { lazyView } from '#lib/shared/lazy-view.svelte.js';
   import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
@@ -47,6 +49,7 @@
     onopen,
     newest,
     ongear,
+    crew = null,
     active = true
   }: {
     gear: ActiveGear | null;
@@ -65,6 +68,13 @@
     onopen: (dropId: string, returnFocus: () => HTMLElement | null) => void;
     newest: string | null;
     ongear: () => void;
+    crew?: {
+      readonly count: number;
+      readonly status: SharedStatus;
+      readonly hasAlert: boolean;
+      readonly onopen: () => void;
+      readonly attachButton?: Attachment<HTMLButtonElement>;
+    } | null;
     active?: boolean;
   } = $props();
 
@@ -282,7 +292,28 @@
     )
   ]);
   const hasFilter = $derived(gear !== null || past.length > 0);
-  const hasControls = $derived(hasFilter || compassShown);
+  const hasControls = $derived(hasFilter || compassShown || crew !== null);
+  const wideControls = $derived(crew !== null && (hasFilter || compassShown));
+  const crewLabel = $derived.by(() => {
+    if (!crew) return '';
+    const base = `Crew ${String(crew.count)}`;
+    if (crew.status === 'live') return `${base}, live`;
+    if (crew.status === 'connecting' || crew.status === 'reconnecting') {
+      return `${base}, reconnecting`;
+    }
+    return `${base}, offline`;
+  });
+  const crewIcon = $derived(
+    crew && (crew.status === 'offline' || crew.status === 'error')
+      ? ('crew-offline' as const)
+      : ('crew' as const)
+  );
+  const crewDot = $derived.by(() => {
+    if (!crew) return '';
+    if (crew.hasAlert) return 'bg-action';
+    if (crew.status === 'live') return 'bg-primary-ink';
+    return 'bg-warning';
+  });
 </script>
 
 {#snippet mapFailed()}
@@ -334,6 +365,29 @@
     </Toggle>
     <span id="compass-state" class="sr-only">{compassState}</span>
   {/if}
+  {#if crew}
+    {#if hasFilter || compassShown}
+      <span
+        class="mx-2 h-px bg-border landscape-map:mx-0 landscape-map:my-2 landscape-map:h-auto landscape-map:w-px"
+        aria-hidden="true"
+      ></span>
+    {/if}
+    <Button
+      {@attach crew.attachButton}
+      class="relative {CAPSULE_BUTTON}"
+      aria-haspopup="dialog"
+      aria-label={crewLabel}
+      onclick={() => {
+        crew.onopen();
+      }}
+    >
+      <Icon name={crewIcon} />
+      <span
+        class="absolute top-2 right-2 size-2 rounded-full {crewDot}"
+        aria-hidden="true"
+      ></span>
+    </Button>
+  {/if}
 {/snippet}
 
 <GearMap
@@ -350,6 +404,8 @@
   keepClear={newest}
   fitLabel={hides ? 'Fit shown gear' : 'Show all gear'}
   controls={hasControls ? mapControls : undefined}
+  {wideControls}
+  crewShown={crew !== null}
   failure={mapFailed}
   {active}
 >

@@ -34,6 +34,8 @@
     keepClear = null,
     fitLabel,
     controls,
+    wideControls = false,
+    crewShown = false,
     failure,
     status = null,
     frame,
@@ -52,6 +54,8 @@
     keepClear?: string | null;
     fitLabel?: string;
     controls?: Snippet;
+    wideControls?: boolean;
+    crewShown?: boolean;
     failure?: Snippet;
     status?: string | null;
     frame?: Snippet<[map: Snippet]>;
@@ -154,6 +158,8 @@
       {keepClear}
       {fitLabel}
       {controls}
+      {wideControls}
+      {crewShown}
       {failure}
       {status}
       {label}

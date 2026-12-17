@@ -40,6 +40,7 @@ export {
   type SharedAuthSource,
   type SharedControllerDeps,
   type SharedLockRequest,
+  type SharedRemoteEvent,
   type SharedStatus,
   type SignOutSharedOutcome
 } from './shared-controller.svelte';

@@ -2,6 +2,7 @@ import { Effect, Result } from 'effect';
 import {
   buildConfirmedState,
   EDITABLE_FIELDS,
+  replaySharedState,
   SHARED_LIMITS,
   type EditDropOp,
   type SharedConflict,
@@ -12,11 +13,11 @@ import {
   type SharedOp,
   type SharedOutboxOp,
   type SharedRecoveryItem,
+  type SharedRemoteOp,
   type SharedSessionMeta,
   type SharedSnapshotSession,
   type SharedTripStore,
-  type Trip,
-  type TripBook
+  type Trip
 } from '#lib/features/trip/index.js';
 import { cloudConfig, type CloudSync } from './controller.svelte';
 import type { SyncTimers } from './engine';
@@ -65,6 +66,22 @@ export type SharedLockRequest = <A>(
   task: () => Promise<A>
 ) => Promise<A>;
 
+export type SharedRemoteEvent =
+  | {
+      readonly kind: 'ops';
+      readonly ops: readonly SharedRemoteOp[];
+      readonly confirmed: SharedConfirmedState;
+    }
+  | { readonly kind: 'conflict'; readonly count: number }
+  | {
+      readonly kind: 'finalized';
+      readonly sessionId: string;
+      readonly reason: 'ended' | 'left' | 'removed' | 'expired';
+      readonly remote: boolean;
+      readonly archivedTripId: string | null;
+      readonly unsentCount: number;
+    };
+
 export type SharedControllerDeps = {
   readonly store: SharedTripStore;
   readonly transport: SharedTransport;
@@ -81,6 +98,7 @@ export type SharedControllerDeps = {
     readonly dropId: string;
     readonly number: number;
   }) => void;
+  readonly onRemoteEvent?: (event: SharedRemoteEvent) => void;
 };
 
 export type CreateSharedOutcome =
@@ -272,12 +290,15 @@ const cloudAuthSource = (cloud: CloudSync): SharedAuthSource => ({
 export class SharedSessionController {
   status = $state<SharedStatus>('idle');
   session = $state.raw<SharedSessionMeta | null>(null);
+  confirmed = $state.raw<SharedConfirmedState | null>(null);
+  replayed = $state.raw<SharedConfirmedState | null>(null);
   members = $state.raw<readonly SharedMember[]>([]);
   conflicts = $state.raw<readonly SharedConflict[]>([]);
   recovery = $state.raw<readonly SharedRecoveryItem[]>([]);
   pendingJoin = $state.raw<PendingJoin | null>(null);
   pendingCount = $state(0);
   inFlight = $state(false);
+  remoteTick = $state(0);
 
   readonly #deps: SharedControllerDeps;
   readonly #timers: SyncTimers;
@@ -321,19 +342,31 @@ export class SharedSessionController {
   }
 
   static fromCloud(
-    book: TripBook,
+    store: SharedTripStore,
     cloud: CloudSync,
-    convexUrl?: string | null
+    options?: {
+      readonly convexUrl?: string | null;
+      readonly onUndoChanged?: (opId: string) => void;
+      readonly onRenumbered?: (info: {
+        readonly opId: string;
+        readonly dropId: string;
+        readonly number: number;
+      }) => void;
+      readonly onRemoteEvent?: (event: SharedRemoteEvent) => void;
+    }
   ): SharedSessionController | null {
-    const url = convexUrl ?? cloudConfig()?.convexUrl ?? null;
+    const url = options?.convexUrl ?? cloudConfig()?.convexUrl ?? null;
     if (!url || !cloud.configured) return null;
     return new SharedSessionController({
-      store: book.shared,
+      store,
       transport: liveConvexTransport(url),
       auth: cloudAuthSource(cloud),
       onSoloSyncNeeded: () => {
         void cloud.syncNow();
-      }
+      },
+      onUndoChanged: options?.onUndoChanged,
+      onRenumbered: options?.onRenumbered,
+      onRemoteEvent: options?.onRemoteEvent
     });
   }
 
@@ -625,7 +658,7 @@ export class SharedSessionController {
 
     if (args.replaceSessionId && args.replaceSessionId !== res.sessionId) {
       await this.#detachSession();
-      await resultOf(
+      const replaced = await resultOf(
         this.#deps.store.finalizeSession({
           owner: userId,
           sessionId: args.replaceSessionId,
@@ -634,6 +667,20 @@ export class SharedSessionController {
         })
       );
       this.#deps.onSoloSyncNeeded?.();
+      if (Result.isSuccess(replaced)) {
+        const unsentCount = replaced.success.state.recovery.filter(
+          (entry) =>
+            entry.owner === userId && entry.sessionId === args.replaceSessionId
+        ).length;
+        this.#deps.onRemoteEvent?.({
+          kind: 'finalized',
+          sessionId: args.replaceSessionId,
+          reason: 'left',
+          archivedTripId: replaced.success.archivedTripId,
+          unsentCount,
+          remote: false
+        });
+      }
     }
 
     await resultOf(
@@ -711,7 +758,8 @@ export class SharedSessionController {
       userId,
       current.sessionId,
       'ended',
-      res.success.endedAt
+      res.success.endedAt,
+      false
     );
     return { kind: 'ok', archivedTripId: finalized };
   }
@@ -740,7 +788,8 @@ export class SharedSessionController {
       userId,
       current.sessionId,
       reason,
-      this.#now()
+      this.#now(),
+      false
     );
     return { kind: 'ok', archivedTripId };
   }
@@ -933,6 +982,8 @@ export class SharedSessionController {
     this.#lastOwner = null;
     this.#lastVerifiedUserId = null;
     this.session = null;
+    this.confirmed = null;
+    this.replayed = null;
     this.members = [];
     this.conflicts = [];
     this.recovery = [];
@@ -984,6 +1035,8 @@ export class SharedSessionController {
     const owner = this.owner;
     if (owner === null) {
       this.session = null;
+      this.confirmed = null;
+      this.replayed = null;
       this.conflicts = [];
       this.recovery = [];
       this.pendingCount = 0;
@@ -994,18 +1047,24 @@ export class SharedSessionController {
       state.session !== null &&
       state.session.endedAt === null;
     const activeSession = ownActive ? state.session : null;
+    const activeConfirmed = ownActive ? state.confirmed : null;
     this.session = activeSession;
+    this.confirmed = activeConfirmed;
+    if (activeSession !== null && activeConfirmed !== null) {
+      const activeOutbox = state.outbox.filter(
+        (entry) =>
+          entry.owner === owner && entry.sessionId === activeSession.sessionId
+      );
+      this.replayed = replaySharedState(activeConfirmed, activeOutbox);
+      this.pendingCount = activeOutbox.filter(
+        (entry) => entry.supersededAtRev === undefined
+      ).length;
+    } else {
+      this.replayed = null;
+      this.pendingCount = 0;
+    }
     this.conflicts = state.conflicts.filter((item) => item.owner === owner);
     this.recovery = state.recovery.filter((item) => item.owner === owner);
-    this.pendingCount =
-      activeSession !== null
-        ? state.outbox.filter(
-            (entry) =>
-              entry.owner === owner &&
-              entry.sessionId === activeSession.sessionId &&
-              entry.supersededAtRev === undefined
-          ).length
-        : 0;
   }
 
   #scheduleAuthSync(): Promise<void> {
@@ -1346,7 +1405,7 @@ export class SharedSessionController {
       head.latestOp !== null &&
       head.latestOp.rev === head.rev
     ) {
-      await resultOf(
+      const applied = await resultOf(
         this.#deps.store.applyRemoteOps({
           owner: userId,
           sessionId,
@@ -1354,6 +1413,18 @@ export class SharedSessionController {
           head: headPatch
         })
       );
+      if (
+        Result.isSuccess(applied) &&
+        applied.success.remoteOps.length > 0 &&
+        applied.success.state.confirmed !== null
+      ) {
+        this.remoteTick += 1;
+        this.#deps.onRemoteEvent?.({
+          kind: 'ops',
+          ops: applied.success.remoteOps,
+          confirmed: applied.success.state.confirmed
+        });
+      }
     } else if (head.rev > localRev) {
       await this.#catchUpOps(userId, sessionId, headPatch);
     } else {
@@ -1449,6 +1520,17 @@ export class SharedSessionController {
         })
       );
       if (Result.isFailure(applied)) return false;
+      if (
+        applied.success.remoteOps.length > 0 &&
+        applied.success.state.confirmed !== null
+      ) {
+        this.remoteTick += 1;
+        this.#deps.onRemoteEvent?.({
+          kind: 'ops',
+          ops: applied.success.remoteOps,
+          confirmed: applied.success.state.confirmed
+        });
+      }
       if (applied.success.applied === 0 && applied.success.gap) {
         await this.#restoreSessionFromServer(userId, sessionId);
         return false;
@@ -1620,6 +1702,12 @@ export class SharedSessionController {
     for (const opId of recorded.success.changedOpIds) {
       this.#deps.onUndoChanged?.(opId);
     }
+    if (recorded.success.newConflictCount > 0) {
+      this.#deps.onRemoteEvent?.({
+        kind: 'conflict',
+        count: recorded.success.newConflictCount
+      });
+    }
     for (const item of res.results) {
       if (
         item.kind === 'ok' &&
@@ -1696,9 +1784,20 @@ export class SharedSessionController {
     userId: string,
     sessionId: string,
     reason: 'ended' | 'left' | 'removed' | 'expired',
-    endedAt: number
+    endedAt: number,
+    remote = true
   ): Promise<string | null> {
     await this.#detachSession();
+    const before = await resultOf(this.#deps.store.read());
+    const unsentCount = Result.isSuccess(before)
+      ? before.success.outbox.filter(
+          (entry) =>
+            entry.owner === userId &&
+            entry.sessionId === sessionId &&
+            entry.ackedRev === undefined &&
+            entry.supersededAtRev === undefined
+        ).length
+      : 0;
     const finalized = await resultOf(
       this.#deps.store.finalizeSession({
         owner: userId,
@@ -1714,6 +1813,14 @@ export class SharedSessionController {
     if (finalized.success.archivedTripId !== null) {
       this.#deps.onSoloSyncNeeded?.();
     }
+    this.#deps.onRemoteEvent?.({
+      kind: 'finalized',
+      sessionId,
+      reason,
+      remote,
+      archivedTripId: finalized.success.archivedTripId,
+      unsentCount
+    });
     return finalized.success.archivedTripId;
   }
 

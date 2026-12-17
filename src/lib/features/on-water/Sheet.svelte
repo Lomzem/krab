@@ -20,6 +20,7 @@
     icon,
     title,
     subtitle,
+    banner,
     onclose,
     onbackdrop,
     returnFocus,
@@ -33,6 +34,7 @@
     icon?: Snippet;
     title: Snippet;
     subtitle?: Snippet;
+    banner?: Snippet;
     onclose: () => void;
     onbackdrop?: () => void;
     returnFocus: (() => HTMLElement | null | undefined) | 'none';
@@ -122,11 +124,12 @@
         {@render children()}
       </div>
     </div>
+    {@render banner?.()}
     <p
-      class={noticeInContent
+      role={said ? 'status' : undefined}
+      class={noticeInContent || !said
         ? 'sr-only'
-        : said &&
-          'border-t border-border px-4 pt-3 text-base leading-snug font-medium'}
+        : 'pointer-events-none fixed top-2 right-4 left-4 z-30 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-control bg-inverse px-3 py-1.5 text-base leading-snug font-medium text-inverse-foreground shadow-sm'}
     >
       {said}
     </p>
