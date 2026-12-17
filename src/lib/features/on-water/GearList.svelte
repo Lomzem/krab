@@ -95,14 +95,13 @@
     heading?: HTMLHeadingElement;
   } = $props();
 
-  const POINTER_HOLD_MS = 1000;
-
   type ScrollCandidate = {
     readonly el: HTMLElement;
     readonly top: number;
   };
   type ScrollAnchor = {
     readonly main: HTMLElement;
+    readonly focused: ScrollCandidate | null;
     readonly candidates: readonly ScrollCandidate[];
   };
 
@@ -113,8 +112,9 @@
   let frozenBoard = $state.raw<GearBoard>(untrack(() => board));
   let wasHolding = false;
   let pointerHeld = $state(false);
-  let pointerReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  let activePointerId: number | null = null;
   let pointerReleaseFrame = 0;
+  let scrollAnchorFrame = 0;
   const covered = $derived(modalOpen());
   const holding = $derived(sharedActive && active && (pointerHeld || covered));
 
@@ -139,8 +139,7 @@
   const liveBoard = $derived(holding ? frozenBoard : board);
 
   const stopPointerHold = () => {
-    clearTimeout(pointerReleaseTimer);
-    pointerReleaseTimer = undefined;
+    activePointerId = null;
     cancelAnimationFrame(pointerReleaseFrame);
     pointerReleaseFrame = 0;
     pointerHeld = false;
@@ -148,8 +147,6 @@
 
   const releaseAfterClick = () => {
     if (!pointerHeld) return;
-    clearTimeout(pointerReleaseTimer);
-    pointerReleaseTimer = undefined;
     cancelAnimationFrame(pointerReleaseFrame);
     pointerReleaseFrame = requestAnimationFrame(() => {
       pointerReleaseFrame = 0;
@@ -159,26 +156,45 @@
 
   const watchPointerHold: Attachment<HTMLElement> = (panelNode) => {
     const onDown = (event: PointerEvent) => {
-      if (!sharedActive) return;
+      if (!sharedActive || !event.isPrimary || event.button !== 0) return;
       if (!(event.target instanceof Element) || !event.target.closest('li'))
         return;
       cancelAnimationFrame(pointerReleaseFrame);
       pointerReleaseFrame = 0;
-      clearTimeout(pointerReleaseTimer);
-      frozenGear = gear;
-      frozenBoard = board;
+      activePointerId = event.pointerId;
+      if (!holding) {
+        frozenGear = gear;
+        frozenBoard = board;
+      }
       pointerHeld = true;
-      pointerReleaseTimer = setTimeout(stopPointerHold, POINTER_HOLD_MS);
+    };
+    const onUp = (event: PointerEvent) => {
+      if (activePointerId === null || event.pointerId !== activePointerId)
+        return;
+      activePointerId = null;
+      releaseAfterClick();
+    };
+    const onCancel = (event: PointerEvent) => {
+      if (activePointerId === null || event.pointerId !== activePointerId)
+        return;
+      stopPointerHold();
+    };
+    const onVisibility = () => {
+      if (document.hidden) stopPointerHold();
     };
     panelNode.addEventListener('pointerdown', onDown, true);
-    window.addEventListener('pointerup', releaseAfterClick, true);
-    window.addEventListener('pointercancel', stopPointerHold, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('lostpointercapture', onCancel, true);
     window.addEventListener('blur', stopPointerHold);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       panelNode.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('pointerup', releaseAfterClick, true);
-      window.removeEventListener('pointercancel', stopPointerHold, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('lostpointercapture', onCancel, true);
       window.removeEventListener('blur', stopPointerHold);
+      document.removeEventListener('visibilitychange', onVisibility);
       stopPointerHold();
     };
   };
@@ -187,9 +203,9 @@
     const main = container.closest('main');
     if (!main || main.scrollTop <= 0) return null;
     const bounds = main.getBoundingClientRect();
-    const rows = [...container.querySelectorAll<HTMLElement>('li')];
+    const rows = container.querySelectorAll<HTMLElement>('li');
     if (rows.length === 0) return null;
-    const candidates: ScrollCandidate[] = [];
+    let focusedCandidate: ScrollCandidate | null = null;
     const activeRow = document.activeElement?.closest('li');
     const focused =
       activeRow instanceof HTMLElement && container.contains(activeRow)
@@ -202,14 +218,15 @@
         rect.bottom > bounds.top &&
         rect.top < bounds.bottom
       ) {
-        candidates.push({ el: focused, top: rect.top });
+        focusedCandidate = { el: focused, top: rect.top };
       }
     }
+    const candidates: ScrollCandidate[] = [];
     const partial: ScrollCandidate[] = [];
     for (const row of rows) {
-      if (row === focused && candidates.length > 0) continue;
       const rect = row.getBoundingClientRect();
       if (rect.height <= 0) continue;
+      if (rect.top > bounds.bottom) break;
       if (rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5) {
         candidates.push({ el: row, top: rect.top });
       } else if (rect.bottom > bounds.top && rect.top < bounds.bottom) {
@@ -217,7 +234,9 @@
       }
     }
     candidates.push(...partial);
-    return candidates.length > 0 ? { main, candidates } : null;
+    return focusedCandidate !== null || candidates.length > 0
+      ? { main, focused: focusedCandidate, candidates }
+      : null;
   };
 
   let scrollAnchor: ScrollAnchor | null = null;
@@ -227,11 +246,20 @@
     const refresh = () => {
       scrollAnchor = captureScrollAnchor(panelNode);
     };
+    const onScroll = () => {
+      if (scrollAnchorFrame) return;
+      scrollAnchorFrame = requestAnimationFrame(() => {
+        scrollAnchorFrame = 0;
+        refresh();
+      });
+    };
     refresh();
-    main?.addEventListener('scroll', refresh, { passive: true });
+    main?.addEventListener('scroll', onScroll, { passive: true });
     panelNode.addEventListener('focusin', refresh, true);
     return () => {
-      main?.removeEventListener('scroll', refresh);
+      cancelAnimationFrame(scrollAnchorFrame);
+      scrollAnchorFrame = 0;
+      main?.removeEventListener('scroll', onScroll);
       panelNode.removeEventListener('focusin', refresh, true);
       scrollAnchor = null;
     };
@@ -242,25 +270,60 @@
     const trackedGear = liveGear;
     const trackedBoard = liveBoard;
     if (!nextActive || (trackedGear === null && !trackedBoard.configured)) {
+      cancelAnimationFrame(scrollAnchorFrame);
+      scrollAnchorFrame = 0;
       scrollAnchor = null;
       return;
     }
     untrack(() => {
-      if (panel && scrollAnchor === null) {
+      if (panel && (scrollAnchor === null || scrollAnchorFrame !== 0)) {
+        cancelAnimationFrame(scrollAnchorFrame);
+        scrollAnchorFrame = 0;
         scrollAnchor = captureScrollAnchor(panel);
       }
     });
   });
 
+  const consensusDelta = (deltas: readonly number[]): number | null => {
+    if (deltas.length === 0) return null;
+    let best = deltas[0];
+    let bestCount = 0;
+    for (const candidate of deltas) {
+      let count = 0;
+      for (const other of deltas) {
+        if (Math.abs(other - candidate) <= 1) count += 1;
+      }
+      if (
+        count > bestCount ||
+        (count === bestCount && Math.abs(candidate) < Math.abs(best))
+      ) {
+        bestCount = count;
+        best = candidate;
+      }
+    }
+    return best;
+  };
+
   const applyScrollAnchor = (pending: ScrollAnchor) => {
     if (pending.main.scrollTop <= 0) return;
+    if (pending.focused?.el.isConnected) {
+      const rect = pending.focused.el.getBoundingClientRect();
+      if (rect.height > 0) {
+        const delta = rect.top - pending.focused.top;
+        if (Math.abs(delta) >= 0.25) pending.main.scrollTop += delta;
+        return;
+      }
+    }
+    const deltas: number[] = [];
     for (const candidate of pending.candidates) {
       if (!candidate.el.isConnected) continue;
       const rect = candidate.el.getBoundingClientRect();
       if (rect.height <= 0) continue;
-      const delta = rect.top - candidate.top;
-      if (Math.abs(delta) >= 0.25) pending.main.scrollTop += delta;
-      return;
+      deltas.push(rect.top - candidate.top);
+    }
+    const delta = consensusDelta(deltas);
+    if (delta !== null && Math.abs(delta) >= 0.25) {
+      pending.main.scrollTop += delta;
     }
   };
 
@@ -343,12 +406,12 @@
           .toSorted(compareGearRows) ?? [])
       : []
   );
-  const slots = $derived(
-    liveBoard.slots.filter(
+  const matchingSlots = (source: GearBoard) =>
+    source.slots.filter(
       (slot) =>
         (filter === 'all' || slot.state === filter) && matches(slot.item.code)
-    )
-  );
+    );
+  const slots = $derived(matchingSlots(liveBoard));
   const extras = $derived(
     filter === 'all' || filter === 'in-water'
       ? liveBoard.extraInWater
@@ -465,23 +528,28 @@
     if (!matches(code)) search = null;
   };
 
+  const sameGear = (a: RosterGear, b: RosterGear) =>
+    a === b || (a.gearId !== undefined && a.gearId === b.gearId);
+
   export const neighborAfterRemove = (target: RosterGear): BoardSlot | null => {
-    const index = slots.findIndex(
-      (slot) =>
-        slot.item === target ||
-        (target.gearId !== undefined && slot.item.gearId === target.gearId)
-    );
+    const index = slots.findIndex((slot) => sameGear(slot.item, target));
     if (index === -1) return null;
+    const liveCurrent = matchingSlots(board);
     const remaining = slots.filter(
       (slot) =>
-        slot.item !== target &&
-        !(target.gearId !== undefined && slot.item.gearId === target.gearId)
+        !sameGear(slot.item, target) &&
+        liveCurrent.some((live) => sameGear(live.item, slot.item))
     );
-    return remaining.at(index) ?? remaining.at(index - 1) ?? null;
+    const offset = slots
+      .slice(0, index)
+      .filter((slot) =>
+        remaining.some((entry) => sameGear(entry.item, slot.item))
+      ).length;
+    return remaining.at(offset) ?? remaining.at(offset - 1) ?? null;
   };
 
   export const clearEmptyFilters = () => {
-    if (!liveBoard.configured) {
+    if (!board.configured) {
       search = null;
       filter = 'all';
     }
@@ -495,6 +563,53 @@
       : document.querySelector<HTMLElement>(
           `[data-roster-code="${CSS.escape(slot.item.code)}"]`
         );
+
+  export const liveFocusTarget = (
+    code: string | null,
+    openerEl: HTMLElement | null
+  ): HTMLElement | null => {
+    const current = matchingSlots(board);
+    if (code) {
+      const codeKey = gearCodeKey(code);
+      const liveMatch = current.find(
+        (slot) => gearCodeKey(slot.item.code) === codeKey
+      );
+      if (liveMatch) {
+        return (
+          rowTarget(liveMatch) ?? (openerEl?.isConnected ? openerEl : null)
+        );
+      }
+    }
+    const openerCode = openerEl?.dataset.rosterCode ?? code;
+    if (openerCode) {
+      const openerKey = gearCodeKey(openerCode);
+      const index = slots.findIndex(
+        (slot) => gearCodeKey(slot.item.code) === openerKey
+      );
+      if (index !== -1) {
+        const surviving = slots.filter((slot) =>
+          current.some((live) => sameGear(live.item, slot.item))
+        );
+        const offset = slots
+          .slice(0, index)
+          .filter((slot) =>
+            surviving.some((entry) => sameGear(entry.item, slot.item))
+          ).length;
+        const neighbor = surviving.at(offset) ?? surviving.at(offset - 1);
+        const neighborEl = neighbor ? rowTarget(neighbor) : null;
+        if (neighborEl) return neighborEl;
+      }
+    }
+    for (const slot of current) {
+      const target = rowTarget(slot);
+      if (target) return target;
+    }
+    return (
+      panel?.querySelector<HTMLElement>(
+        '[aria-label="Gear status"] [aria-pressed="true"]'
+      ) ?? null
+    );
+  };
 
   const askRemove = (slot: BoardSlot, button: HTMLElement) => {
     removing = slot;

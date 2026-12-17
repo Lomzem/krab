@@ -945,6 +945,73 @@ const runScrolledListAnchoring = async (
   ).toBeLessThanOrEqual(1);
   expect(afterAnchor?.scrollTop ?? 0).toBeGreaterThan(scrollBefore + 100);
 
+  const beforeRemoteRename = await page.evaluate(() => {
+    const main = document.querySelector('main');
+    if (!main) return null;
+    const bounds = main.getBoundingClientRect();
+    const visible: { code: string; top: number }[] = [];
+    for (const row of main.querySelectorAll<HTMLElement>('li')) {
+      const rect = row.getBoundingClientRect();
+      if (rect.top >= bounds.top && rect.bottom <= bounds.bottom) {
+        const codeText =
+          row.querySelector<HTMLElement>('[data-roster-code]')?.dataset
+            .rosterCode ?? null;
+        if (codeText) visible.push({ code: codeText, top: rect.top });
+      }
+    }
+    if (visible.length < 2) return null;
+    return {
+      topRow: visible[0],
+      neighbor: visible[1],
+      scrollTop: main.scrollTop
+    };
+  });
+  expect(beforeRemoteRename).not.toBeNull();
+  const renamedCode = beforeRemoteRename?.topRow.code ?? '';
+  const neighborCode = beforeRemoteRename?.neighbor.code ?? '';
+  const neighborTop = beforeRemoteRename?.neighbor.top ?? 0;
+  const scrollBeforeRename = beforeRemoteRename?.scrollTop ?? 0;
+
+  await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+    sessionId,
+    membershipGen: 1,
+    ops: [
+      {
+        opId: 'op_remote_rename_top_row',
+        op: {
+          type: 'renameRosterGear',
+          gearId: `gear_${renamedCode}`,
+          code: 'Z99',
+          kind: 'pot'
+        }
+      }
+    ]
+  });
+  await expect(page.getByRole('main')).toContainText('Z99');
+  await settleLayout(page);
+
+  const afterRemoteRename = await page.evaluate((targetCode) => {
+    const main = document.querySelector('main');
+    const button = main?.querySelector<HTMLElement>(
+      `[data-roster-code="${CSS.escape(targetCode)}"]`
+    );
+    const row = button?.closest('li');
+    if (!main || !row) return null;
+    return {
+      top: row.getBoundingClientRect().top,
+      scrollTop: main.scrollTop
+    };
+  }, neighborCode);
+  expect(afterRemoteRename).not.toBeNull();
+  expect(
+    Math.abs((afterRemoteRename?.top ?? 0) - neighborTop),
+    'remote rename of topmost visible row keeps stationary neighbor anchored within 1 px'
+  ).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs((afterRemoteRename?.scrollTop ?? 0) - scrollBeforeRename),
+    'viewport does not jump to the renamed row at the end of the list'
+  ).toBeLessThanOrEqual(120);
+
   await page.evaluate(() => {
     const main = document.querySelector('main');
     if (main) main.scrollTop = 0;
@@ -975,7 +1042,7 @@ const runScrolledListAnchoring = async (
       }
     ]
   });
-  await pause(250);
+  await pause(1350);
   await expect(page.getByRole('main')).not.toContainText('A00');
   const boxDuringHold = await m01Row.boundingBox();
   expect(boxDuringHold?.y).toBe(boxBeforeHold?.y);

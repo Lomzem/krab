@@ -66,24 +66,39 @@
     presses.stop();
   });
 
+  const updateFades = (strip: HTMLElement) => {
+    const start = Math.max(0, Math.round(strip.scrollLeft));
+    const end = Math.max(
+      0,
+      Math.round(strip.scrollWidth - strip.clientWidth - strip.scrollLeft)
+    );
+    strip.style.setProperty('--strip-overflow-start', `${String(start)}px`);
+    strip.style.setProperty('--strip-overflow-end', `${String(end)}px`);
+  };
+
   const revealSelection = (node: HTMLElement) => {
     const strip = node.closest<HTMLElement>(
       '[data-slot="scroll-area-viewport"]'
     );
     const group = node.parentElement;
     if (!strip || !group) return;
+    const onScroll = () => {
+      updateFades(strip);
+    };
     const layout = new ResizeObserver(() => {
       const left = node.offsetLeft;
       const right = left + node.offsetWidth;
       if (left < strip.scrollLeft) strip.scrollLeft = left;
       else if (right > strip.scrollLeft + strip.clientWidth)
         strip.scrollLeft = right - strip.clientWidth;
-      strip.dispatchEvent(new Event('scroll'));
+      updateFades(strip);
     });
     layout.observe(strip);
     for (const option of group.children) layout.observe(option);
+    strip.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       layout.disconnect();
+      strip.removeEventListener('scroll', onScroll);
     };
   };
 </script>
@@ -290,8 +305,14 @@
   :global(.gear-strip-viewport) {
     --scroll-area-overflow-x-start: inherit;
     --scroll-area-overflow-x-end: inherit;
-    --fade-start: min(1rem, var(--scroll-area-overflow-x-start, 0px));
-    --fade-end: min(1rem, var(--scroll-area-overflow-x-end, 0px));
+    --fade-start: min(
+      1rem,
+      var(--strip-overflow-start, var(--scroll-area-overflow-x-start, 0px))
+    );
+    --fade-end: min(
+      1rem,
+      var(--strip-overflow-end, var(--scroll-area-overflow-x-end, 0px))
+    );
     mask-image: linear-gradient(
       to right,
       transparent,

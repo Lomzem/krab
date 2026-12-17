@@ -297,7 +297,7 @@
         <dd class="basis-full text-sm text-muted-foreground">
           {status.pending > 0
             ? 'Saved locally · Backup pending'
-            : 'Saved locally · Backed up'}
+            : 'Saved locally'}
         </dd>
       </div>
     </dl>

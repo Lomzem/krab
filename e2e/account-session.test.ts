@@ -230,6 +230,8 @@ const expectCrew = async (page: Page) => {
   await expect(dialog).toContainText(email);
   await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeVisible();
   await expect(dialog.getByRole('status')).toHaveText('Synced');
+  await expect(dialog).toContainText('Saved locally');
+  await expect(dialog).not.toContainText('Backed up');
   await expect(dialog).not.toContainText('On this phone only');
 };
 const signInByEmail = async (page: Page) => {
@@ -530,6 +532,8 @@ test.describe('offline relaunch', () => {
     await open(relaunched);
     await expect(account(relaunched)).toContainText(email);
     await expect(account(relaunched).getByRole('status')).toHaveText('Offline');
+    await expect(account(relaunched)).toContainText('Saved locally');
+    await expect(account(relaunched)).not.toContainText('Backed up');
     const after = await syncState(relaunched);
     expect(after).toMatchObject({
       owner: before.owner,
