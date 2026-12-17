@@ -602,6 +602,7 @@ const screenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
 export const soloExplorer = actions(() => {
   const snap = ui.current;
   updateProgress(snap);
+  if (snap.dialogAnimating) return weighted([[1, 'Wait']]).generate();
   if (snap.topDialogRole === 'alertdialog') {
     return weighted(confirmActions(snap)).generate();
   }

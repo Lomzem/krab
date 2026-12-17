@@ -449,6 +449,7 @@ const sharedScreenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
 export const sharedExplorer = actions(() => {
   const snap = ui.current;
   updateProgress(snap);
+  if (snap.dialogAnimating) return weighted([[1, 'Wait']]).generate();
   if (snap.topDialogRole === 'alertdialog') {
     return weighted(sharedConfirmActions(snap)).generate();
   }
