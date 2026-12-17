@@ -1,6 +1,10 @@
 import { Effect, Result } from 'effect';
 import { soakEndedAt } from './gear';
-import { isForeignArchive } from './shared-projection';
+import {
+  archiveOwnerOf,
+  isArchiveOwnedBy,
+  isForeignArchive
+} from './shared-projection';
 import type { SharedLocalState } from './shared-types';
 import {
   queue,
@@ -207,6 +211,29 @@ const applyChange = (work: Working, change: RemoteTrip, merge: MergeTrips) => {
   else setTrip(work, tripId, change.trip);
 };
 
+const withDownloadedArchives = (
+  shared: SharedLocalState,
+  owner: string | null,
+  put: readonly Trip[]
+): SharedLocalState => {
+  if (owner === null) return shared;
+  const downloaded = put
+    .map((trip) => trip.id)
+    .filter(
+      (tripId) =>
+        isArchiveOwnedBy(tripId, owner) &&
+        archiveOwnerOf(shared, tripId) === null
+    );
+  if (downloaded.length === 0) return shared;
+  return {
+    ...shared,
+    ownedArchives: {
+      ...shared.ownedArchives,
+      [owner]: [...(shared.ownedArchives[owner] ?? []), ...downloaded]
+    }
+  };
+};
+
 const remotePlan =
   ({ changes, cursor, merge }: RemoteSync) =>
   (
@@ -243,11 +270,13 @@ const remotePlan =
       .map((trip) => trip.id)
       .filter((id) => !work.trips.has(id));
     const nextSync = syncOf(work.sync);
+    const nextShared = withDownloadedArchives(shared, sync.owner, put);
     return Result.succeed({
       put,
       remove,
       result: pendingCount(nextSync, shared),
-      sync: nextSync
+      sync: nextSync,
+      ...(nextShared !== shared ? { shared: nextShared } : {})
     });
   };
 

@@ -1,5 +1,6 @@
 import { Effect, Result } from 'effect';
 import { SharedSessionEnded } from './failures';
+import { gearName } from './rules';
 import { archiveTripIdFor } from './shared-projection';
 import {
   applySharedOp,
@@ -8,9 +9,12 @@ import {
 } from './shared-reducer';
 import {
   EDITABLE_FIELDS,
+  type EditDropBaseRevs,
+  type EditDropPatch,
   type SharedConflict,
   type SharedConfirmedState,
   type SharedDropRecord,
+  type SharedEditableField,
   type SharedGearRecord,
   type SharedLocalState,
   type SharedOp,
@@ -54,6 +58,8 @@ export type InstallSnapshotParams = {
   readonly endSoloAt?: number;
   readonly preserveOutbox?: boolean;
   readonly clearPendingTransition?: boolean;
+  readonly sourceDropIds?: readonly string[];
+  readonly now?: number;
 };
 
 export type EnqueueSharedOpParams = {
@@ -133,6 +139,12 @@ export type SharedTripStore = {
     },
     StorageFailed
   >;
+  quarantineStaleOutbox: (params: {
+    readonly owner: string;
+    readonly sessionId: string;
+    readonly membershipGen: number;
+    readonly now: number;
+  }) => Effect.Effect<SharedLocalState, StorageFailed>;
   dismissConflict: (
     owner: string,
     conflictId: string
@@ -282,6 +294,139 @@ const dropIdOfOp = (op: SharedOp): string | undefined =>
 const gearIdOfOp = (op: SharedOp): string | undefined =>
   'gearId' in op ? op.gearId : undefined;
 
+const placedNameOf = (op: SharedOp): string | undefined => {
+  if (op.type !== 'placeDrop') return undefined;
+  if (op.code !== undefined) return op.code;
+  if (op.expectedNumber === undefined) return undefined;
+  return gearName({ kind: op.kind, number: op.expectedNumber });
+};
+
+const dropNameOf = (
+  confirmed: SharedConfirmedState | null | undefined,
+  op: SharedOp,
+  serverGear?: SharedGearRecord
+): string | undefined => {
+  const dropId = dropIdOfOp(op);
+  const drop = dropId === undefined ? undefined : confirmed?.drops[dropId];
+  const gear = drop ? confirmed?.gear[drop.gearId] : serverGear;
+  return gear ? gearName(gear) : placedNameOf(op);
+};
+
+const withDropName =
+  (confirmed: SharedConfirmedState | null | undefined) =>
+  (item: SharedRecoveryItem): SharedRecoveryItem => {
+    if (item.dropName !== undefined) return item;
+    const dropName = dropNameOf(confirmed, item.op);
+    return dropName === undefined ? item : { ...item, dropName };
+  };
+
+const pickPatch = (
+  patch: EditDropPatch,
+  keep: (field: SharedEditableField) => boolean
+): EditDropPatch => ({
+  ...(keep('label') && patch.label !== undefined ? { label: patch.label } : {}),
+  ...(keep('bait') && patch.bait !== undefined ? { bait: patch.bait } : {}),
+  ...(keep('depthFt') && patch.depthFt !== undefined
+    ? { depthFt: patch.depthFt }
+    : {}),
+  ...(keep('notes') && patch.notes !== undefined ? { notes: patch.notes } : {}),
+  ...(keep('catch') && patch.catch !== undefined ? { catch: patch.catch } : {})
+});
+
+const pickBase = (
+  base: EditDropBaseRevs,
+  keep: (field: SharedEditableField) => boolean
+): EditDropBaseRevs => ({
+  ...(keep('label') && base.label !== undefined ? { label: base.label } : {}),
+  ...(keep('bait') && base.bait !== undefined ? { bait: base.bait } : {}),
+  ...(keep('depthFt') && base.depthFt !== undefined
+    ? { depthFt: base.depthFt }
+    : {}),
+  ...(keep('notes') && base.notes !== undefined ? { notes: base.notes } : {}),
+  ...(keep('catch') && base.catch !== undefined ? { catch: base.catch } : {})
+});
+
+const isEmptyPatch = (patch: EditDropPatch): boolean =>
+  EDITABLE_FIELDS.every((field) => patch[field] === undefined);
+
+const sameDropConflict = (a: SharedConflict, b: SharedConflict): boolean =>
+  a.op.type === 'editDrop' &&
+  b.op.type === 'editDrop' &&
+  a.owner === b.owner &&
+  a.sessionId === b.sessionId &&
+  a.dropId === b.dropId;
+
+const mergedConflict = (
+  prior: SharedConflict,
+  item: SharedConflict
+): SharedConflict => ({
+  ...prior,
+  localPatch: { ...prior.localPatch, ...item.localPatch },
+  conflictedFields: [
+    ...new Set([...prior.conflictedFields, ...item.conflictedFields])
+  ],
+  ...(item.serverDrop !== undefined ? { serverDrop: item.serverDrop } : {}),
+  ...(item.serverGear !== undefined ? { serverGear: item.serverGear } : {}),
+  createdAt: item.createdAt
+});
+
+const addConflict = (list: SharedConflict[], item: SharedConflict): void => {
+  if (list.some((other) => other.id === item.id)) return;
+  const prior = list.find((other) => sameDropConflict(other, item));
+  if (prior) list[list.indexOf(prior)] = mergedConflict(prior, item);
+  else list.push(item);
+};
+
+const foldEditIntoConflict = (
+  entry: SharedOutboxOp,
+  conflicts: SharedConflict[]
+): { readonly rest: SharedOutboxOp | null } | null => {
+  const op = entry.op;
+  if (op.type !== 'editDrop') return null;
+  const conflict = conflicts.find(
+    (item) =>
+      item.op.type === 'editDrop' &&
+      item.dropId === op.dropId &&
+      item.sessionId === entry.sessionId
+  );
+  if (!conflict) return null;
+  const conflicted = (field: SharedEditableField) =>
+    conflict.conflictedFields.includes(field);
+  conflicts[conflicts.indexOf(conflict)] = {
+    ...conflict,
+    localPatch: { ...conflict.localPatch, ...pickPatch(op.patch, conflicted) }
+  };
+  const unconflicted = (field: SharedEditableField) => !conflicted(field);
+  const patch = pickPatch(op.patch, unconflicted);
+  if (isEmptyPatch(patch)) return { rest: null };
+  const baseFieldRevs = pickBase(op.baseFieldRevs, unconflicted);
+  return { rest: { ...entry, op: { ...op, patch, baseFieldRevs } } };
+};
+
+const conflictRecovery = (
+  conflict: SharedConflict,
+  reason: SharedRecoveryReason,
+  now: number,
+  confirmed: SharedConfirmedState | null | undefined
+): SharedRecoveryItem => {
+  const op: SharedOp =
+    conflict.op.type === 'editDrop' && conflict.localPatch
+      ? { ...conflict.op, patch: conflict.localPatch }
+      : conflict.op;
+  const dropName = dropNameOf(confirmed, op, conflict.serverGear);
+  return {
+    id: conflict.id,
+    owner: conflict.owner,
+    sessionId: conflict.sessionId,
+    reason,
+    opId: conflict.opId,
+    op,
+    detail: 'conflict',
+    ...(dropName !== undefined ? { dropName } : {}),
+    createdAt: now
+  };
+};
+
 const conflictFromResult = (
   entry: SharedOutboxOp,
   res: Extract<SharedOpResult, { kind: 'conflict' }>,
@@ -336,9 +481,9 @@ const appendUniqueConflicts = (
   incoming: readonly SharedConflict[]
 ): readonly SharedConflict[] => {
   if (incoming.length === 0) return existing;
-  const seen = new Set(existing.map((item) => item.id));
-  const added = incoming.filter((item) => !seen.has(item.id));
-  return added.length > 0 ? [...existing, ...added] : existing;
+  const merged = [...existing];
+  for (const item of incoming) addConflict(merged, item);
+  return merged;
 };
 
 const isRecoverableWrite = (op: SharedOp): boolean =>
@@ -386,6 +531,9 @@ const findFailedMark = (
   return null;
 };
 
+const isUnsent = (entry: SharedOutboxOp): boolean =>
+  entry.ackedRev === undefined && entry.supersededAtRev === undefined;
+
 const preservedOutbox = (
   shared: SharedLocalState,
   owner: string,
@@ -402,23 +550,39 @@ const preservedOutbox = (
   for (const drop of Object.values(confirmed.drops)) {
     if (drop) confirmedOpIds.add(drop.createdOpId);
   }
-  return shared.outbox
-    .filter((entry) => {
-      if (entry.owner !== owner || entry.sessionId !== session.sessionId)
-        return false;
-      if (confirmedOpIds.has(entry.opId)) return false;
-      if (entry.ackedRev !== undefined && entry.ackedRev <= confirmed.rev)
-        return false;
-      if (
-        entry.supersededAtRev !== undefined &&
-        entry.supersededAtRev <= confirmed.rev
-      ) {
-        return false;
-      }
-      return true;
-    })
-    .map((entry) => ({ ...entry, membershipGen: session.membershipGen }));
+  return shared.outbox.filter((entry) => {
+    if (entry.owner !== owner || entry.sessionId !== session.sessionId)
+      return false;
+    if (confirmedOpIds.has(entry.opId)) return false;
+    if (entry.ackedRev !== undefined && entry.ackedRev <= confirmed.rev)
+      return false;
+    if (
+      entry.supersededAtRev !== undefined &&
+      entry.supersededAtRev <= confirmed.rev
+    ) {
+      return false;
+    }
+    return true;
+  });
 };
+
+const isStaleGen = (entry: SharedOutboxOp, membershipGen: number): boolean =>
+  entry.membershipGen !== membershipGen && isUnsent(entry);
+
+const isRollback = (
+  shared: SharedLocalState,
+  params: InstallSnapshotParams
+): boolean =>
+  shared.owner === params.owner &&
+  shared.session?.sessionId === params.session.sessionId &&
+  params.confirmed.rev <
+    Math.max(shared.session.rev, shared.confirmed?.rev ?? 0);
+
+const nextTransition = (
+  shared: SharedLocalState,
+  params: InstallSnapshotParams
+): SharedTransitionIntent | null =>
+  params.clearPendingTransition === false ? shared.pendingTransition : null;
 
 const soloSyncForInstall = (
   trips: readonly Trip[],
@@ -435,9 +599,24 @@ const soloSyncForInstall = (
   let nextSync: SyncState | undefined;
   let notifyQueued = false;
 
-  if (params.deleteSoloTripId) {
-    const exists = trips.some((trip) => trip.id === params.deleteSoloTripId);
-    if (exists) remove.push(params.deleteSoloTripId);
+  const source = params.deleteSoloTripId
+    ? trips.find((trip) => trip.id === params.deleteSoloTripId)
+    : undefined;
+  const sourceIds = params.sourceDropIds;
+  const extras =
+    source && sourceIds
+      ? source.drops.filter((drop) => !sourceIds.includes(drop.id))
+      : [];
+  if (source && extras.length > 0) {
+    const endedAt = Math.max(
+      source.startedAt,
+      ...extras.map((drop) => drop.placedAt)
+    );
+    put.push({ ...source, drops: extras, endedAt });
+    nextSync = queue(sync, [source.id], false);
+    notifyQueued = true;
+  } else if (params.deleteSoloTripId) {
+    if (source) remove.push(params.deleteSoloTripId);
     if (params.deleteSoloTripId in sync.revisions) {
       nextSync = queue(sync, [params.deleteSoloTripId], true);
       notifyQueued = true;
@@ -487,7 +666,7 @@ const handleSingleResult = (
   }
   if (res.kind === 'conflict') {
     const targetRev = targetRevOf(res.serverDrop, res.serverGear);
-    state.newConflicts.push(conflictFromResult(entry, res, now));
+    addConflict(state.newConflicts, conflictFromResult(entry, res, now));
     markKeys(failedKeys, entry.op, { targetRev, reason: 'conflict' });
     state.needsPull = true;
     return targetRev > confirmedRev
@@ -527,8 +706,16 @@ const handleSingleResult = (
     return null;
   }
   const inherited = findFailedMark(failedKeys, entry.op);
+  if (inherited?.reason === 'conflict') {
+    return retainAfterConflict(
+      entry,
+      inherited,
+      confirmedRev,
+      state.newConflicts
+    );
+  }
   const targetRev = inherited?.targetRev ?? 0;
-  if (inherited?.reason !== 'conflict' && isRecoverableWrite(entry.op)) {
+  if (isRecoverableWrite(entry.op)) {
     state.newRecovery.push(
       recoveryFromEntry(
         entry,
@@ -543,22 +730,49 @@ const handleSingleResult = (
     : null;
 };
 
+const retainAfterConflict = (
+  entry: SharedOutboxOp,
+  mark: FailureMark,
+  confirmedRev: number,
+  conflicts: SharedConflict[]
+): SharedOutboxOp | null => {
+  const sent: SharedOutboxOp = {
+    opId: entry.opId,
+    owner: entry.owner,
+    sessionId: entry.sessionId,
+    membershipGen: entry.membershipGen,
+    op: entry.op,
+    createdAt: entry.createdAt
+  };
+  const folded = foldEditIntoConflict(sent, conflicts);
+  if (folded === null) return sent;
+  if (folded.rest !== null) return folded.rest;
+  return mark.targetRev > confirmedRev
+    ? { ...sent, supersededAtRev: mark.targetRev }
+    : null;
+};
+
 const sweepRemainingOutbox = (
   entry: SharedOutboxOp,
   failedKeys: ReadonlyMap<string, FailureMark>,
   confirmedRev: number,
   now: number,
-  newRecovery: SharedRecoveryItem[]
-): SharedOutboxOp | null => {
-  if (entry.ackedRev !== undefined || entry.supersededAtRev !== undefined) {
-    return entry;
+  state: {
+    readonly newConflicts: SharedConflict[];
+    readonly newRecovery: SharedRecoveryItem[];
   }
+): SharedOutboxOp | null => {
+  if (!isUnsent(entry)) return entry;
   const mark = findFailedMark(failedKeys, entry.op);
   if (!mark) return entry;
+  if (mark.reason === 'conflict') {
+    return retainAfterConflict(entry, mark, confirmedRev, state.newConflicts);
+  }
+  const newRecovery = state.newRecovery;
   if (mark.targetRev > confirmedRev) {
     return { ...entry, supersededAtRev: mark.targetRev };
   }
-  if (mark.reason !== 'conflict' && isRecoverableWrite(entry.op)) {
+  if (isRecoverableWrite(entry.op)) {
     newRecovery.push(
       recoveryFromEntry(
         entry,
@@ -586,8 +800,20 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
     }),
   installSnapshot: (params) =>
     storage.readModifyWrite((trips, sync, shared) => {
+      if (isRollback(shared, params)) {
+        const kept: SharedLocalState = {
+          ...shared,
+          pendingTransition: nextTransition(shared, params)
+        };
+        return Result.succeed({
+          put: [],
+          remove: [],
+          shared: kept,
+          result: kept
+        });
+      }
       const solo = soloSyncForInstall(trips, sync, params);
-      const outbox = params.preserveOutbox
+      const preserved = params.preserveOutbox
         ? preservedOutbox(
             shared,
             params.owner,
@@ -595,16 +821,26 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
             params.confirmed
           )
         : [];
+      const gen = params.session.membershipGen;
+      const stale = preserved.filter((entry) => isStaleGen(entry, gen));
+      const quarantined = stale.map((entry) =>
+        withDropName(params.confirmed)(
+          recoveryFromEntry(
+            entry,
+            'rejected',
+            params.now ?? entry.createdAt,
+            'stale-membership'
+          )
+        )
+      );
       const next: SharedLocalState = {
         ...shared,
         owner: params.owner,
         session: params.session,
         confirmed: params.confirmed,
-        outbox,
-        pendingTransition:
-          params.clearPendingTransition === false
-            ? shared.pendingTransition
-            : null
+        outbox: preserved.filter((entry) => !isStaleGen(entry, gen)),
+        pendingTransition: nextTransition(shared, params),
+        recovery: appendUniqueRecovery(shared.recovery, quarantined)
       };
       return Result.succeed({
         put: solo.put,
@@ -785,20 +1021,17 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         const res = byOpId.get(entry.opId);
         const kept = res
           ? handleSingleResult(entry, res, confirmedRev, now, failedKeys, state)
-          : sweepRemainingOutbox(
-              entry,
-              failedKeys,
-              confirmedRev,
-              now,
-              state.newRecovery
-            );
+          : sweepRemainingOutbox(entry, failedKeys, confirmedRev, now, state);
         if (kept) nextOutbox.push(kept);
       }
       const next: SharedLocalState = {
         ...shared,
         outbox: nextOutbox,
         conflicts: appendUniqueConflicts(shared.conflicts, state.newConflicts),
-        recovery: appendUniqueRecovery(shared.recovery, state.newRecovery)
+        recovery: appendUniqueRecovery(
+          shared.recovery,
+          state.newRecovery.map(withDropName(shared.confirmed))
+        )
       };
       return Result.succeed({
         put: [],
@@ -861,9 +1094,20 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
           entry.ackedRev === undefined &&
           entry.supersededAtRev === undefined
       );
-      const addedRecovery = unsent.map((entry) =>
-        recoveryFromEntry(entry, params.reason, params.endedAt)
+      const unresolved = shared.conflicts.filter(
+        (item) =>
+          item.owner === params.owner && item.sessionId === params.sessionId
       );
+      const addedRecovery = [
+        ...unresolved.map((item) =>
+          conflictRecovery(item, params.reason, params.endedAt, sourceConfirmed)
+        ),
+        ...unsent
+          .map((entry) =>
+            recoveryFromEntry(entry, params.reason, params.endedAt)
+          )
+          .map(withDropName(sourceConfirmed))
+      ];
       const pendingTransition =
         shared.pendingTransition?.owner === params.owner &&
         shared.pendingTransition.sessionId === params.sessionId
@@ -897,6 +1141,36 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         shared: next,
         notifyQueued,
         result: { state: next, archivedTripId }
+      });
+    }),
+  quarantineStaleOutbox: ({ owner, sessionId, membershipGen, now }) =>
+    storage.readModifyWrite((_trips, _sync, shared) => {
+      const stale = shared.outbox.filter(
+        (entry) =>
+          entry.owner === owner &&
+          entry.sessionId === sessionId &&
+          entry.membershipGen < membershipGen &&
+          isUnsent(entry)
+      );
+      if (stale.length === 0) {
+        return Result.succeed({ put: [], remove: [], result: shared });
+      }
+      const staleIds = new Set(stale.map((entry) => entry.opId));
+      const quarantined = stale.map((entry) =>
+        withDropName(shared.confirmed)(
+          recoveryFromEntry(entry, 'rejected', now, 'stale-membership')
+        )
+      );
+      const next: SharedLocalState = {
+        ...shared,
+        outbox: shared.outbox.filter((entry) => !staleIds.has(entry.opId)),
+        recovery: appendUniqueRecovery(shared.recovery, quarantined)
+      };
+      return Result.succeed({
+        put: [],
+        remove: [],
+        shared: next,
+        result: next
       });
     }),
   dismissConflict: (owner, conflictId) =>
@@ -944,9 +1218,9 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
               entry.supersededAtRev === undefined
           )
         : [];
-      const addedRecovery = unsent.map((entry) =>
-        recoveryFromEntry(entry, 'signed-out', now)
-      );
+      const addedRecovery = unsent
+        .map((entry) => recoveryFromEntry(entry, 'signed-out', now))
+        .map(withDropName(shared.confirmed));
       const next: SharedLocalState = {
         ...shared,
         owner: null,

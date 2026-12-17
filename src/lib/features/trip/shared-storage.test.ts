@@ -907,3 +907,385 @@ it('broadcasts shared commits over BroadcastChannel so sibling tabs refresh both
 
   expect(EMPTY_SHARED_STATE.owner).toBeNull();
 });
+
+const archiveForOwner = async (owner: string, sessionId: string) => {
+  const { book } = makeBook(new IDBFactory(), { owner });
+  await run(book.sync.resetSyncState(owner));
+  await run(
+    book.shared.installSnapshot({
+      owner,
+      session: sessionMeta(sessionId, { hostUserId: owner }),
+      confirmed: buildConfirmedState(
+        snapshotSession(sessionId, { hostUserId: owner }),
+        [],
+        []
+      )
+    })
+  );
+  await run(
+    book.shared.applyRemoteOps({
+      owner,
+      sessionId,
+      ops: [
+        {
+          rev: 1,
+          opId: `${sessionId}-o1`,
+          actorId: owner,
+          op: placeDropOp(`${sessionId}-d1`, `${sessionId}-g1`)
+        }
+      ]
+    })
+  );
+  await run(
+    book.shared.finalizeSession({
+      owner,
+      sessionId,
+      reason: 'ended',
+      endedAt: T0 + 9_000
+    })
+  );
+  const archive = (await run(book.trips())).past[0];
+  expect(archive.id).toBe(archiveTripIdFor(sessionId, owner));
+  return archive;
+};
+
+it('records downloaded shared archives as owner-scoped so a second account on another device never sees or uploads them', async () => {
+  const downloaded = await archiveForOwner('userA', 's-remote');
+
+  const { book } = makeBook(new IDBFactory(), { owner: 'userA' });
+  await run(book.sync.resetSyncState('userA'));
+  await run(
+    book.sync.applyRemoteSync({
+      changes: [{ tripId: downloaded.id, serverRevision: 3, trip: downloaded }],
+      cursor: 3,
+      merge: (local) => local
+    })
+  );
+  expect((await run(book.shared.read())).ownedArchives.userA).toEqual([
+    downloaded.id
+  ]);
+  expect((await run(book.trips())).past.map((trip) => trip.id)).toEqual([
+    downloaded.id
+  ]);
+
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-local'),
+      confirmed: buildConfirmedState(snapshotSession('s-local'), [], [])
+    })
+  );
+  await run(
+    book.shared.applyRemoteOps({
+      owner: 'userA',
+      sessionId: 's-local',
+      ops: [
+        {
+          rev: 1,
+          opId: 'local-o1',
+          actorId: 'userA',
+          op: placeDropOp('local-d1', 'local-g1')
+        }
+      ]
+    })
+  );
+  await run(
+    book.shared.finalizeSession({
+      owner: 'userA',
+      sessionId: 's-local',
+      reason: 'ended',
+      endedAt: T0 + 9_500
+    })
+  );
+  const localArchive = archiveTripIdFor('s-local', 'userA');
+  expect(
+    (await run(book.trips())).past.map((trip) => trip.id).toSorted()
+  ).toEqual([downloaded.id, localArchive].toSorted());
+
+  await run(book.shared.setOwner('userB'));
+  await run(book.sync.resetSyncState('userB'));
+  expect((await run(book.trips())).past).toEqual([]);
+  expect(await run(book.sync.enqueueAllTripsForSync())).toBe(0);
+  const outboxB = (await run(book.sync.readSyncState())).outbox;
+  expect(outboxB.map((item) => item.tripId)).not.toContain(downloaded.id);
+  expect(outboxB.map((item) => item.tripId)).not.toContain(localArchive);
+
+  const unrecorded = await archiveForOwner('userA', 's-legacy');
+  const legacy = makeBook(new IDBFactory(), { owner: 'userB' });
+  await run(legacy.book.sync.resetSyncState('userB'));
+  await run(
+    legacy.book.sync.applyRemoteSync({
+      changes: [{ tripId: unrecorded.id, serverRevision: 1, trip: unrecorded }],
+      cursor: 1,
+      merge: (local) => local
+    })
+  );
+  expect((await run(legacy.book.trips())).past).toEqual([]);
+  expect(await run(legacy.book.sync.enqueueAllTripsForSync())).toBe(0);
+});
+
+it('folds chained offline edits into one conflict so Reapply keeps the latest value, resends unconflicted fields, and keeps unresolved conflicts in recovery on finalize', async () => {
+  const { book } = makeBook(new IDBFactory(), { owner: 'userA' });
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-chain'),
+      confirmed: buildConfirmedState(snapshotSession('s-chain'), [], [])
+    })
+  );
+  await run(
+    book.shared.applyRemoteOps({
+      owner: 'userA',
+      sessionId: 's-chain',
+      ops: [
+        {
+          rev: 1,
+          opId: 'o-place',
+          actorId: 'userA',
+          op: placeDropOp('d1', 'g1')
+        }
+      ]
+    })
+  );
+  const enqueue = (opId: string, op: SharedOp) =>
+    run(
+      book.shared.enqueueOp({
+        owner: 'userA',
+        sessionId: 's-chain',
+        membershipGen: 1,
+        opId,
+        op,
+        createdAt: T0 + 2_000
+      })
+    );
+  await enqueue('e-first', {
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'first' },
+    baseFieldRevs: { notes: 0 }
+  });
+  await enqueue('e-second', {
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'second', bait: 'Squid' },
+    baseFieldRevs: { notes: 0, bait: 0 }
+  });
+  const before = await run(book.shared.read());
+  const serverDrop = before.confirmed?.drops.d1;
+  if (!serverDrop) return;
+  const partnerDrop = {
+    ...serverDrop,
+    notes: 'partner',
+    rev: 2,
+    fieldRevs: { ...serverDrop.fieldRevs, notes: 2 }
+  };
+
+  const recorded = await run(
+    book.shared.recordOpResults({
+      owner: 'userA',
+      sessionId: 's-chain',
+      membershipGen: 1,
+      now: T0 + 3_000,
+      results: [
+        {
+          opId: 'e-first',
+          kind: 'conflict',
+          conflictedFields: ['notes'],
+          serverDrop: partnerDrop
+        }
+      ]
+    })
+  );
+  expect(recorded.state.conflicts).toHaveLength(1);
+  expect(recorded.state.conflicts[0]?.localPatch).toEqual({ notes: 'second' });
+  const unsent = recorded.state.outbox.filter(
+    (entry) =>
+      entry.ackedRev === undefined && entry.supersededAtRev === undefined
+  );
+  expect(unsent.map((entry) => entry.op)).toEqual([
+    {
+      type: 'editDrop',
+      dropId: 'd1',
+      patch: { bait: 'Squid' },
+      baseFieldRevs: { bait: 0 }
+    }
+  ]);
+
+  const finalized = await run(
+    book.shared.finalizeSession({
+      owner: 'userA',
+      sessionId: 's-chain',
+      reason: 'ended',
+      endedAt: T0 + 4_000
+    })
+  );
+  expect(finalized.state.conflicts).toEqual([]);
+  const recoveryById = new Map(
+    finalized.state.recovery.map((item) => [item.id, item])
+  );
+  expect(recoveryById.get('e-first')).toMatchObject({
+    reason: 'ended',
+    detail: 'conflict',
+    dropName: 'Pot 1'
+  });
+  expect(recoveryById.get('e-first')?.op).toMatchObject({
+    patch: { notes: 'second' }
+  });
+  expect(recoveryById.get('e-second')).toMatchObject({ dropName: 'Pot 1' });
+  expect(recoveryById.get('e-second')?.op).toMatchObject({
+    patch: { bait: 'Squid' }
+  });
+});
+
+it('blocks solo writes while a promotion is sending and keeps drops added outside the promoted snapshot', async () => {
+  const { book } = makeBook(new IDBFactory(), { owner: 'userA' });
+  await run(book.sync.resetSyncState('userA'));
+  const first = await run(book.placeDrop({ kind: 'pot' }).result);
+  const intent = {
+    kind: 'promote',
+    owner: 'userA',
+    opId: 'op-promote',
+    sessionId: 's-promote',
+    sourceSoloTripId: first.trip.id,
+    sourceDropIds: [first.drop.id],
+    createdAt: T0 + 1_000
+  } as const;
+
+  await run(book.shared.setPendingTransition({ ...intent, sending: true }));
+  expect((await flip(book.placeDrop({ kind: 'pot' }).result))._tag).toBe(
+    'SharedSessionActive'
+  );
+  expect((await flip(book.collect(first.drop.id)))._tag).toBe(
+    'SharedSessionActive'
+  );
+
+  await run(book.shared.setPendingTransition({ ...intent, sending: false }));
+  const late = await run(book.placeDrop({ kind: 'pot' }).result);
+  expect(late.trip.id).toBe(first.trip.id);
+
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-promote'),
+      confirmed: buildConfirmedState(snapshotSession('s-promote'), [], []),
+      deleteSoloTripId: first.trip.id,
+      sourceDropIds: [first.drop.id]
+    })
+  );
+  const visible = await run(book.trips());
+  expect(visible.active?.id).toBe('s-promote');
+  const kept = visible.past.find((trip) => trip.id === first.trip.id);
+  expect(kept?.drops.map((drop) => drop.id)).toEqual([late.drop.id]);
+  expect(kept?.endedAt).not.toBeNull();
+  const outbox = (await run(book.sync.readSyncState())).outbox;
+  expect(outbox).toContainEqual(
+    expect.objectContaining({ tripId: first.trip.id, trip: kept })
+  );
+});
+
+it('rejects snapshot rev rollback and quarantines stale-generation outbox ops without rewriting membershipGen', async () => {
+  const { book } = makeBook(new IDBFactory(), { owner: 'userA' });
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-gen'),
+      confirmed: buildConfirmedState(snapshotSession('s-gen'), [], [])
+    })
+  );
+  await run(
+    book.shared.applyRemoteOps({
+      owner: 'userA',
+      sessionId: 's-gen',
+      ops: [
+        { rev: 1, opId: 'g-o1', actorId: 'userA', op: placeDropOp('d1', 'g1') },
+        { rev: 2, opId: 'g-o2', actorId: 'userA', op: placeDropOp('d2', 'g2') }
+      ]
+    })
+  );
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userA',
+      sessionId: 's-gen',
+      membershipGen: 1,
+      opId: 'gen1-edit',
+      op: {
+        type: 'editDrop',
+        dropId: 'd1',
+        patch: { notes: 'gen one' },
+        baseFieldRevs: { notes: 0 }
+      },
+      createdAt: T0 + 5_000
+    })
+  );
+
+  const rolledBack = await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-gen'),
+      confirmed: buildConfirmedState(snapshotSession('s-gen'), [], []),
+      preserveOutbox: true
+    })
+  );
+  expect(rolledBack.confirmed?.rev).toBe(2);
+  expect(rolledBack.outbox.map((entry) => entry.opId)).toEqual(['gen1-edit']);
+
+  const current = await run(book.shared.read());
+  const drops = Object.values(current.confirmed?.drops ?? {}).filter(
+    (drop) => drop !== undefined
+  );
+  const gear = Object.values(current.confirmed?.gear ?? {}).filter(
+    (item) => item !== undefined
+  );
+  const regen = await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-gen', { rev: 2, membershipGen: 2 }),
+      confirmed: buildConfirmedState(
+        snapshotSession('s-gen', { rev: 2, membershipGen: 2 }),
+        gear,
+        drops
+      ),
+      preserveOutbox: true,
+      now: T0 + 6_000
+    })
+  );
+  expect(regen.confirmed?.rev).toBe(2);
+  expect(regen.outbox).toEqual([]);
+  expect(regen.recovery).toEqual([
+    expect.objectContaining({
+      id: 'gen1-edit',
+      reason: 'rejected',
+      detail: 'stale-membership',
+      dropName: 'Pot 1'
+    })
+  ]);
+
+  await run(
+    book.shared.enqueueOp({
+      owner: 'userA',
+      sessionId: 's-gen',
+      membershipGen: 2,
+      opId: 'gen2-edit',
+      op: {
+        type: 'editDrop',
+        dropId: 'd2',
+        patch: { notes: 'gen two' },
+        baseFieldRevs: { notes: 0 }
+      },
+      createdAt: T0 + 7_000
+    })
+  );
+  const quarantined = await run(
+    book.shared.quarantineStaleOutbox({
+      owner: 'userA',
+      sessionId: 's-gen',
+      membershipGen: 3,
+      now: T0 + 8_000
+    })
+  );
+  expect(quarantined.outbox).toEqual([]);
+  expect(quarantined.recovery.map((item) => item.id)).toEqual([
+    'gen1-edit',
+    'gen2-edit'
+  ]);
+});

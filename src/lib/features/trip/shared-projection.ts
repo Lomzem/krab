@@ -108,6 +108,14 @@ const ownerHash = (owner: string): string => {
 export const archiveTripIdFor = (sessionId: string, owner: string): string =>
   `archive-${sessionId}-${ownerHash(owner)}`;
 
+const ARCHIVE_PREFIX = 'archive-';
+
+export const isArchiveTripId = (tripId: string): boolean =>
+  tripId.startsWith(ARCHIVE_PREFIX);
+
+export const isArchiveOwnedBy = (tripId: string, owner: string): boolean =>
+  isArchiveTripId(tripId) && tripId.endsWith(`-${ownerHash(owner)}`);
+
 export const archiveOwnerOf = (
   shared: SharedLocalState,
   tripId: string
@@ -124,7 +132,9 @@ export const isForeignArchive = (
   tripId: string
 ): boolean => {
   const archiveOwner = archiveOwnerOf(shared, tripId);
-  return archiveOwner !== null && archiveOwner !== owner;
+  if (archiveOwner !== null) return archiveOwner !== owner;
+  if (!isArchiveTripId(tripId)) return false;
+  return owner === null || !isArchiveOwnedBy(tripId, owner);
 };
 
 export const isSharedActiveFor = (
@@ -136,6 +146,25 @@ export const isSharedActiveFor = (
   shared.session !== null &&
   shared.session.endedAt === null &&
   shared.confirmed !== null;
+
+export const soloWriteBlocker = (
+  shared: SharedLocalState,
+  owner: string | null
+): string | null => {
+  if (isSharedActiveFor(shared, owner) && shared.session) {
+    return shared.session.sessionId;
+  }
+  const intent = shared.pendingTransition;
+  if (
+    owner !== null &&
+    intent?.kind === 'promote' &&
+    intent.owner === owner &&
+    intent.sending === true
+  ) {
+    return intent.sessionId;
+  }
+  return null;
+};
 
 export const activeSharedTarget = (
   shared: SharedLocalState,

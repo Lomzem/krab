@@ -43,7 +43,7 @@ import {
   type DropTarget,
   type Retrieval
 } from './rules';
-import { isForeignArchive, isSharedActiveFor } from './shared-projection';
+import { isForeignArchive, soloWriteBlocker } from './shared-projection';
 import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
 import type { SharedTripStore } from './shared-store';
 import type { SharedLocalState } from './shared-types';
@@ -347,10 +347,10 @@ export type TripBook = {
 const sharedActiveError = (
   shared: SharedLocalState,
   activeOwner: string | null
-): SharedSessionActive | null =>
-  isSharedActiveFor(shared, activeOwner) && shared.session
-    ? new SharedSessionActive({ sessionId: shared.session.sessionId })
-    : null;
+): SharedSessionActive | null => {
+  const sessionId = soloWriteBlocker(shared, activeOwner);
+  return sessionId === null ? null : new SharedSessionActive({ sessionId });
+};
 
 const holding = (dropId: string) => (trip: Trip) =>
   trip.drops.some((drop) => drop.id === dropId);
@@ -478,6 +478,8 @@ const lazySharedTripStore = (storage: TripStorage): SharedTripStore => {
       Effect.flatMap(ensure(), (store) => store.recordOpResults(params)),
     finalizeSession: (params) =>
       Effect.flatMap(ensure(), (store) => store.finalizeSession(params)),
+    quarantineStaleOutbox: (params) =>
+      Effect.flatMap(ensure(), (store) => store.quarantineStaleOutbox(params)),
     dismissConflict: (owner, conflictId) =>
       Effect.flatMap(ensure(), (store) =>
         store.dismissConflict(owner, conflictId)

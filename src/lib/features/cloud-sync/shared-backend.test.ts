@@ -18,6 +18,7 @@ import {
 import {
   applySharedOp,
   estimateSessionBytes,
+  isValidClientId,
   INVITE_ALPHABET,
   sameSharedOp,
   SESSION_BASE_BYTES,
@@ -1981,4 +1982,270 @@ it('enforces liftId reuse block after undoRetrieval, 32-move cap, kind-locked, e
   expect(collectArgsBytes).toBeLessThanOrEqual(300);
   expect(editArgsBytes).toBeLessThanOrEqual(300);
   expect(placeArgsBytes).toBeLessThanOrEqual(550);
+});
+
+it('applies one 72 h idle and 7-day retention rule across createSession replay, watchHead, leaveSession, getSnapshot, and pullOps', async () => {
+  const h = createHarness();
+  const created = await createBasicSession(h, 'host-1', 'sess-life');
+  const code = created.snapshot.session.inviteCode;
+  expect((await joinCrew(h, 'crew-1', code)).kind).toBe('ok');
+  const sessionRow = () =>
+    h.store
+      .rowsOf('sharedSessions')
+      .find((row) => row.sessionId === 'sess-life');
+  const updatedBefore = sessionRow()?.updatedAt;
+
+  now = T0 + SHARED_LIMITS.idleExpiryMs + 60_000;
+  expect(
+    await h.call(leaveSession, 'crew-1', { sessionId: 'sess-life' })
+  ).toEqual({ kind: 'ok' });
+  expect(sessionRow()?.endedAt).toBe(T0 + SHARED_LIMITS.idleExpiryMs);
+  expect(sessionRow()?.updatedAt).toBe(updatedBefore);
+
+  const idleEnd = T0 + SHARED_LIMITS.idleExpiryMs;
+  now = idleEnd + SHARED_LIMITS.endedRetentionMs - 1_000;
+  const lateHead = await h.call<{ kind: string; endedAt?: number | null }>(
+    watchHead,
+    'host-1',
+    { sessionId: 'sess-life' }
+  );
+  expect(lateHead).toMatchObject({ kind: 'ok', endedAt: idleEnd });
+  const replayInWindow = await h.call<{ kind: string }>(
+    createSession,
+    'host-1',
+    { opId: 'create-sess-life', sessionId: 'sess-life' }
+  );
+  expect(replayInWindow.kind).toBe('ok');
+
+  now = idleEnd + SHARED_LIMITS.endedRetentionMs + 1_000;
+  expect(await h.call(watchHead, 'host-1', { sessionId: 'sess-life' })).toEqual(
+    { kind: 'expired' }
+  );
+  expect(
+    await h.call(createSession, 'host-1', {
+      opId: 'create-sess-life',
+      sessionId: 'sess-life'
+    })
+  ).toEqual({ kind: 'not-found' });
+  expect(
+    await h.call(getSnapshot, 'host-1', { sessionId: 'sess-life' })
+  ).toEqual({ kind: 'expired' });
+  expect(
+    await h.call(pullOps, 'host-1', { sessionId: 'sess-life', afterRev: 0 })
+  ).toEqual({ kind: 'expired' });
+});
+
+it('keeps the serialized gear and drops payload within 512 KiB whenever the reducer accepts an op', () => {
+  let state: SharedConfirmedState = {
+    sessionId: 'sess-exact',
+    hostUserId: 'host-1',
+    startedAt: T0,
+    endedAt: null,
+    rev: 0,
+    rosterRev: 0,
+    nextPot: 1,
+    nextNet: 1,
+    dropCount: 0,
+    totalDrops: 0,
+    totalGear: 0,
+    approxBytes: SESSION_BASE_BYTES,
+    gear: {},
+    drops: {}
+  };
+  const serializedBytes = (current: SharedConfirmedState) =>
+    utf8ByteLength(
+      JSON.stringify({
+        gear: Object.values(current.gear),
+        drops: Object.values(current.drops)
+      })
+    );
+  let rejected: string | null = null;
+  for (let i = 1; i <= SHARED_LIMITS.maxDrops && rejected === null; i += 1) {
+    const dropId = `x-${String(i).padStart(3, '0')}`;
+    const ops: SharedOp[] = [
+      placeDropOp({
+        dropId,
+        gearId: `xg-${String(((i - 1) % 120) + 1)}`,
+        expectedNumber: undefined,
+        placedAt: T0 + i * 1000,
+        notes: '🦀'.repeat(300),
+        label: '🦀'.repeat(40),
+        bait: '🦀'.repeat(40)
+      }),
+      { type: 'collectDrop', dropId, at: T0 + i * 1000 + 500 }
+    ];
+    for (const op of ops) {
+      const out = applySharedOp(state, op, {
+        opId: `${op.type}-${dropId}`,
+        actorId: 'host-1',
+        rev: state.rev + 1
+      });
+      if (out.result.kind === 'invalid') {
+        rejected = out.result.reason;
+        break;
+      }
+      state = out.nextState;
+      expect(state.approxBytes).toBeLessThanOrEqual(
+        SHARED_LIMITS.maxSessionBytes
+      );
+    }
+    if (i % 32 === 0)
+      expect(serializedBytes(state)).toBeLessThanOrEqual(state.approxBytes);
+  }
+  expect(rejected).toBe('size-limit');
+  expect(serializedBytes(state)).toBeLessThanOrEqual(state.approxBytes);
+  expect(estimateSessionBytes(state)).toBe(state.approxBytes);
+  expect(serializedBytes(state)).toBeLessThanOrEqual(
+    SHARED_LIMITS.maxSessionBytes
+  );
+});
+
+it('rejects client ids containing ":" so synthetic detached gear ids never collide', async () => {
+  expect(isValidClientId('gear-1')).toBe(true);
+  expect(isValidClientId('gear-1:drop-2')).toBe(false);
+  const h = createHarness();
+  await createBasicSession(h, 'host-1', 'sess-colon');
+  const first = await h.call<ApplyOk>(applyOps, 'host-1', {
+    sessionId: 'sess-colon',
+    membershipGen: 1,
+    ops: [
+      { opId: 'p1', op: placeDropOp({ dropId: 'd1', gearId: 'g1' }) },
+      {
+        opId: 'p2',
+        op: placeDropOp({
+          dropId: 'd2',
+          gearId: 'g1',
+          expectedNumber: undefined,
+          placedAt: T0 + 2000
+        })
+      }
+    ]
+  });
+  expect(first.results[1]).toMatchObject({
+    kind: 'ok',
+    detached: true,
+    gearId: 'g1:d2'
+  });
+
+  const forged = await h.call<ApplyOk>(applyOps, 'host-1', {
+    sessionId: 'sess-colon',
+    membershipGen: 1,
+    ops: [
+      {
+        opId: 'f1',
+        op: placeDropOp({
+          dropId: 'd3',
+          gearId: 'g1:d9',
+          expectedNumber: undefined
+        })
+      },
+      { opId: 'f2', op: placeDropOp({ dropId: 'g:d4', gearId: 'g4' }) },
+      {
+        opId: 'f3',
+        op: {
+          type: 'upsertRosterGear',
+          gearId: 'g5:d5',
+          code: 'Red',
+          kind: 'pot'
+        }
+      }
+    ]
+  });
+  expect(forged.results.map((res) => res.kind)).toEqual([
+    'invalid',
+    'invalid',
+    'invalid'
+  ]);
+  expect(forged.results.map((res) => res.reason)).toEqual([
+    'invalid-id',
+    'invalid-id',
+    'invalid-id'
+  ]);
+
+  const reused = await h.call<ApplyOk>(applyOps, 'host-1', {
+    sessionId: 'sess-colon',
+    membershipGen: 1,
+    ops: [
+      {
+        opId: 'p3',
+        op: { type: 'collectDrop', dropId: 'd2', at: T0 + 3000 }
+      },
+      {
+        opId: 'p4',
+        op: placeDropOp({
+          dropId: 'd5',
+          gearId: 'g1:d2',
+          expectedNumber: undefined,
+          placedAt: T0 + 4000
+        })
+      }
+    ]
+  });
+  expect(reused.results.map((res) => res.kind)).toEqual(['ok', 'ok']);
+  const gearIds = h.store
+    .rowsOf('sharedGear')
+    .filter((row) => row.sessionId === 'sess-colon')
+    .map((row) => row.gearId);
+  expect(new Set(gearIds).size).toBe(gearIds.length);
+
+  const badInitial = await h.call<{ kind: string; reason?: string }>(
+    createSession,
+    'host-2',
+    {
+      opId: 'create-bad',
+      sessionId: 'sess-bad',
+      initialRoster: [{ gearId: 'x:y', code: 'Blue', kind: 'pot' }]
+    }
+  );
+  expect(badInitial).toEqual({
+    kind: 'invalid',
+    reason: 'invalid-initial-state'
+  });
+});
+
+it('counts only unknown codes toward join limits and stores no rows for rejected ops', async () => {
+  const h = createHarness();
+  const created = await createBasicSession(h, 'host-1', 'sess-fair');
+  const code = created.snapshot.session.inviteCode;
+  for (let i = 2; i <= SHARED_LIMITS.maxMembers; i += 1) {
+    expect((await joinCrew(h, `crew-${String(i)}`, code)).kind).toBe('ok');
+  }
+  for (let i = 0; i < SHARED_LIMITS.userRateLimitMax + 2; i += 1) {
+    expect((await joinCrew(h, 'late-crew', code)).kind).toBe('full');
+    const preview = await h.call<{ kind: string }>(previewInvite, 'late-crew', {
+      code
+    });
+    expect(preview.kind).toBe('full');
+  }
+  expect(h.store.rowsOf('sharedJoinLimits')).toEqual([]);
+
+  now += SHARED_LIMITS.inviteTtlMs + 1;
+  for (let i = 0; i < SHARED_LIMITS.userRateLimitMax + 2; i += 1) {
+    expect((await joinCrew(h, 'expired-crew', code)).kind).toBe('expired');
+  }
+  expect(h.store.rowsOf('sharedJoinLimits')).toEqual([]);
+
+  for (let i = 0; i < SHARED_LIMITS.userRateLimitMax; i += 1) {
+    expect((await joinCrew(h, 'guesser', `ZZZZZ${String(i + 2)}`)).kind).toBe(
+      'not-found'
+    );
+  }
+  expect((await joinCrew(h, 'guesser', code)).kind).toBe('rate-limited');
+
+  const opsBefore = h.store.rowsOf('sharedOps').length;
+  const rejected = await h.call<ApplyOk>(applyOps, 'host-1', {
+    sessionId: 'sess-fair',
+    membershipGen: 1,
+    ops: Array.from({ length: SHARED_LIMITS.maxBatchOps }, (_, i) => ({
+      opId: `bad-${String(i)}`,
+      op: {
+        type: 'editDrop' as const,
+        dropId: 'missing',
+        patch: { notes: 'x' },
+        baseFieldRevs: { notes: 0 }
+      }
+    }))
+  });
+  expect(rejected.results.every((res) => res.kind !== 'ok')).toBe(true);
+  expect(h.store.rowsOf('sharedOps')).toHaveLength(opsBefore);
 });

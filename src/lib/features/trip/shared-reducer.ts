@@ -67,10 +67,10 @@ export const utf8ByteLength = (text: string): number => {
 };
 
 export const gearRecordBytes = (gear: SharedGearRecord): number =>
-  utf8ByteLength(JSON.stringify(gear));
+  utf8ByteLength(JSON.stringify(gear)) + 1;
 
 export const dropRecordBytes = (drop: SharedDropRecord): number =>
-  utf8ByteLength(JSON.stringify(drop));
+  utf8ByteLength(JSON.stringify(drop)) + 1;
 
 const definedGear = (state: SharedConfirmedState): SharedGearRecord[] =>
   Object.values(state.gear).filter(
@@ -108,6 +108,9 @@ export const sameSharedOp = (a: SharedOp, b: SharedOp): boolean =>
 
 export const isValidId = (value: string): boolean =>
   value.length > 0 && value.length <= SHARED_LIMITS.maxIdChars;
+
+export const isValidClientId = (value: string): boolean =>
+  isValidId(value) && !value.includes(':');
 
 const isFiniteNum = (value: number): boolean => Number.isFinite(value);
 
@@ -284,11 +287,14 @@ const maxEndedAtForIds = (
   return latest;
 };
 
-const detachedGearId = (baseGearId: string, dropId: string): string => {
+const detachedGearId = (
+  baseGearId: string,
+  dropId: string,
+  rev: number
+): string => {
   const candidate = `${baseGearId}:${dropId}`;
   if (candidate.length <= SHARED_LIMITS.maxIdChars) return candidate;
-  const fallback = `d:${dropId}`;
-  return fallback.length <= SHARED_LIMITS.maxIdChars ? fallback : dropId;
+  return `${dropId.slice(0, 96)}:d:${String(rev)}`;
 };
 
 const commitChanges = (
@@ -365,7 +371,7 @@ const commitChanges = (
 };
 
 const validatePlaceDropInput = (op: PlaceDropOp): string | null => {
-  if (!isValidId(op.dropId) || !isValidId(op.gearId)) return 'invalid-id';
+  if (!isValidClientId(op.dropId) || !isValidId(op.gearId)) return 'invalid-id';
   if (!isFiniteNum(op.placedAt)) return 'invalid-time';
   if (!isValidLocated(op.position, op.noPosition)) return 'invalid-location';
   if (!isValidDepth(op.depthFt)) return 'invalid-depth';
@@ -410,7 +416,7 @@ const allocateDetachedGear = (
   if (state.totalGear + 1 > SHARED_LIMITS.maxGear) return null;
   const number = nextCounter(state, op.kind);
   const counters = bumpCounter(state, op.kind, number);
-  const newGearId = detachedGearId(baseGearId, op.dropId);
+  const newGearId = detachedGearId(baseGearId, op.dropId, meta.rev);
   const gear: SharedGearRecord = {
     gearId: newGearId,
     kind: op.kind,
@@ -530,6 +536,7 @@ const resolvePlacementGear = (
     return detached ?? { error: 'gear-limit' };
   }
 
+  if (!isValidClientId(op.gearId)) return { error: 'invalid-id' };
   if (state.totalGear + 1 > SHARED_LIMITS.maxGear) {
     return { error: 'gear-limit' };
   }
@@ -903,7 +910,7 @@ const applyReassignDrop = (
     targetCode.length === 0 ||
     op.targetCode.length > SHARED_LIMITS.maxCodeChars ||
     (op.swapDropId !== null && !isValidId(op.swapDropId)) ||
-    (op.newGearId !== undefined && !isValidId(op.newGearId))
+    (op.newGearId !== undefined && !isValidClientId(op.newGearId))
   ) {
     return invalid(state, meta.opId, 'invalid-args');
   }
@@ -1522,6 +1529,9 @@ const applyUpsertRosterGear = (
     op.code.length > SHARED_LIMITS.maxCodeChars
   ) {
     return invalid(state, meta.opId, 'invalid-args');
+  }
+  if (!state.gear[op.gearId] && !isValidClientId(op.gearId)) {
+    return invalid(state, meta.opId, 'invalid-id');
   }
   const codeKey = gearCodeKey(code);
   const collision = findGearByCodeKey(state, codeKey);

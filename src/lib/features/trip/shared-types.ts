@@ -392,6 +392,7 @@ export type SharedRecoveryItem = {
   readonly opId: string;
   readonly op: SharedOp;
   readonly detail?: string;
+  readonly dropName?: string;
   readonly createdAt: number;
 };
 
@@ -402,6 +403,8 @@ export type SharedTransitionIntent =
       readonly opId: string;
       readonly sessionId: string;
       readonly sourceSoloTripId: string | null;
+      readonly sourceDropIds?: readonly string[];
+      readonly sending?: boolean;
       readonly createdAt: number;
     }
   | {
@@ -442,6 +445,7 @@ export type SharedHead =
     }
   | { readonly kind: 'removed' }
   | { readonly kind: 'left' }
+  | { readonly kind: 'expired' }
   | { readonly kind: 'not-found' }
   | { readonly kind: 'unauthenticated' };
 
@@ -827,6 +831,7 @@ const isRecovery = (v: unknown): v is SharedRecoveryItem =>
   isStr(v.opId) &&
   isOp(v.op) &&
   isOpt(v.detail, isStr) &&
+  isOpt(v.dropName, isStr) &&
   isNum(v.createdAt);
 
 const isTransition = (v: unknown): v is SharedTransitionIntent => {
@@ -838,7 +843,12 @@ const isTransition = (v: unknown): v is SharedTransitionIntent => {
   )
     return false;
   if (v.kind === 'promote') {
-    return isStr(v.opId) && isNullOr(v.sourceSoloTripId, isStr);
+    return (
+      isStr(v.opId) &&
+      isNullOr(v.sourceSoloTripId, isStr) &&
+      (v.sourceDropIds === undefined || isArr(v.sourceDropIds, isStr)) &&
+      isOpt(v.sending, isBool)
+    );
   }
   if (v.kind === 'join') {
     return (
@@ -874,6 +884,7 @@ export const decodeSharedHead = (
   if (
     raw.kind === 'removed' ||
     raw.kind === 'left' ||
+    raw.kind === 'expired' ||
     raw.kind === 'not-found' ||
     raw.kind === 'unauthenticated'
   ) {

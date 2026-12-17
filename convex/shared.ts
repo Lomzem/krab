@@ -22,6 +22,7 @@ import {
   INVITE_ALPHABET,
   isDropActive,
   isValidCatch,
+  isValidClientId,
   isValidDepth,
   isValidId,
   isValidLocated,
@@ -165,6 +166,19 @@ const effectiveEndedAt = (session: SessionRow, now: number): number | null => {
 
 const isRetentionExpired = (endedAt: number | null, now: number): boolean =>
   endedAt !== null && now - endedAt > SHARED_LIMITS.endedRetentionMs;
+
+const isSessionExpired = (session: SessionRow, now: number): boolean =>
+  isRetentionExpired(effectiveEndedAt(session, now), now);
+
+const persistIdleEnd = async (
+  ctx: Writer,
+  session: SessionRow,
+  ended: number | null
+) => {
+  if (ended !== null && session.endedAt === null) {
+    await ctx.db.patch('sharedSessions', session._id, { endedAt: ended });
+  }
+};
 
 const nextInviteChars = (remaining: number): string => {
   const alphabetLen = INVITE_ALPHABET.length;
@@ -412,7 +426,7 @@ const prepareInitialGear = (
   let nextNet = Math.max(1, Math.floor(initialTrip?.next.net ?? 1));
 
   for (const item of initialTrip?.gear ?? []) {
-    if (!isValidId(item.id) || gear.has(item.id)) return null;
+    if (!isValidClientId(item.id) || gear.has(item.id)) return null;
     if (!Number.isInteger(item.number) || item.number < 1) return null;
     const code = item.code?.trim();
     if (item.code !== undefined) {
@@ -440,7 +454,7 @@ const prepareInitialGear = (
   for (const item of initialRoster ?? []) {
     const code = item.code.trim();
     if (
-      !isValidId(item.gearId) ||
+      !isValidClientId(item.gearId) ||
       code.length === 0 ||
       item.code.length > SHARED_LIMITS.maxCodeChars
     ) {
@@ -500,7 +514,7 @@ const prepareInitialState = (
   const activeCodes = new Set<string>();
 
   for (const item of initialTrip?.drops ?? []) {
-    if (!isValidId(item.id) || seenDropIds.has(item.id)) return null;
+    if (!isValidClientId(item.id) || seenDropIds.has(item.id)) return null;
     seenDropIds.add(item.id);
     const gear = gearPrep.gear.get(item.gearId);
     if (!gear) return null;
@@ -783,9 +797,7 @@ const liveOtherMemberships = async (
     if (!session) continue;
     const ended = effectiveEndedAt(session, now);
     if (ended !== null) {
-      if (session.endedAt === null) {
-        await ctx.db.patch('sharedSessions', session._id, { endedAt: ended });
-      }
+      await persistIdleEnd(ctx, session, ended);
       continue;
     }
     live.push({ member, session });
@@ -812,7 +824,9 @@ export const createSession = mutation({
     if (existing) {
       if (existing.createOpId === args.opId && existing.hostUserId === userId) {
         const host = await memberOf(ctx, args.sessionId, userId);
-        if (!host) return { kind: 'not-found' as const };
+        if (!host || isSessionExpired(existing, now)) {
+          return { kind: 'not-found' as const };
+        }
         const snapshot = await buildSnapshotPage(
           ctx,
           existing,
@@ -950,15 +964,11 @@ export const previewInvite = mutation({
     }
     const member = await memberOf(ctx, session.sessionId, userId);
     if (member?.status === 'removed') {
-      await limits.recordFailure();
       return { kind: 'removed' as const };
     }
     const ended = effectiveEndedAt(session, now);
     if (ended !== null) {
-      if (session.endedAt === null) {
-        await ctx.db.patch('sharedSessions', session._id, { endedAt: ended });
-      }
-      await limits.recordFailure();
+      await persistIdleEnd(ctx, session, ended);
       return { kind: 'ended' as const };
     }
     const members = await sessionMembers(ctx, session.sessionId);
@@ -975,11 +985,9 @@ export const previewInvite = mutation({
       };
     }
     if (now > session.inviteExpiresAt) {
-      await limits.recordFailure();
       return { kind: 'expired' as const };
     }
     if (memberCount >= SHARED_LIMITS.maxMembers) {
-      await limits.recordFailure();
       return { kind: 'full' as const };
     }
     return {
@@ -1017,15 +1025,11 @@ export const joinSession = mutation({
     }
     const existingMember = await memberOf(ctx, session.sessionId, userId);
     if (existingMember?.status === 'removed') {
-      await limits.recordFailure();
       return { kind: 'removed' as const };
     }
     const ended = effectiveEndedAt(session, now);
     if (ended !== null) {
-      if (session.endedAt === null) {
-        await ctx.db.patch('sharedSessions', session._id, { endedAt: ended });
-      }
-      await limits.recordFailure();
+      await persistIdleEnd(ctx, session, ended);
       return { kind: 'ended' as const };
     }
     if (existingMember?.status === 'active') {
@@ -1039,7 +1043,6 @@ export const joinSession = mutation({
       };
     }
     if (now > session.inviteExpiresAt) {
-      await limits.recordFailure();
       return { kind: 'expired' as const };
     }
     const customName =
@@ -1054,7 +1057,6 @@ export const joinSession = mutation({
       (item) => item.status === 'active'
     ).length;
     if (activeCount >= SHARED_LIMITS.maxMembers) {
-      await limits.recordFailure();
       return { kind: 'full' as const };
     }
 
@@ -1171,8 +1173,7 @@ export const getSnapshot = query({
     const session = await sessionById(ctx, args.sessionId);
     if (!session) return { kind: 'not-found' as const };
     const now = Date.now();
-    const ended = effectiveEndedAt(session, now);
-    if (isRetentionExpired(ended, now)) return { kind: 'expired' as const };
+    if (isSessionExpired(session, now)) return { kind: 'expired' as const };
     if (args.expectedRev !== undefined && args.expectedRev !== session.rev) {
       return { kind: 'stale' as const, rev: session.rev };
     }
@@ -1199,6 +1200,8 @@ export const watchHead = query({
     const session = await sessionById(ctx, sessionId);
     if (!session) return { kind: 'not-found' as const };
     const now = Date.now();
+    const endedAt = effectiveEndedAt(session, now);
+    if (isRetentionExpired(endedAt, now)) return { kind: 'expired' as const };
     const members = await sessionMembers(ctx, sessionId);
     const memberCount = members.filter(
       (item) => item.status === 'active'
@@ -1209,7 +1212,7 @@ export const watchHead = query({
       rev: session.rev,
       memberRev: session.memberRev,
       rosterRev: session.rosterRev,
-      endedAt: effectiveEndedAt(session, now),
+      endedAt,
       memberCount,
       role: member.role,
       membershipGen: member.membershipGen,
@@ -1262,9 +1265,7 @@ export const pullOps = query({
     const session = await sessionById(ctx, args.sessionId);
     if (!session) return { kind: 'not-found' as const };
     const now = Date.now();
-    if (isRetentionExpired(effectiveEndedAt(session, now), now)) {
-      return { kind: 'expired' as const };
-    }
+    if (isSessionExpired(session, now)) return { kind: 'expired' as const };
     const pageSize = Math.min(
       SHARED_LIMITS.maxPullOpsLimit,
       Math.max(1, Math.floor(args.limit ?? SHARED_LIMITS.maxPullOpsLimit))
@@ -1377,16 +1378,6 @@ const processSingleOp = async (
       failedOpId: depFailed
     };
     markFailedKeys(failedEntities, op, depFailed);
-    await ctx.db.insert('sharedOps', {
-      sessionId: session.sessionId,
-      rev: 0,
-      opId,
-      actorId: userId,
-      membershipGen,
-      op,
-      result: depResult,
-      createdAt: now
-    });
     return { result: depResult, mutated: false };
   }
 
@@ -1431,16 +1422,6 @@ const processSingleOp = async (
   if (outcome.result.kind !== 'ok') {
     markFailedKeys(failedEntities, op, opId);
   }
-  await ctx.db.insert('sharedOps', {
-    sessionId: session.sessionId,
-    rev: 0,
-    opId,
-    actorId: userId,
-    membershipGen,
-    op,
-    result: outcome.result,
-    createdAt: now
-  });
   return { result: outcome.result, mutated: false };
 };
 
@@ -1471,9 +1452,7 @@ export const applyOps = mutation({
     const now = Date.now();
     const ended = effectiveEndedAt(session, now);
     if (ended !== null) {
-      if (session.endedAt === null) {
-        await ctx.db.patch('sharedSessions', session._id, { endedAt: ended });
-      }
+      await persistIdleEnd(ctx, session, ended);
       return { kind: 'ended' as const, rev: session.rev };
     }
 
@@ -1561,16 +1540,18 @@ export const endSession = mutation({
       }
       return { kind: 'invalid' as const, reason: 'op-id-reuse' };
     }
-    if (session.endedAt !== null) {
+    const now = Date.now();
+    const idleEnded = effectiveEndedAt(session, now);
+    if (idleEnded !== null) {
+      await persistIdleEnd(ctx, session, idleEnded);
       return {
         kind: 'ok' as const,
         rev: session.rev,
-        endedAt: session.endedAt,
+        endedAt: idleEnded,
         noop: true
       };
     }
 
-    const now = Date.now();
     const resolvedEndedAt = Math.max(session.startedAt, args.endedAt);
     const nextRev = session.rev + 1;
     const op: WireOp = { type: 'endSession', endedAt: resolvedEndedAt };
@@ -1613,13 +1594,14 @@ export const leaveSession = mutation({
     const session = await sessionById(ctx, sessionId);
     if (!session) return { kind: 'not-found' as const };
     const now = Date.now();
+    const ended = effectiveEndedAt(session, now);
     await ctx.db.patch('sharedMembers', member._id, {
       status: 'left',
       leftAt: now
     });
     await ctx.db.patch('sharedSessions', session._id, {
       memberRev: session.memberRev + 1,
-      updatedAt: now
+      ...(ended === null ? { updatedAt: now } : { endedAt: ended })
     });
     return { kind: 'ok' as const };
   }

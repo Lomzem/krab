@@ -14,7 +14,7 @@ import {
   type DropCommand,
   type DropTarget
 } from './rules';
-import { isSharedActiveFor } from './shared-projection';
+import { soloWriteBlocker } from './shared-projection';
 import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
 import {
   StorageFailed,
@@ -116,9 +116,10 @@ const store = (
           CannotDropAgain | SharedSessionActive | SharedSessionEnded
         >(
           (trips, _sync, shared, activeOwner) => {
-            if (isSharedActiveFor(shared, activeOwner) && shared.session) {
+            const blocker = soloWriteBlocker(shared, activeOwner);
+            if (blocker !== null) {
               return Result.fail(
-                new SharedSessionActive({ sessionId: shared.session.sessionId })
+                new SharedSessionActive({ sessionId: blocker })
               );
             }
             return Result.map(placeDrop(trips, command, where), (placed) => ({

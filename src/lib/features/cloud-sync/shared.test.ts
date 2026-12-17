@@ -22,6 +22,7 @@ import {
   decodeTrip,
   tripBook,
   type SharedHead,
+  type SharedLocalState,
   type SharedOp,
   type SharedSnapshotPage,
   type TripBook
@@ -275,6 +276,7 @@ const createFakeServer = () => {
   const createTransport = () => {
     let fetchToken: (() => Promise<string | null>) | null = null;
     let offline = false;
+    let failPulls = false;
     let pushPaused = false;
     let pullCount = 0;
     let closeCount = 0;
@@ -378,6 +380,10 @@ const createFakeServer = () => {
       pullOps: (args) =>
         Effect.suspend(() => {
           if (offline) return Effect.fail(syncFailed('offline'));
+          if (failPulls) {
+            pullCount += 1;
+            return Effect.fail(syncFailed('failed'));
+          }
           return Effect.tryPromise({
             try: async () => {
               pullCount += 1;
@@ -430,6 +436,9 @@ const createFakeServer = () => {
       },
       setPushPaused: (next: boolean) => {
         pushPaused = next;
+      },
+      setFailPulls: (next: boolean) => {
+        failPulls = next;
       },
       triggerPush: (sessionId?: string) => broadcastSession(sessionId),
       pullCount: () => pullCount,
@@ -1430,4 +1439,183 @@ it('auto-flushes book.placeDrop into shared outbox, rebases chained same-field o
 
   host.disconnect();
   crew.disconnect();
+});
+
+const hasAckedRev = (state: SharedLocalState, rev: number) =>
+  state.outbox.some((entry) => entry.ackedRev === rev);
+
+const settle = () =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, 30);
+  });
+
+it('backs off instead of spinning when an acked same-field edit blocks the batch and pullOps keeps failing', async () => {
+  const host = createDevice(server, timers, 'host-1');
+  await host.controller.createSession();
+  await host.controller.enqueueSharedOp(placeOp('d1', 'g1'));
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(1);
+  });
+
+  host.net.setPushPaused(true);
+  host.net.setFailPulls(true);
+  await host.controller.enqueueSharedOp({
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'a' },
+    baseFieldRevs: { notes: 0 }
+  });
+  await vi.waitFor(async () => {
+    expect(hasAckedRev(await run(host.book.shared.read()), 2)).toBe(true);
+  });
+  host.net.resetPullCount();
+  await host.controller.enqueueSharedOp({
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'b' },
+    baseFieldRevs: { notes: 0 }
+  });
+  await vi.waitFor(() => {
+    expect(host.controller.status).toBe('reconnecting');
+  });
+  await settle();
+  const pullsWhileBlocked = host.net.pullCount();
+  expect(pullsWhileBlocked).toBeGreaterThan(0);
+  expect(pullsWhileBlocked).toBeLessThanOrEqual(2);
+  await settle();
+  expect(host.net.pullCount()).toBe(pullsWhileBlocked);
+
+  host.net.setFailPulls(false);
+  host.net.setPushPaused(false);
+  timers.advance(60_000);
+  await vi.waitFor(() => {
+    expect(host.controller.pendingCount).toBe(0);
+    expect(host.controller.session?.rev).toBe(3);
+  });
+  expect((await run(host.book.trips())).active?.drops[0]?.notes).toBe('b');
+  host.disconnect();
+});
+
+it('keeps an ended session resumable when the final pullOps fails and archives the complete trip on retry', async () => {
+  const host = createDevice(server, timers, 'host-1');
+  const crew = createDevice(server, timers, 'crew-1');
+  await host.controller.createSession();
+  const sessionId = host.controller.session?.sessionId ?? '';
+  await crew.controller.joinSession({
+    code: host.controller.session?.inviteCode ?? ''
+  });
+  await vi.waitFor(() => {
+    expect(crew.controller.status).toBe('live');
+  });
+
+  host.net.setPushPaused(true);
+  await crew.controller.enqueueSharedOp(placeOp('d-crew', 'g-crew'));
+  await vi.waitFor(() => {
+    expect(crew.controller.session?.rev).toBe(1);
+  });
+  expect(host.controller.session?.rev).toBe(0);
+
+  host.net.setFailPulls(true);
+  const ended = await host.controller.endSession();
+  expect(ended).toEqual({ kind: 'error' });
+  expect(host.controller.session?.sessionId).toBe(sessionId);
+  const archiveId = archiveTripIdFor(sessionId, 'host-1');
+  expect((await run(host.book.trips())).past.map((t) => t.id)).not.toContain(
+    archiveId
+  );
+  expect((await run(host.book.shared.read())).archivedByOwner).toEqual({});
+
+  host.net.setFailPulls(false);
+  timers.advance(60_000);
+  await vi.waitFor(() => {
+    expect(host.controller.session).toBeNull();
+  });
+  const archive = (await run(host.book.trips())).past.find(
+    (trip) => trip.id === archiveId
+  );
+  expect(archive?.drops.map((drop) => drop.id)).toEqual(['d-crew']);
+  host.disconnect();
+  crew.disconnect();
+});
+
+it('reapplies the latest of two queued offline edits after a partner conflict', async () => {
+  const host = createDevice(server, timers, 'host-1');
+  const crew = createDevice(server, timers, 'crew-1');
+  await host.controller.createSession();
+  await crew.controller.joinSession({
+    code: host.controller.session?.inviteCode ?? ''
+  });
+  await host.controller.enqueueSharedOp(placeOp('d1', 'g1'));
+  await vi.waitFor(() => {
+    expect(crew.controller.session?.rev).toBe(1);
+  });
+
+  crew.net.setOffline(true);
+  for (const notes of ['first', 'second']) {
+    await crew.controller.enqueueSharedOp({
+      type: 'editDrop',
+      dropId: 'd1',
+      patch: { notes },
+      baseFieldRevs: { notes: 0 }
+    });
+  }
+  await host.controller.enqueueSharedOp({
+    type: 'editDrop',
+    dropId: 'd1',
+    patch: { notes: 'partner' },
+    baseFieldRevs: { notes: 0 }
+  });
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(2);
+  });
+
+  crew.net.setOffline(false);
+  await vi.waitFor(() => {
+    expect(crew.controller.conflicts).toHaveLength(1);
+    expect(crew.controller.pendingCount).toBe(0);
+  });
+  expect(crew.controller.conflicts[0]?.localPatch).toEqual({
+    notes: 'second'
+  });
+  const reapplied = await crew.controller.resolveConflictReapply(
+    crew.controller.conflicts[0]?.id ?? ''
+  );
+  expect(reapplied.kind).toBe('ok');
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(3);
+  });
+  expect((await run(host.book.trips())).active?.drops[0]?.notes).toBe('second');
+  host.disconnect();
+  crew.disconnect();
+});
+
+it('attaches to the replacement session when the old session reports left after an interrupted switch', async () => {
+  const hostA = createDevice(server, timers, 'host-a');
+  const hostB = createDevice(server, timers, 'host-b');
+  await hostA.controller.createSession();
+  await hostB.controller.createSession();
+  const sessionB = hostB.controller.session?.sessionId ?? '';
+  const sessionA = hostA.controller.session?.sessionId ?? '';
+
+  const phone1 = createDevice(server, timers, 'crew-1');
+  await phone1.controller.joinSession({
+    code: hostA.controller.session?.inviteCode ?? ''
+  });
+  await vi.waitFor(() => {
+    expect(phone1.controller.status).toBe('live');
+  });
+
+  const switched = await server.call<{ kind: string }>(joinSession, 'crew-1', {
+    code: hostB.controller.session?.inviteCode ?? '',
+    replaceSessionId: sessionA
+  });
+  expect(switched.kind).toBe('ok');
+  await server.broadcastSession(sessionA);
+  await vi.waitFor(() => {
+    expect(phone1.controller.session?.sessionId).toBe(sessionB);
+    expect(phone1.controller.status).toBe('live');
+  });
+  hostA.disconnect();
+  hostB.disconnect();
+  phone1.disconnect();
 });

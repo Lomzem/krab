@@ -147,6 +147,27 @@ export type ReapplyConflictOutcome =
   | { readonly kind: 'not-found' }
   | { readonly kind: 'error' };
 
+type CatchUpOutcome =
+  | { readonly kind: 'ok'; readonly advanced: boolean }
+  | { readonly kind: 'failed'; readonly failure: SyncFailed }
+  | { readonly kind: 'stopped' };
+
+type PendingEnd = {
+  readonly userId: string;
+  readonly sessionId: string;
+  readonly endedAt: number;
+  readonly targetRev: number | null;
+  readonly remote: boolean;
+};
+
+type EndingOutcome =
+  | { readonly kind: 'finalized'; readonly archivedTripId: string | null }
+  | { readonly kind: 'pending'; readonly failure: SyncFailed }
+  | { readonly kind: 'stopped' };
+
+const CAUGHT_UP: CatchUpOutcome = { kind: 'ok', advanced: false };
+const STOPPED: CatchUpOutcome = { kind: 'stopped' };
+
 const BACKOFF_BASE_MS = 1_000;
 const BACKOFF_MAX_MS = 60_000;
 
@@ -231,6 +252,9 @@ const selectSendBatch = (
 
   for (const entry of unsent) {
     if (batch.length >= SHARED_LIMITS.maxBatchOps) break;
+    if (batch.length > 0 && entry.membershipGen !== batch[0]?.membershipGen) {
+      break;
+    }
     const fields = editFieldKeysOf(entry.op);
     if (fields.some((key) => ackedEditFields.includes(key))) {
       blockedByAcked = true;
@@ -394,13 +418,15 @@ export class SharedSessionController {
   #crewWatchers = 0;
   #draining: Promise<void> | null = null;
   #drainAgain = false;
-  #pulling: Promise<void> | null = null;
+  #pulling: Promise<CatchUpOutcome> | null = null;
   #pullAgain = false;
   #headQueue: Promise<void> = Promise.resolve();
   #retryTimer: unknown = null;
   #failures = 0;
   #notBefore = 0;
   #wasWsConnected = false;
+  #pendingEnd: PendingEnd | null = null;
+  #promoting = false;
 
   constructor(deps: SharedControllerDeps) {
     this.#deps = deps;
@@ -610,15 +636,20 @@ export class SharedSessionController {
     const opId = this.#uuid();
     const sessionId = this.#uuid();
     const sourceSoloTripId = options?.initialTrip?.id ?? null;
+    const sourceDropIds =
+      options?.initialTrip?.drops.map((drop) => drop.id) ?? [];
+    const intent = {
+      kind: 'promote',
+      owner: userId,
+      opId,
+      sessionId,
+      sourceSoloTripId,
+      sourceDropIds,
+      createdAt: this.#now()
+    } as const;
+    this.#promoting = true;
     await resultOf(
-      this.#deps.store.setPendingTransition({
-        kind: 'promote',
-        owner: userId,
-        opId,
-        sessionId,
-        sourceSoloTripId,
-        createdAt: this.#now()
-      })
+      this.#deps.store.setPendingTransition({ ...intent, sending: true })
     );
 
     const created = await resultOf(
@@ -630,7 +661,11 @@ export class SharedSessionController {
         displayName: options?.displayName
       })
     );
+    this.#promoting = false;
     if (Result.isFailure(created)) {
+      await resultOf(
+        this.#deps.store.setPendingTransition({ ...intent, sending: false })
+      );
       return created.failure.reason === 'offline'
         ? { kind: 'offline' }
         : { kind: 'error' };
@@ -651,7 +686,8 @@ export class SharedSessionController {
     const installed = await this.#installFromCreateSnapshot(
       userId,
       res.snapshot,
-      sourceSoloTripId
+      sourceSoloTripId,
+      sourceDropIds
     );
     if (!installed) return { kind: 'error' };
     if (sourceSoloTripId !== null) this.#deps.onSoloSyncNeeded?.();
@@ -824,15 +860,20 @@ export class SharedSessionController {
     if (res.success.kind === 'forbidden') return { kind: 'forbidden' };
     if (res.success.kind !== 'ok') return { kind: 'error' };
 
-    await this.#catchUpOps(userId, current.sessionId);
-    const finalized = await this.#finalizeAndDetach(
+    const ending = await this.#finishEnded({
       userId,
-      current.sessionId,
-      'ended',
-      res.success.endedAt,
-      false
-    );
-    return { kind: 'ok', archivedTripId: finalized };
+      sessionId: current.sessionId,
+      endedAt: res.success.endedAt,
+      targetRev: res.success.rev,
+      remote: false
+    });
+    if (ending.kind === 'finalized') {
+      return { kind: 'ok', archivedTripId: ending.archivedTripId };
+    }
+    if (ending.kind === 'stopped') return { kind: 'ok', archivedTripId: null };
+    return ending.failure.reason === 'offline'
+      ? { kind: 'offline' }
+      : { kind: 'error' };
   }
 
   async leaveSession(): Promise<LeaveSharedOutcome> {
@@ -1165,6 +1206,7 @@ export class SharedSessionController {
     const loaded = await resultOf(this.#deps.store.read());
     if (Result.isSuccess(loaded)) {
       this.#syncFromStore(loaded.success);
+      await this.#releaseStalePromotion(loaded.success, nextOwner);
     }
 
     if (nextOwner === null) {
@@ -1183,6 +1225,25 @@ export class SharedSessionController {
       await this.#configureAuth(verifiedUserId);
       await this.#reconcileOnOnline(verifiedUserId);
     }
+  }
+
+  async #releaseStalePromotion(
+    state: SharedLocalState,
+    owner: string | null
+  ): Promise<void> {
+    const intent = state.pendingTransition;
+    if (
+      this.#promoting ||
+      owner === null ||
+      intent?.kind !== 'promote' ||
+      intent.owner !== owner ||
+      intent.sending !== true
+    ) {
+      return;
+    }
+    await resultOf(
+      this.#deps.store.setPendingTransition({ ...intent, sending: false })
+    );
   }
 
   async #configureAuth(userId: string): Promise<void> {
@@ -1240,6 +1301,10 @@ export class SharedSessionController {
       return;
     }
 
+    await this.#adoptServerSession(userId);
+  }
+
+  async #adoptServerSession(userId: string): Promise<void> {
     const activeRes = await resultOf(this.#deps.transport.listActiveSession());
     if (Result.isFailure(activeRes)) {
       if (activeRes.failure.reason === 'offline') this.status = 'offline';
@@ -1277,6 +1342,9 @@ export class SharedSessionController {
             confirmed: snap.success.confirmed,
             deleteSoloTripId:
               intent.kind === 'promote' ? intent.sourceSoloTripId : null,
+            ...(intent.kind === 'promote' && intent.sourceDropIds
+              ? { sourceDropIds: intent.sourceDropIds }
+              : {}),
             endSoloTripId: intent.kind === 'join' ? intent.endSoloTripId : null,
             endSoloAt: intent.createdAt,
             clearPendingTransition: true
@@ -1301,7 +1369,8 @@ export class SharedSessionController {
       CreateSessionResponse,
       { readonly kind: 'ok' }
     >['snapshot'],
-    deleteSoloTripId: string | null
+    deleteSoloTripId: string | null,
+    sourceDropIds: readonly string[]
   ): Promise<boolean> {
     let confirmed: SharedConfirmedState;
     let session = firstPage.session;
@@ -1326,6 +1395,7 @@ export class SharedSessionController {
         session: metaFromSnapshot(session, 1),
         confirmed,
         deleteSoloTripId,
+        sourceDropIds,
         clearPendingTransition: true
       })
     );
@@ -1337,37 +1407,57 @@ export class SharedSessionController {
   async #restoreSessionFromServer(
     userId: string,
     sessionId: string
-  ): Promise<void> {
+  ): Promise<CatchUpOutcome> {
     const snap = await resultOf(
       fetchFullSnapshot(this.#deps.transport, sessionId)
     );
-    if (Result.isFailure(snap)) return;
-    if (snap.success.kind !== 'ok') return;
-    if (snap.success.session.endedAt !== null) {
+    if (Result.isFailure(snap))
+      return { kind: 'failed', failure: snap.failure };
+    const page = snap.success;
+    if (
+      page.kind === 'expired' ||
+      page.kind === 'removed' ||
+      page.kind === 'left'
+    ) {
+      await this.#finalizeAndDetach(userId, sessionId, page.kind, this.#now());
+      return STOPPED;
+    }
+    if (page.kind !== 'ok') {
+      return { kind: 'failed', failure: syncFailed('failed') };
+    }
+    if (page.session.endedAt !== null) {
       await resultOf(
         this.#deps.store.finalizeSession({
           owner: userId,
           sessionId,
           reason: 'ended',
-          endedAt: snap.success.session.endedAt,
-          confirmed: snap.success.confirmed
+          endedAt: page.session.endedAt,
+          confirmed: page.confirmed
         })
       );
       this.#deps.onSoloSyncNeeded?.();
-      return;
+      return STOPPED;
     }
     const installed = await resultOf(
       this.#deps.store.installSnapshot({
         owner: userId,
-        session: metaFromSnapshot(snap.success.session, 1),
-        confirmed: snap.success.confirmed,
+        session: metaFromSnapshot(page.session, 1),
+        confirmed: page.confirmed,
         preserveOutbox: true,
-        clearPendingTransition: true
+        clearPendingTransition: true,
+        now: this.#now()
       })
     );
-    if (Result.isFailure(installed)) return;
+    if (Result.isFailure(installed)) {
+      return { kind: 'failed', failure: syncFailed('failed') };
+    }
     this.#syncFromStore(installed.success);
     await this.#attachLiveSession(userId, sessionId);
+    const adopted =
+      installed.success.session?.sessionId === sessionId &&
+      installed.success.session.membershipGen === page.session.membershipGen &&
+      installed.success.confirmed?.rev === page.confirmed.rev;
+    return { kind: 'ok', advanced: adopted };
   }
 
   async #attachLiveSession(userId: string, sessionId: string): Promise<void> {
@@ -1439,11 +1529,16 @@ export class SharedSessionController {
     head: SharedHead
   ): Promise<void> {
     if (this.#sessionGen !== gen) return;
-    if (head.kind === 'removed' || head.kind === 'left') {
-      await this.#finalizeAndDetach(userId, sessionId, head.kind, this.#now());
+    if (head.kind === 'removed') {
+      await this.#finalizeAndDetach(userId, sessionId, 'removed', this.#now());
       return;
     }
-    if (head.kind === 'not-found') {
+    if (head.kind === 'left') {
+      await this.#finalizeAndDetach(userId, sessionId, 'left', this.#now());
+      await this.#adoptServerSession(userId);
+      return;
+    }
+    if (head.kind === 'not-found' || head.kind === 'expired') {
       await this.#finalizeAndDetach(userId, sessionId, 'expired', this.#now());
       return;
     }
@@ -1471,6 +1566,16 @@ export class SharedSessionController {
       local.session?.sessionId !== sessionId ||
       local.confirmed === null
     ) {
+      return;
+    }
+    if (head.endedAt !== null) {
+      await this.#finishEnded({
+        userId,
+        sessionId,
+        endedAt: head.endedAt,
+        targetRev: head.rev,
+        remote: true
+      });
       return;
     }
 
@@ -1513,10 +1618,6 @@ export class SharedSessionController {
     }
 
     if (this.#sessionGen !== gen) return;
-    if (head.endedAt !== null) {
-      await this.#finalizeAndDetach(userId, sessionId, 'ended', head.endedAt);
-      return;
-    }
     this.status = 'live';
     const after = await resultOf(this.#deps.store.read());
     if (
@@ -1531,7 +1632,7 @@ export class SharedSessionController {
     userId: string,
     sessionId: string,
     headPatch?: Parameters<SharedTripStore['applyRemoteOps']>[0]['head']
-  ): Promise<void> {
+  ): Promise<CatchUpOutcome> {
     if (this.#pulling) {
       this.#pullAgain = true;
       return this.#pulling;
@@ -1553,7 +1654,7 @@ export class SharedSessionController {
     sessionId: string,
     startRev: number,
     headPatch?: Parameters<SharedTripStore['applyRemoteOps']>[0]['head']
-  ): Promise<boolean> {
+  ): Promise<CatchUpOutcome> {
     let afterRev = startRev;
     for (let hasMore = true; hasMore && this.#sessionGen === gen;) {
       const pulled = await resultOf(
@@ -1563,57 +1664,80 @@ export class SharedSessionController {
           limit: SHARED_LIMITS.maxPullOpsLimit
         })
       );
-      if (Result.isFailure(pulled)) return false;
-      const page = pulled.success;
-      if (page.kind === 'expired') {
-        await this.#finalizeAndDetach(
-          userId,
-          sessionId,
-          'expired',
-          this.#now()
-        );
-        return false;
+      if (Result.isFailure(pulled)) {
+        return { kind: 'failed', failure: pulled.failure };
       }
-      if (page.kind === 'removed' || page.kind === 'left') {
+      const page = pulled.success;
+      if (
+        page.kind === 'expired' ||
+        page.kind === 'removed' ||
+        page.kind === 'left'
+      ) {
         await this.#finalizeAndDetach(
           userId,
           sessionId,
           page.kind,
           this.#now()
         );
-        return false;
+        return STOPPED;
       }
-      if (page.kind !== 'ok') return false;
-      if (page.ops.length === 0) return true;
-
-      const applied = await resultOf(
-        this.#deps.store.applyRemoteOps({
-          owner: userId,
-          sessionId,
-          ops: page.ops,
-          head: headPatch
-        })
+      if (page.kind !== 'ok') {
+        return { kind: 'failed', failure: syncFailed('failed') };
+      }
+      if (page.ops.length === 0) break;
+      const applied = await this.#applyPulledPage(
+        userId,
+        sessionId,
+        page.ops,
+        headPatch
       );
-      if (Result.isFailure(applied)) return false;
-      if (
-        applied.success.remoteOps.length > 0 &&
-        applied.success.state.confirmed !== null
-      ) {
-        this.remoteTick += 1;
-        this.#deps.onRemoteEvent?.({
-          kind: 'ops',
-          ops: applied.success.remoteOps,
-          confirmed: applied.success.state.confirmed
-        });
-      }
-      if (applied.success.applied === 0 && applied.success.gap) {
-        await this.#restoreSessionFromServer(userId, sessionId);
-        return false;
-      }
-      afterRev = applied.success.state.confirmed?.rev ?? afterRev;
+      if (applied.kind !== 'ok') return applied.outcome;
+      afterRev = applied.rev ?? afterRev;
       hasMore = page.hasMore;
     }
-    return true;
+    if (this.#sessionGen !== gen) return STOPPED;
+    return { kind: 'ok', advanced: afterRev > startRev };
+  }
+
+  async #applyPulledPage(
+    userId: string,
+    sessionId: string,
+    ops: readonly SharedRemoteOp[],
+    headPatch?: Parameters<SharedTripStore['applyRemoteOps']>[0]['head']
+  ): Promise<
+    | { readonly kind: 'ok'; readonly rev: number | null }
+    | { readonly kind: 'done'; readonly outcome: CatchUpOutcome }
+  > {
+    const applied = await resultOf(
+      this.#deps.store.applyRemoteOps({
+        owner: userId,
+        sessionId,
+        ops,
+        head: headPatch
+      })
+    );
+    if (Result.isFailure(applied)) {
+      return {
+        kind: 'done',
+        outcome: { kind: 'failed', failure: syncFailed('failed') }
+      };
+    }
+    const state = applied.success.state;
+    if (applied.success.remoteOps.length > 0 && state.confirmed !== null) {
+      this.remoteTick += 1;
+      this.#deps.onRemoteEvent?.({
+        kind: 'ops',
+        ops: applied.success.remoteOps,
+        confirmed: state.confirmed
+      });
+    }
+    if (applied.success.applied === 0 && applied.success.gap) {
+      return {
+        kind: 'done',
+        outcome: await this.#restoreSessionFromServer(userId, sessionId)
+      };
+    }
+    return { kind: 'ok', rev: state.confirmed?.rev ?? null };
   }
 
   async #runCatchUpLoop(
@@ -1621,7 +1745,8 @@ export class SharedSessionController {
     userId: string,
     sessionId: string,
     headPatch?: Parameters<SharedTripStore['applyRemoteOps']>[0]['head']
-  ): Promise<void> {
+  ): Promise<CatchUpOutcome> {
+    let advanced = false;
     while (this.#pullAgain && this.#sessionGen === gen) {
       this.#pullAgain = false;
       const loaded = await resultOf(this.#deps.store.read());
@@ -1631,17 +1756,57 @@ export class SharedSessionController {
         loaded.success.session?.sessionId !== sessionId ||
         loaded.success.confirmed === null
       ) {
-        return;
+        return STOPPED;
       }
-      const ok = await this.#pullPages(
+      const outcome = await this.#pullPages(
         gen,
         userId,
         sessionId,
         loaded.success.confirmed.rev,
         headPatch
       );
-      if (!ok) return;
+      if (outcome.kind !== 'ok') return outcome;
+      advanced = advanced || outcome.advanced;
     }
+    if (this.#sessionGen !== gen) return STOPPED;
+    return advanced ? { kind: 'ok', advanced } : CAUGHT_UP;
+  }
+
+  async #finishEnded(ending: PendingEnd): Promise<EndingOutcome> {
+    this.#pendingEnd = ending;
+    const caught = await this.#catchUpOps(ending.userId, ending.sessionId);
+    if (caught.kind === 'stopped') {
+      if (this.#pendingEnd === ending) this.#pendingEnd = null;
+      return { kind: 'stopped' };
+    }
+    const local = await resultOf(this.#deps.store.read());
+    const localRev =
+      Result.isSuccess(local) &&
+      local.success.owner === ending.userId &&
+      local.success.session?.sessionId === ending.sessionId
+        ? (local.success.confirmed?.rev ?? null)
+        : null;
+    if (localRev === null) {
+      if (this.#pendingEnd === ending) this.#pendingEnd = null;
+      return { kind: 'stopped' };
+    }
+    if (
+      caught.kind === 'failed' ||
+      (ending.targetRev !== null && localRev < ending.targetRev)
+    ) {
+      const failure =
+        caught.kind === 'failed' ? caught.failure : syncFailed('failed');
+      this.#handleFlushError(failure);
+      return { kind: 'pending', failure };
+    }
+    const archivedTripId = await this.#finalizeAndDetach(
+      ending.userId,
+      ending.sessionId,
+      'ended',
+      ending.endedAt,
+      ending.remote
+    );
+    return { kind: 'finalized', archivedTripId };
   }
 
   #requestDrain(): Promise<void> {
@@ -1668,6 +1833,11 @@ export class SharedSessionController {
       this.#drainAgain = false;
       const userId = this.#deps.auth.userId;
       if (!this.#deps.auth.verified || userId === null) return;
+      const ending = this.#pendingEnd;
+      if (ending !== null && ending.userId === userId) {
+        await this.#finishEnded(ending);
+        return;
+      }
 
       const loaded = await resultOf(this.#deps.store.read());
       if (
@@ -1715,19 +1885,35 @@ export class SharedSessionController {
       userId,
       sessionId
     );
+    const batchGen = batch[0]?.membershipGen ?? session.membershipGen;
+    if (batch.length > 0 && batchGen < session.membershipGen) {
+      const quarantined = await resultOf(
+        this.#deps.store.quarantineStaleOutbox({
+          owner: userId,
+          sessionId,
+          membershipGen: session.membershipGen,
+          now: this.#now()
+        })
+      );
+      if (Result.isFailure(quarantined)) return false;
+      this.#syncFromStore(quarantined.success);
+      return true;
+    }
     if (batch.length === 0) {
-      if (blockedByAcked) {
-        await this.#catchUpOps(userId, sessionId);
-        return true;
+      if (!blockedByAcked) return false;
+      const caught = await this.#catchUpOps(userId, sessionId);
+      if (caught.kind === 'failed') {
+        this.#handleFlushError(caught.failure);
+        return false;
       }
-      return false;
+      return caught.kind === 'ok' && caught.advanced;
     }
 
     this.inFlight = true;
     const sent = await resultOf(
       this.#deps.transport.applyOps({
         sessionId,
-        membershipGen: session.membershipGen,
+        membershipGen: batchGen,
         ops: batch.map(({ opId, op }) => ({ opId, op }))
       })
     ).finally(() => {
@@ -1749,13 +1935,22 @@ export class SharedSessionController {
       return false;
     }
     if (res.kind === 'ended') {
-      await this.#catchUpOps(userId, sessionId);
-      await this.#finalizeAndDetach(userId, sessionId, 'ended', this.#now());
+      await this.#finishEnded({
+        userId,
+        sessionId,
+        endedAt: this.#now(),
+        targetRev: res.rev,
+        remote: true
+      });
       return false;
     }
     if (res.kind === 'stale-membership') {
-      await this.#restoreSessionFromServer(userId, sessionId);
-      return true;
+      const restored = await this.#restoreSessionFromServer(userId, sessionId);
+      if (restored.kind === 'failed') {
+        this.#handleFlushError(restored.failure);
+        return false;
+      }
+      return restored.kind === 'ok' && restored.advanced;
     }
     if (res.kind === 'unauthenticated') {
       this.status = 'error';
@@ -1767,7 +1962,7 @@ export class SharedSessionController {
       this.#deps.store.recordOpResults({
         owner: userId,
         sessionId,
-        membershipGen: session.membershipGen,
+        membershipGen: batchGen,
         results: res.results,
         now: this.#now()
       })
@@ -1799,8 +1994,13 @@ export class SharedSessionController {
     }
 
     if (recorded.success.ended) {
-      await this.#catchUpOps(userId, sessionId);
-      await this.#finalizeAndDetach(userId, sessionId, 'ended', this.#now());
+      await this.#finishEnded({
+        userId,
+        sessionId,
+        endedAt: this.#now(),
+        targetRev: null,
+        remote: true
+      });
       return false;
     }
 
@@ -1862,6 +2062,7 @@ export class SharedSessionController {
     endedAt: number,
     remote = true
   ): Promise<string | null> {
+    if (this.#pendingEnd?.sessionId === sessionId) this.#pendingEnd = null;
     await this.#detachSession();
     const before = await resultOf(this.#deps.store.read());
     const unsentCount = Result.isSuccess(before)
@@ -1914,6 +2115,7 @@ export class SharedSessionController {
 
   async #teardownConnection(): Promise<void> {
     this.#authGen += 1;
+    this.#pendingEnd = null;
     await this.#detachSession();
     this.#unsubConn?.();
     this.#unsubConn = null;
