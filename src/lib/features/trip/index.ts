@@ -168,12 +168,14 @@ export {
   EMPTY_SHARED_STATE,
   INVITE_ALPHABET,
   isForeignArchive,
+  isProvisionalArchiveFor,
   isSharedActiveFor,
   normalizeInviteCode,
   projectVisibleTrips,
   sanitizeDisplayName,
   SESSION_BASE_BYTES,
   SHARED_LIMITS,
+  sharedProvisionalArchiveTripId,
   ZERO_FIELD_REVS
 } from './shared-projection';
 

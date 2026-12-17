@@ -17,17 +17,20 @@ import {
   watchHead,
   watchMembers
 } from '../../../../convex/shared';
+import { pull, pushBatch } from '../../../../convex/trips';
 import {
   archiveTripIdFor,
   decodeTrip,
+  sharedProvisionalArchiveTripId,
   tripBook,
   type SharedHead,
   type SharedLocalState,
   type SharedOp,
   type SharedSnapshotPage,
+  type Trip,
   type TripBook
 } from '#lib/features/trip/index.js';
-import type { SyncTimers } from './engine';
+import { SyncEngine, type SyncTimers } from './engine';
 import {
   fetchFullSnapshot,
   type PullOpsResponse,
@@ -49,7 +52,12 @@ import {
   type SharedAuthSource
 } from './shared-controller.svelte';
 import { createFakeConvexDb, handlerOf } from './fake-convex-db';
-import { syncFailed } from './transport';
+import {
+  syncFailed,
+  type PullPage,
+  type PushResult,
+  type SyncTransport
+} from './transport';
 
 const T0 = Date.UTC(2026, 7, 1, 14, 0, 0);
 const POS_A = { lat: 47.6101, lon: -122.4021, accuracyM: 5 };
@@ -690,7 +698,7 @@ it('joins with solo-trip end, performs atomic replaceSessionId switch, and guard
   const crewTripsB = await run(crew.book.trips());
   expect(crewTripsB.active?.id).toBe(sessionB);
   expect(crewTripsB.past.map((trip) => trip.id)).toContain(
-    archiveTripIdFor(sessionA, 'crew-1')
+    sharedProvisionalArchiveTripId(sessionA, 'crew-1', 1)
   );
 
   hostA.disconnect();
@@ -1093,7 +1101,7 @@ it('handles Host endSession archiving, 7-day expired retention fallback with rec
   expect(leftRes.kind).toBe('ok');
   expect(crewC.controller.session).toBeNull();
   expect((await run(crewC.book.trips())).past.map((t) => t.id)).toContain(
-    archiveTripIdFor(sessionId, 'crew-c')
+    sharedProvisionalArchiveTripId(sessionId, 'crew-c', 1)
   );
 
   crewB.net.setOffline(true);
@@ -1680,7 +1688,7 @@ it('preserves user writes on server not-found acks and across direct account swi
   );
   const tripsA = await run(sharedPhone.book.trips());
   expect(tripsA.past.map((trip) => trip.id)).toEqual([
-    archiveTripIdFor(sessionA, 'acct-a')
+    sharedProvisionalArchiveTripId(sessionA, 'acct-a', 1)
   ]);
 
   host.disconnect();
@@ -2003,9 +2011,10 @@ it('keeps leave archives provisional so leaving, rejoining, and ending preserves
     expect(crew.controller.session).toBeNull();
   });
 
+  const provisionalId = sharedProvisionalArchiveTripId(sessionId, 'crew', 1);
   const archiveId = archiveTripIdFor(sessionId, 'crew');
   const afterLeave = await run(crew.book.trips());
-  expect(afterLeave.past.map((trip) => trip.id)).toEqual([archiveId]);
+  expect(afterLeave.past.map((trip) => trip.id)).toEqual([provisionalId]);
   expect(afterLeave.past[0]?.drops.map((drop) => drop.id)).toEqual(['d1']);
 
   await crew.controller.joinSession({ code });
@@ -2094,4 +2103,388 @@ it('routes unexpected #flushUnderLock defects through exponential backoff instea
   });
 
   disconnect();
+});
+
+type WireSoloChange = {
+  readonly tripId: string;
+  readonly serverRevision: number;
+  readonly deleted: boolean;
+  readonly payload: Trip | null;
+};
+
+type WireSoloPull = {
+  readonly kind: 'ok';
+  readonly changes: readonly WireSoloChange[];
+  readonly cursor: number;
+  readonly hasMore: boolean;
+};
+
+type WireSoloPushResult =
+  | {
+      readonly status: 'ok';
+      readonly tripId: string;
+      readonly serverRevision: number;
+    }
+  | {
+      readonly status: 'conflict';
+      readonly tripId: string;
+      readonly serverRevision: number | null;
+      readonly deleted: boolean;
+      readonly serverTrip: Trip | null;
+    };
+
+type WireSoloPush = {
+  readonly kind: 'ok';
+  readonly results: readonly WireSoloPushResult[];
+};
+
+const toPushResult = (item: WireSoloPushResult): PushResult =>
+  item.status === 'ok'
+    ? item
+    : {
+        status: 'conflict',
+        tripId: item.tripId,
+        serverRevision: item.serverRevision,
+        trip: item.deleted ? null : item.serverTrip
+      };
+
+const toWirePushItem = ({
+  tripId,
+  trip,
+  expectedRevision
+}: {
+  readonly tripId: string;
+  readonly trip: Trip | null;
+  readonly expectedRevision: number | null;
+}) => ({
+  tripId,
+  payload: trip,
+  expectedRevision,
+  deleted: trip === null
+});
+
+const toRemoteTrip = (change: WireSoloChange) => ({
+  tripId: change.tripId,
+  serverRevision: change.serverRevision,
+  trip: change.deleted ? null : change.payload
+});
+
+const createSoloSyncEngine = (
+  fakeServer: ReturnType<typeof createFakeServer>,
+  fakeTimers: ReturnType<typeof createFakeTimers>,
+  book: TripBook,
+  userId: string,
+  options?: { readonly failDeleteAck?: () => boolean }
+) => {
+  let batch = 0;
+  const transport: SyncTransport = {
+    push: (token, b) =>
+      Effect.gen(function* () {
+        const items = b.items.map(toWirePushItem);
+        const reply = yield* Effect.promise(() =>
+          fakeServer.call<WireSoloPush>(pushBatch, token, {
+            protocol: 3,
+            batchId: b.batchId,
+            items
+          })
+        );
+        if (
+          options?.failDeleteAck?.() &&
+          b.items.some((item) => item.trip === null)
+        ) {
+          return yield* Effect.fail(syncFailed('offline'));
+        }
+        return reply.results.map(toPushResult);
+      }),
+    pull: (token, sinceRevision, limit) =>
+      Effect.promise(async (): Promise<PullPage> => {
+        const page = await fakeServer.call<WireSoloPull>(pull, token, {
+          sinceRevision,
+          limit
+        });
+        return {
+          cursor: page.cursor,
+          hasMore: page.hasMore,
+          changes: page.changes.map(toRemoteTrip)
+        };
+      })
+  };
+  return new SyncEngine({
+    trips: book.sync,
+    timers: fakeTimers.timers,
+    token: () => Effect.succeed(userId),
+    random: () => 0.5,
+    changed: () => undefined,
+    batchId: () => `batch-${String((batch += 1))}`,
+    transport
+  });
+};
+
+it('preserves the complete terminal archive across a lost provisional-delete ack and removes stale provisional archives on 0-drop end', async () => {
+  const host = createDevice(server, timers, 'host');
+  const crew = createDevice(server, timers, 'crew');
+  await run(crew.book.sync.resetSyncState('crew'));
+
+  await host.controller.createSession();
+  const sessionId = host.controller.session?.sessionId ?? '';
+  const code = host.controller.session?.inviteCode ?? '';
+  await host.controller.enqueueSharedOp(placeOp('d1', 'g1'));
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(1);
+  });
+
+  await crew.controller.joinSession({ code });
+  await crew.controller.leaveSession();
+  await vi.waitFor(() => {
+    expect(crew.controller.session).toBeNull();
+  });
+  const firstOutbox = (await run(crew.book.sync.readSyncState())).outbox;
+  expect(firstOutbox).toHaveLength(1);
+  const provisionalId = firstOutbox[0]?.tripId ?? '';
+  expect(firstOutbox[0]?.trip?.drops.map((d) => d.id)).toEqual(['d1']);
+
+  let dropDeleteAck = true;
+  const syncEngine = createSoloSyncEngine(server, timers, crew.book, 'crew', {
+    failDeleteAck: () => dropDeleteAck
+  });
+  await syncEngine.start('crew');
+  expect((await run(crew.book.sync.readSyncState())).outbox).toEqual([]);
+
+  await crew.controller.joinSession({ code });
+  await vi.waitFor(() => {
+    expect(crew.controller.status).toBe('live');
+  });
+  expect((await run(crew.book.trips())).past).toEqual([]);
+
+  const deleteOutbox = (await run(crew.book.sync.readSyncState())).outbox;
+  expect(deleteOutbox).toHaveLength(1);
+  expect(deleteOutbox[0]?.tripId).toBe(provisionalId);
+  expect(deleteOutbox[0]?.trip).toBeNull();
+  expect(deleteOutbox[0]?.expectedRevision).toBe(1);
+
+  await syncEngine.syncNow();
+  expect(syncEngine.state.phase).toBe('offline');
+  const serverTombstone = await server.call<WireSoloPull>(pull, 'crew', {
+    sinceRevision: 1
+  });
+  expect(serverTombstone.changes).toEqual([
+    {
+      tripId: provisionalId,
+      serverRevision: 2,
+      deleted: true,
+      payload: null
+    }
+  ]);
+  syncEngine.stop();
+
+  await host.controller.enqueueSharedOp(placeOp('d2', 'g2'));
+  await vi.waitFor(() => {
+    expect(crew.controller.session?.rev).toBe(2);
+  });
+  await host.controller.endSession();
+  await vi.waitFor(() => {
+    expect(crew.controller.session).toBeNull();
+  });
+
+  const terminalId = archiveTripIdFor(sessionId, 'crew');
+  expect(terminalId).not.toBe(provisionalId);
+  expect((await run(crew.book.trips())).past.map((t) => t.id)).toEqual([
+    terminalId
+  ]);
+
+  dropDeleteAck = false;
+  await syncEngine.start('crew');
+  const reloaded = await run(crew.book.trips());
+  const finalSync = await run(crew.book.sync.readSyncState());
+  expect(reloaded.past.map((t) => t.id)).toEqual([terminalId]);
+  expect(reloaded.past[0]?.drops.map((d) => d.id)).toEqual(['d1', 'd2']);
+  expect(finalSync.outbox).toEqual([]);
+
+  const serverAll = await server.call<WireSoloPull>(pull, 'crew', {
+    sinceRevision: 0
+  });
+  expect(serverAll.changes).toEqual([
+    {
+      tripId: provisionalId,
+      serverRevision: 2,
+      deleted: true,
+      payload: null
+    },
+    expect.objectContaining({
+      tripId: terminalId,
+      deleted: false
+    })
+  ]);
+  expect(
+    serverAll.changes
+      .find((c) => c.tripId === terminalId)
+      ?.payload?.drops.map((d) => d.id)
+  ).toEqual(['d1', 'd2']);
+  syncEngine.stop();
+
+  const hostZero = createDevice(server, timers, 'host-zero');
+  const crewZero = createDevice(server, timers, 'crew-zero');
+  await run(crewZero.book.sync.resetSyncState('crew-zero'));
+  await hostZero.controller.createSession();
+  const zeroCode = hostZero.controller.session?.inviteCode ?? '';
+  await hostZero.controller.enqueueSharedOp(placeOp('dz1', 'gz1'));
+  await vi.waitFor(() => {
+    expect(hostZero.controller.session?.rev).toBe(1);
+  });
+  await crewZero.controller.joinSession({ code: zeroCode });
+  await crewZero.controller.leaveSession();
+  await vi.waitFor(() => {
+    expect(crewZero.controller.session).toBeNull();
+  });
+  const zeroProvId =
+    (await run(crewZero.book.sync.readSyncState())).outbox[0]?.tripId ?? '';
+  const zeroSync = createSoloSyncEngine(
+    server,
+    timers,
+    crewZero.book,
+    'crew-zero'
+  );
+  await zeroSync.start('crew-zero');
+  expect((await run(crewZero.book.sync.readSyncState())).outbox).toEqual([]);
+
+  await crewZero.controller.joinSession({ code: zeroCode });
+  await vi.waitFor(() => {
+    expect(crewZero.controller.status).toBe('live');
+  });
+  await hostZero.controller.enqueueSharedOp({
+    type: 'deleteDrop',
+    dropId: 'dz1'
+  });
+  await vi.waitFor(() => {
+    expect(crewZero.controller.session?.rev).toBe(2);
+  });
+  await hostZero.controller.endSession();
+  await vi.waitFor(() => {
+    expect(crewZero.controller.session).toBeNull();
+  });
+  await zeroSync.syncNow();
+  expect((await run(crewZero.book.trips())).past).toEqual([]);
+  expect((await run(crewZero.book.sync.readSyncState())).outbox).toEqual([]);
+  const serverZero = await server.call<WireSoloPull>(pull, 'crew-zero', {
+    sinceRevision: 0
+  });
+  expect(serverZero.changes).toEqual([
+    {
+      tripId: zeroProvId,
+      serverRevision: 2,
+      deleted: true,
+      payload: null
+    }
+  ]);
+  zeroSync.stop();
+
+  host.disconnect();
+  crew.disconnect();
+  hostZero.disconnect();
+  crewZero.disconnect();
+});
+
+it('returns ended from joinSession when the session ends before the initial snapshot lands', async () => {
+  const host = createDevice(server, timers, 'host-race');
+  await host.controller.createSession();
+  const sessionId = host.controller.session?.sessionId ?? '';
+  const code = host.controller.session?.inviteCode ?? '';
+  await host.controller.enqueueSharedOp(placeOp('d-race', 'g-race'));
+  await vi.waitFor(() => {
+    expect(host.controller.session?.rev).toBe(1);
+  });
+
+  const idb = new IDBFactory();
+  const book = tripBook({
+    idb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  const auth = createFakeAuth('crew-race', true);
+  const net = server.createTransport();
+  let endedOnJoin = false;
+  const racingTransport: SharedTransport = {
+    ...net.transport,
+    getSnapshotPage: (args) =>
+      Effect.promise(async () => {
+        if (!endedOnJoin) {
+          endedOnJoin = true;
+          await host.controller.endSession();
+        }
+        return Effect.runPromise(net.transport.getSnapshotPage(args));
+      })
+  };
+  const crew = new SharedSessionController({
+    store: book.shared,
+    transport: racingTransport,
+    auth: auth.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+  const disconnect = crew.connect();
+
+  const outcome = await crew.joinSession({ code });
+  expect(outcome).toEqual({ kind: 'ended' });
+  expect(crew.session).toBeNull();
+  const archiveId = archiveTripIdFor(sessionId, 'crew-race');
+  expect((await run(book.trips())).past.map((t) => t.id)).toEqual([archiveId]);
+
+  disconnect();
+  host.disconnect();
+});
+
+it('adopts a newer server session after #drainLoop finishes a retried #pendingEnd', async () => {
+  const host1 = createDevice(server, timers, 'host-adopt-1');
+  const host2 = createDevice(server, timers, 'host-adopt-2');
+  const phone1 = createDevice(server, timers, 'crew-adopt');
+
+  await host1.controller.createSession();
+  const code1 = host1.controller.session?.inviteCode ?? '';
+  await host1.controller.enqueueSharedOp(placeOp('d-a1', 'g-a1'));
+  await vi.waitFor(() => {
+    expect(host1.controller.session?.rev).toBe(1);
+  });
+  await phone1.controller.joinSession({ code: code1 });
+  await vi.waitFor(() => {
+    expect(phone1.controller.status).toBe('live');
+  });
+  const phone2 = createDevice(server, timers, 'crew-adopt');
+  await vi.waitFor(() => {
+    expect(phone2.controller.session?.sessionId).toBe(
+      host1.controller.session?.sessionId
+    );
+  });
+
+  phone1.net.setFailPulls(true);
+  await host1.controller.enqueueSharedOp(placeOp('d-a2', 'g-a2'));
+  await host1.controller.endSession();
+  await vi.waitFor(() => {
+    expect(phone2.controller.session).toBeNull();
+  });
+
+  await host2.controller.createSession();
+  const session2 = host2.controller.session?.sessionId ?? '';
+  const code2 = host2.controller.session?.inviteCode ?? '';
+  await phone2.controller.joinSession({ code: code2 });
+  await vi.waitFor(() => {
+    expect(phone2.controller.session?.sessionId).toBe(session2);
+  });
+
+  phone1.net.setFailPulls(false);
+  timers.advance(2_000);
+  await vi.waitFor(() => {
+    expect(phone1.controller.session?.sessionId).toBe(session2);
+    expect(phone1.controller.status).toBe('live');
+  });
+
+  host1.disconnect();
+  host2.disconnect();
+  phone1.disconnect();
+  phone2.disconnect();
 });

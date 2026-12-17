@@ -214,24 +214,30 @@ const applyChange = (work: Working, change: RemoteTrip, merge: MergeTrips) => {
 const withDownloadedArchives = (
   shared: SharedLocalState,
   owner: string | null,
-  put: readonly Trip[]
+  put: readonly Trip[],
+  remove: readonly string[]
 ): SharedLocalState => {
   if (owner === null) return shared;
+  const removed = new Set(remove);
+  const existing = shared.ownedArchives[owner] ?? [];
+  const kept = existing.filter((tripId) => !removed.has(tripId));
   const downloaded = put
     .map((trip) => trip.id)
     .filter(
       (tripId) =>
         isArchiveOwnedBy(tripId, owner) &&
+        !kept.includes(tripId) &&
         archiveOwnerOf(shared, tripId) === null
     );
-  if (downloaded.length === 0) return shared;
-  return {
-    ...shared,
-    ownedArchives: {
-      ...shared.ownedArchives,
-      [owner]: [...(shared.ownedArchives[owner] ?? []), ...downloaded]
-    }
-  };
+  if (kept.length === existing.length && downloaded.length === 0) return shared;
+  const nextList = [...kept, ...downloaded];
+  const nextOwned =
+    nextList.length === 0
+      ? Object.fromEntries(
+          Object.entries(shared.ownedArchives).filter(([key]) => key !== owner)
+        )
+      : { ...shared.ownedArchives, [owner]: nextList };
+  return { ...shared, ownedArchives: nextOwned };
 };
 
 const remotePlan =
@@ -270,7 +276,7 @@ const remotePlan =
       .map((trip) => trip.id)
       .filter((id) => !work.trips.has(id));
     const nextSync = syncOf(work.sync);
-    const nextShared = withDownloadedArchives(shared, sync.owner, put);
+    const nextShared = withDownloadedArchives(shared, sync.owner, put, remove);
     return Result.succeed({
       put,
       remove,

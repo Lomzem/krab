@@ -382,6 +382,11 @@ const cloudAuthSource = (cloud: CloudSync): SharedAuthSource => ({
   onBeforeSignOut: (hook) => cloud.onBeforeSignOut(hook)
 });
 
+const ownedArchiveCount = (state: SharedLocalState, userId: string): number =>
+  Object.hasOwn(state.ownedArchives, userId)
+    ? state.ownedArchives[userId].length
+    : 0;
+
 export class SharedSessionController {
   status = $state<SharedStatus>('idle');
   session = $state.raw<SharedSessionMeta | null>(null);
@@ -790,7 +795,7 @@ export class SharedSessionController {
       }
     }
 
-    await resultOf(
+    const pendingState = await resultOf(
       this.#deps.store.setPendingTransition({
         kind: 'join',
         owner: userId,
@@ -828,7 +833,13 @@ export class SharedSessionController {
     if (Result.isFailure(installed)) return { kind: 'error' };
     this.#syncFromStore(installed.success);
     this.clearPendingJoin();
-    if (args.endSoloTripId) this.#deps.onSoloSyncNeeded?.();
+    const beforeArchives = Result.isSuccess(pendingState)
+      ? ownedArchiveCount(pendingState.success, userId)
+      : 0;
+    const afterArchives = ownedArchiveCount(installed.success, userId);
+    if (args.endSoloTripId || afterArchives < beforeArchives) {
+      this.#deps.onSoloSyncNeeded?.();
+    }
     const installedEndedAt =
       installed.success.confirmed?.endedAt ??
       installed.success.session?.endedAt ??
@@ -841,11 +852,7 @@ export class SharedSessionController {
         installedEndedAt,
         true
       );
-      return {
-        kind: 'ok',
-        sessionId: res.sessionId,
-        alreadyMember: res.alreadyMember
-      };
+      return { kind: 'ended' };
     }
     await this.#attachLiveSession(userId, res.sessionId);
     return {
@@ -1884,7 +1891,10 @@ export class SharedSessionController {
       if (!this.#deps.auth.verified || userId === null) return;
       const ending = this.#pendingEnd;
       if (ending !== null && ending.userId === userId) {
-        await this.#finishEnded(ending);
+        const ended = await this.#finishEnded(ending);
+        if (ended.kind !== 'pending') {
+          await this.#adoptServerSession(userId, ending.sessionId);
+        }
         return;
       }
 
@@ -2195,7 +2205,14 @@ export class SharedSessionController {
     this.#syncFromStore(finalized.success.state);
     this.members = [];
     this.status = 'idle';
-    if (finalized.success.archivedTripId !== null) {
+    const beforeArchives = Result.isSuccess(before)
+      ? ownedArchiveCount(before.success, userId)
+      : 0;
+    const afterArchives = ownedArchiveCount(finalized.success.state, userId);
+    if (
+      finalized.success.archivedTripId !== null ||
+      afterArchives < beforeArchives
+    ) {
       this.#deps.onSoloSyncNeeded?.();
     }
     this.#deps.onRemoteEvent?.({

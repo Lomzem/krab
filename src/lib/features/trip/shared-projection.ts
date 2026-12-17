@@ -109,6 +109,33 @@ export const archiveTripIdFor = (sessionId: string, owner: string): string =>
   `archive-${sessionId}-${ownerHash(owner)}`;
 
 const ARCHIVE_PREFIX = 'archive-';
+const PROVISIONAL_ARCHIVE_PREFIX = 'archive-p';
+
+export const sharedProvisionalArchiveTripId = (
+  sessionId: string,
+  owner: string,
+  membershipGen: number
+): string =>
+  `${PROVISIONAL_ARCHIVE_PREFIX}${String(membershipGen)}-${sessionId}-${ownerHash(owner)}`;
+
+export const isProvisionalArchiveFor = (
+  tripId: string,
+  sessionId: string,
+  owner: string
+): boolean => {
+  const suffix = `-${sessionId}-${ownerHash(owner)}`;
+  if (
+    !tripId.startsWith(PROVISIONAL_ARCHIVE_PREFIX) ||
+    !tripId.endsWith(suffix)
+  ) {
+    return false;
+  }
+  const gen = tripId.slice(
+    PROVISIONAL_ARCHIVE_PREFIX.length,
+    tripId.length - suffix.length
+  );
+  return /^\d+$/.test(gen);
+};
 
 export const isArchiveTripId = (tripId: string): boolean =>
   tripId.startsWith(ARCHIVE_PREFIX);

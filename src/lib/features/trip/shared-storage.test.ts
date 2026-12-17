@@ -6,6 +6,7 @@ import {
   decodeTrip,
   EMPTY_SHARED_STATE,
   NO_DETAILS,
+  sharedProvisionalArchiveTripId,
   tripBook,
   ZERO_FIELD_REVS,
   type Fix,
@@ -1495,12 +1496,13 @@ it('preserves prior owner unsent outbox, unresolved conflicts, and last-known ar
     })
   );
 
+  const provisionalIdA = sharedProvisionalArchiveTripId('s-user-a', 'userA', 1);
   const archiveIdA = archiveTripIdFor('s-user-a', 'userA');
   expect(installedB.owner).toBe('userB');
   expect(installedB.session?.sessionId).toBe('s-user-b');
   expect(installedB.outbox).toEqual([]);
   expect(installedB.conflicts).toEqual([]);
-  expect(installedB.ownedArchives.userA).toContain(archiveIdA);
+  expect(installedB.ownedArchives.userA).toContain(provisionalIdA);
   expect(installedB.archivedByOwner.userA).toBeUndefined();
   expect(
     installedB.recovery.map((item) => ({
@@ -1521,7 +1523,7 @@ it('preserves prior owner unsent outbox, unresolved conflicts, and last-known ar
   await run(book.shared.setOwner('userA'));
   await run(book.sync.resetSyncState('userA'));
   const tripsA = await run(book.trips());
-  expect(tripsA.past.map((trip) => trip.id)).toEqual([archiveIdA]);
+  expect(tripsA.past.map((trip) => trip.id)).toEqual([provisionalIdA]);
   expect(tripsA.past[0]?.drops.map((drop) => drop.id)).toEqual(['dA']);
 
   const resumedConfirmed = buildConfirmedState(
@@ -1639,7 +1641,7 @@ it('preserves same-owner outbox unconditionally on snapshot install, rejects mem
       endedAt: T0 + 2_000
     })
   );
-  const archiveId = archiveTripIdFor('s-b1', 'userA');
+  const archiveId = sharedProvisionalArchiveTripId('s-b1', 'userA', 2);
   expect(left1.archivedTripId).toBe(archiveId);
   expect(left1.state.archivedByOwner.userA).toBeUndefined();
   expect(left1.state.ownedArchives.userA).toEqual([archiveId]);
