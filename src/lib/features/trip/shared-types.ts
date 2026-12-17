@@ -1,21 +1,37 @@
 import { Result } from 'effect';
 import {
   EDITABLE_FIELDS,
+  EMPTY_GUEST_STATE,
   EMPTY_SHARED_STATE,
   INVITE_ALPHABET,
   SESSION_BASE_BYTES,
   SHARED_LIMITS,
-  ZERO_FIELD_REVS
+  ZERO_FIELD_REVS,
+  type GuestAuthArg,
+  type GuestCredential,
+  type GuestJoinArg,
+  type GuestStorageState,
+  type GuestSummary,
+  type PendingGuestRevocation,
+  type PreparedGuestJoin
 } from './shared-projection';
 import type { Catch, Kind, NoPosition, Position } from './types';
 
 export {
   EDITABLE_FIELDS,
+  EMPTY_GUEST_STATE,
   EMPTY_SHARED_STATE,
   INVITE_ALPHABET,
   SESSION_BASE_BYTES,
   SHARED_LIMITS,
-  ZERO_FIELD_REVS
+  ZERO_FIELD_REVS,
+  type GuestAuthArg,
+  type GuestCredential,
+  type GuestJoinArg,
+  type GuestStorageState,
+  type GuestSummary,
+  type PendingGuestRevocation,
+  type PreparedGuestJoin
 };
 
 export type SharedNoPosition = NoPosition | null;
@@ -493,6 +509,7 @@ export type SharedApplyResult =
     }
   | { readonly kind: 'ended'; readonly rev: number }
   | { readonly kind: 'stale-membership'; readonly membershipGen: number }
+  | { readonly kind: 'rate-limited'; readonly retryAfterMs: number }
   | { readonly kind: 'removed' }
   | { readonly kind: 'left' }
   | { readonly kind: 'not-found' }
@@ -940,6 +957,9 @@ export const decodeSharedApplyResult = (
     return Result.succeed(raw as SharedApplyResult);
   }
   if (raw.kind === 'stale-membership' && isNum(raw.membershipGen)) {
+    return Result.succeed(raw as SharedApplyResult);
+  }
+  if (raw.kind === 'rate-limited' && isNum(raw.retryAfterMs)) {
     return Result.succeed(raw as SharedApplyResult);
   }
   if (raw.kind === 'invalid' && isStr(raw.reason)) {

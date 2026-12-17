@@ -2,7 +2,10 @@ import { Effect } from 'effect';
 import {
   loadSharedRuntime,
   SHARED_LIMITS,
+  type GuestAuthArg,
+  type GuestJoinArg,
   type Kind,
+  type PendingGuestRevocation,
   type SharedApplyResult,
   type SharedConfirmedState,
   type SharedDropRecord,
@@ -17,6 +20,8 @@ import {
   type Trip
 } from '#lib/features/trip/index.js';
 import { syncFailed, type SyncFailed } from './transport';
+
+export type SharedTransportMode = 'account' | 'guest';
 
 export type SharedConnectionState = {
   readonly isWebSocketConnected: boolean;
@@ -70,6 +75,7 @@ export type JoinSessionResponse =
   | { readonly kind: 'rate-limited'; readonly retryAfterMs: number }
   | { readonly kind: 'not-found' }
   | { readonly kind: 'removed' }
+  | { readonly kind: 'left' }
   | { readonly kind: 'ended' }
   | { readonly kind: 'expired' }
   | { readonly kind: 'full' }
@@ -123,9 +129,13 @@ export type EndSessionResponse =
 
 export type LeaveSessionResponse =
   | { readonly kind: 'ok' }
+  | { readonly kind: 'left' }
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'removed' }
+  | { readonly kind: 'ended' }
+  | { readonly kind: 'expired' }
   | { readonly kind: 'not-found' }
+  | { readonly kind: 'rate-limited'; readonly retryAfterMs: number }
   | { readonly kind: 'unauthenticated' };
 
 export type InviteUpdateResponse =
@@ -152,6 +162,7 @@ export type UpdateDisplayNameResponse =
   | { readonly kind: 'unauthenticated' };
 
 export type SharedTransport = {
+  setMode: (mode: SharedTransportMode) => Effect.Effect<void, SyncFailed>;
   setAuth: (
     fetchToken: () => Promise<string | null>,
     onChange?: (isAuthenticated: boolean) => void
@@ -162,12 +173,14 @@ export type SharedTransport = {
   watchHead: (
     sessionId: string,
     onUpdate: (head: SharedHead) => void,
-    onError?: (error: SyncFailed) => void
+    onError?: (error: SyncFailed) => void,
+    guest?: GuestAuthArg
   ) => Effect.Effect<() => void, SyncFailed>;
   watchMembers: (
     sessionId: string,
     onUpdate: (members: WatchMembersResponse) => void,
-    onError?: (error: SyncFailed) => void
+    onError?: (error: SyncFailed) => void,
+    guest?: GuestAuthArg
   ) => Effect.Effect<() => void, SyncFailed>;
   createSession: (args: {
     readonly opId: string;
@@ -177,12 +190,14 @@ export type SharedTransport = {
     readonly displayName?: string;
   }) => Effect.Effect<CreateSessionResponse, SyncFailed>;
   previewInvite: (
-    code: string
+    code: string,
+    guest?: GuestAuthArg
   ) => Effect.Effect<PreviewInviteResponse, SyncFailed>;
   joinSession: (args: {
     readonly code: string;
     readonly displayName?: string;
     readonly replaceSessionId?: string;
+    readonly guestJoin?: GuestJoinArg;
   }) => Effect.Effect<JoinSessionResponse, SyncFailed>;
   listActiveSession: () => Effect.Effect<ListActiveSessionResponse, SyncFailed>;
   getSnapshotPage: (args: {
@@ -190,16 +205,19 @@ export type SharedTransport = {
     readonly cursor?: string;
     readonly limit?: number;
     readonly expectedRev?: number;
+    readonly guest?: GuestAuthArg;
   }) => Effect.Effect<SharedSnapshotPage, SyncFailed>;
   pullOps: (args: {
     readonly sessionId: string;
     readonly afterRev: number;
     readonly limit?: number;
+    readonly guest?: GuestAuthArg;
   }) => Effect.Effect<PullOpsResponse, SyncFailed>;
   applyOps: (args: {
     readonly sessionId: string;
     readonly membershipGen: number;
     readonly ops: readonly { readonly opId: string; readonly op: SharedOp }[];
+    readonly guest?: GuestAuthArg;
   }) => Effect.Effect<SharedApplyResult, SyncFailed>;
   endSession: (args: {
     readonly sessionId: string;
@@ -207,7 +225,14 @@ export type SharedTransport = {
     readonly endedAt: number;
   }) => Effect.Effect<EndSessionResponse, SyncFailed>;
   leaveSession: (
-    sessionId: string
+    sessionId: string,
+    options?: {
+      readonly guest?: GuestAuthArg;
+      readonly cancelJoinOpId?: string;
+    }
+  ) => Effect.Effect<LeaveSessionResponse, SyncFailed>;
+  revokeGuest: (
+    entry: PendingGuestRevocation
   ) => Effect.Effect<LeaveSessionResponse, SyncFailed>;
   removeMember: (args: {
     readonly sessionId: string;
@@ -219,6 +244,7 @@ export type SharedTransport = {
   updateDisplayName: (args: {
     readonly sessionId: string;
     readonly displayName: string;
+    readonly guest?: GuestAuthArg;
   }) => Effect.Effect<UpdateDisplayNameResponse, SyncFailed>;
   close: () => Effect.Effect<void>;
 };
@@ -250,14 +276,23 @@ const mergeUniqueDrops = (
 export const fetchFullSnapshot = (
   transport: SharedTransport,
   sessionId: string,
-  options?: { readonly limit?: number; readonly maxRestarts?: number }
+  options?: {
+    readonly limit?: number;
+    readonly maxRestarts?: number;
+    readonly guest?: GuestAuthArg;
+  }
 ): Effect.Effect<FullSnapshotResult, SyncFailed> =>
   Effect.gen(function* () {
     const limit = options?.limit ?? SHARED_LIMITS.maxSnapshotLimit;
     const maxRestarts = options?.maxRestarts ?? MAX_SNAPSHOT_RESTARTS;
+    const guest = options?.guest;
 
     for (let attempt = 0; attempt <= maxRestarts; attempt += 1) {
-      const first = yield* transport.getSnapshotPage({ sessionId, limit });
+      const first = yield* transport.getSnapshotPage({
+        sessionId,
+        limit,
+        ...(guest !== undefined ? { guest } : {})
+      });
       if (first.kind === 'stale') continue;
       if (first.kind !== 'ok') return first;
 
@@ -272,7 +307,8 @@ export const fetchFullSnapshot = (
           sessionId,
           cursor,
           limit,
-          expectedRev
+          expectedRev,
+          ...(guest !== undefined ? { guest } : {})
         });
         if (page.kind === 'stale') {
           stale = true;

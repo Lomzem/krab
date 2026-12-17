@@ -3,7 +3,10 @@ import { soakEndedAt } from './gear';
 import {
   archiveOwnerOf,
   isArchiveOwnedBy,
-  isForeignArchive
+  isForeignArchive,
+  isGuestArchiveTripId,
+  isGuestOwner,
+  type GuestStorageState
 } from './shared-projection';
 import type { SharedLocalState } from './shared-types';
 import {
@@ -80,19 +83,42 @@ export const sameValue = (a: unknown, b: unknown): boolean => {
   );
 };
 
-const pendingCount = (sync: SyncState, shared: SharedLocalState) =>
+const isExcludedFromSoloSync = (
+  shared: SharedLocalState,
+  owner: string | null,
+  tripId: string,
+  guestOwners: readonly string[]
+): boolean =>
+  isGuestArchiveTripId(tripId) ||
+  isForeignArchive(shared, owner, tripId, guestOwners);
+
+const pendingCount = (
+  sync: SyncState,
+  shared: SharedLocalState,
+  guestOwners: readonly string[]
+) =>
   Object.keys(sync.pending).filter(
-    (tripId) => !isForeignArchive(shared, sync.owner, tripId)
+    (tripId) => !isExcludedFromSoloSync(shared, sync.owner, tripId, guestOwners)
   ).length;
 
 const snapshotOf = (
   trips: readonly Trip[],
   sync: SyncState,
-  shared: SharedLocalState
+  shared: SharedLocalState,
+  _activeOwner: string | null,
+  guest: GuestStorageState
 ): SyncSnapshot => {
   const byId = new Map(
     trips
-      .filter((trip) => !isForeignArchive(shared, sync.owner, trip.id))
+      .filter(
+        (trip) =>
+          !isExcludedFromSoloSync(
+            shared,
+            sync.owner,
+            trip.id,
+            guest.guestOwners
+          )
+      )
       .map((trip) => [trip.id, trip])
   );
   const outbox: OutboxEntry[] = [];
@@ -101,7 +127,9 @@ const snapshotOf = (
     ([, a], [, b]) => a.generation - b.generation
   );
   for (const [tripId, { generation, deleted }] of pending) {
-    if (isForeignArchive(shared, sync.owner, tripId)) continue;
+    if (isExcludedFromSoloSync(shared, sync.owner, tripId, guest.guestOwners)) {
+      continue;
+    }
     const trip = deleted ? null : (byId.get(tripId) ?? null);
     if (!deleted && !trip) {
       missing += 1;
@@ -140,6 +168,7 @@ const draftOf = (sync: SyncState): Draft => ({
 
 const enqueue = (draft: Draft, tripIds: readonly string[]) => {
   for (const tripId of tripIds) {
+    if (isGuestArchiveTripId(tripId)) continue;
     draft.generation += 1;
     draft.pending.set(tripId, { generation: draft.generation, deleted: false });
   }
@@ -217,7 +246,7 @@ const withDownloadedArchives = (
   put: readonly Trip[],
   remove: readonly string[]
 ): SharedLocalState => {
-  if (owner === null) return shared;
+  if (owner === null || isGuestOwner(owner)) return shared;
   const removed = new Set(remove);
   const existing = shared.ownedArchives[owner] ?? [];
   const kept = existing.filter((tripId) => !removed.has(tripId));
@@ -225,6 +254,7 @@ const withDownloadedArchives = (
     .map((trip) => trip.id)
     .filter(
       (tripId) =>
+        !isGuestArchiveTripId(tripId) &&
         isArchiveOwnedBy(tripId, owner) &&
         !kept.includes(tripId) &&
         archiveOwnerOf(shared, tripId) === null
@@ -245,10 +275,13 @@ const remotePlan =
   (
     trips: readonly Trip[],
     sync: SyncState,
-    shared: SharedLocalState
+    shared: SharedLocalState,
+    _activeOwner: string | null,
+    guest: GuestStorageState
   ): Result.Result<Change<number>> => {
     const ownedTrips = trips.filter(
-      (trip) => !isForeignArchive(shared, sync.owner, trip.id)
+      (trip) =>
+        !isExcludedFromSoloSync(shared, sync.owner, trip.id, guest.guestOwners)
     );
     const work: Working = {
       trips: new Map(ownedTrips.map((trip) => [trip.id, trip])),
@@ -259,7 +292,16 @@ const remotePlan =
       )
     };
     for (const change of changes) {
-      if (isForeignArchive(shared, sync.owner, change.tripId)) continue;
+      if (
+        isExcludedFromSoloSync(
+          shared,
+          sync.owner,
+          change.tripId,
+          guest.guestOwners
+        )
+      ) {
+        continue;
+      }
       applyChange(work, change, merge);
     }
     const extras = endedExtras([...work.trips.values()]);
@@ -280,7 +322,7 @@ const remotePlan =
     return Result.succeed({
       put,
       remove,
-      result: pendingCount(nextSync, shared),
+      result: pendingCount(nextSync, shared, guest.guestOwners),
       sync: nextSync,
       ...(nextShared !== shared ? { shared: nextShared } : {})
     });
@@ -289,17 +331,22 @@ const remotePlan =
 const enqueueUnknown = (
   trips: readonly Trip[],
   sync: SyncState,
-  shared: SharedLocalState
+  shared: SharedLocalState,
+  _activeOwner: string | null,
+  guest: GuestStorageState
 ): Result.Result<Change<number>> => {
   const unknown = trips
-    .filter((trip) => !isForeignArchive(shared, sync.owner, trip.id))
+    .filter(
+      (trip) =>
+        !isExcludedFromSoloSync(shared, sync.owner, trip.id, guest.guestOwners)
+    )
     .map((trip) => trip.id)
     .filter((id) => !(id in sync.revisions) && !(id in sync.pending));
   const next = queue(sync, unknown, false);
   return Result.succeed({
     put: [],
     remove: [],
-    result: pendingCount(next, shared),
+    result: pendingCount(next, shared, guest.guestOwners),
     sync: next
   });
 };
@@ -308,7 +355,14 @@ const ackPlan =
   (acks: readonly SyncAck[]): SyncPlan<number> =>
   (sync) => {
     const draft = draftOf(sync);
+    for (const tripId of [...draft.pending.keys()]) {
+      if (isGuestArchiveTripId(tripId)) draft.pending.delete(tripId);
+    }
+    for (const tripId of [...draft.revisions.keys()]) {
+      if (isGuestArchiveTripId(tripId)) draft.revisions.delete(tripId);
+    }
     for (const ack of acks) {
+      if (isGuestArchiveTripId(ack.tripId)) continue;
       const known = draft.revisions.get(ack.tripId) ?? 0;
       draft.revisions.set(ack.tripId, Math.max(known, ack.serverRevision));
       if (draft.pending.get(ack.tripId)?.generation === ack.generation)
@@ -320,7 +374,17 @@ const ackPlan =
 const resetPlan =
   (owner: string | null): SyncPlan<undefined> =>
   (sync) => ({
-    sync: { ...sync, owner, cursor: 0, revisions: {} },
+    sync: {
+      ...sync,
+      owner,
+      cursor: 0,
+      revisions: {},
+      pending: Object.fromEntries(
+        Object.entries(sync.pending).filter(
+          ([tripId]) => !isGuestArchiveTripId(tripId)
+        )
+      )
+    },
     result: undefined
   });
 

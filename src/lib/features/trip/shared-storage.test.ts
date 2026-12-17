@@ -3,13 +3,23 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   archiveTripIdFor,
+  createGuestId,
+  createGuestToken,
   decodeTrip,
   EMPTY_SHARED_STATE,
+  guestArchiveOwnerOf,
+  isArchiveOwnedBy,
+  isArchiveTripId,
+  isForeignArchive,
+  isGuestArchiveTripId,
+  isGuestOwner,
+  isProvisionalArchiveFor,
   NO_DETAILS,
   sharedProvisionalArchiveTripId,
   tripBook,
   ZERO_FIELD_REVS,
   type Fix,
+  type GuestCredential,
   type PositionSource,
   type SharedLocalState,
   type SharedOp,
@@ -1673,4 +1683,612 @@ it('preserves same-owner outbox unconditionally on snapshot install, rejects mem
   expect(rejoined.ownedArchives.userA).toBeUndefined();
   expect((await run(book.trips())).past).toEqual([]);
   expect((await run(book.sync.readSyncState())).missing).toBe(0);
+});
+
+const GUEST_A = 'guest:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const GUEST_B = 'guest:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+const makeGuestCred = (
+  guestId: string,
+  sessionId: string,
+  joinOpId: string
+): GuestCredential => ({
+  guestId,
+  sessionId,
+  membershipGen: 1,
+  token: createGuestToken(),
+  joinOpId
+});
+
+const guestSessionSnapshot = (sessionId: string, guestId: string, rev = 1) => {
+  const base = buildConfirmedState(
+    snapshotSession(sessionId, {
+      rev: 0,
+      role: 'member',
+      membershipGen: 1,
+      displayName: 'Crew 2'
+    }),
+    [],
+    []
+  );
+  return {
+    meta: sessionMeta(sessionId, {
+      rev,
+      role: 'member',
+      membershipGen: 1,
+      displayName: 'Crew 2'
+    }),
+    confirmed: base
+  };
+};
+
+it('disambiguates guest archive IDs, isolates them from Clerk accounts, keeps them read-only, and deletes with zero solo pending', async () => {
+  const finalId = archiveTripIdFor('p1-x', GUEST_A);
+  const provId = sharedProvisionalArchiveTripId('p1-x', GUEST_A, 1);
+
+  expect(finalId).toBe(
+    'archive-guest-f1-p1-x-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'
+  );
+  expect(provId).toBe(
+    'archive-guest-p1-p1-x-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-local'
+  );
+  expect(isGuestOwner(GUEST_A)).toBe(true);
+  expect(isGuestOwner('userA')).toBe(false);
+  expect(isGuestArchiveTripId(finalId)).toBe(true);
+  expect(isGuestArchiveTripId(provId)).toBe(true);
+  expect(isGuestArchiveTripId(archiveTripIdFor('p1-x', 'userA'))).toBe(false);
+  expect(guestArchiveOwnerOf(finalId)).toBe(GUEST_A);
+  expect(guestArchiveOwnerOf(provId)).toBe(GUEST_A);
+  expect(isProvisionalArchiveFor(finalId, 'p1-x', GUEST_A)).toBe(false);
+  expect(isProvisionalArchiveFor(provId, 'p1-x', GUEST_A)).toBe(true);
+  expect(isProvisionalArchiveFor(provId, 'x', GUEST_A)).toBe(false);
+  expect(isArchiveTripId(finalId)).toBe(true);
+  expect(isArchiveOwnedBy(finalId, GUEST_A)).toBe(true);
+  expect(isArchiveOwnedBy(finalId, 'userA')).toBe(false);
+  expect(isForeignArchive(EMPTY_SHARED_STATE, null, finalId, [GUEST_A])).toBe(
+    false
+  );
+  expect(
+    isForeignArchive(EMPTY_SHARED_STATE, GUEST_B, finalId, [GUEST_A])
+  ).toBe(false);
+  expect(isForeignArchive(EMPTY_SHARED_STATE, null, finalId, [])).toBe(true);
+  expect(
+    isForeignArchive(EMPTY_SHARED_STATE, 'userA', finalId, [GUEST_A])
+  ).toBe(true);
+
+  const idb = new IDBFactory();
+  const queuedEvents: number[] = [];
+  const positions = makePositions(FIX);
+  const { clock } = makeClock(T0);
+  const book = tripBook({
+    idb,
+    positions: positions.source,
+    clock,
+    stored: () => undefined,
+    queued: (pending) => {
+      queuedEvents.push(pending);
+    }
+  });
+
+  const cred = makeGuestCred(GUEST_A, 'p1-x', 'join-op-1');
+  const prep = await run(
+    book.shared.prepareGuestJoin({
+      guestId: cred.guestId,
+      token: cred.token,
+      joinOpId: cred.joinOpId,
+      targetSessionId: 'p1-x'
+    })
+  );
+  expect(prep.kind).toBe('ok');
+
+  const snap = guestSessionSnapshot('p1-x', GUEST_A, 0);
+  const committed = await run(
+    book.shared.commitGuestJoin({
+      credential: cred,
+      session: snap.meta,
+      confirmed: snap.confirmed,
+      now: T0
+    })
+  );
+  expect(committed.kind).toBe('ok');
+
+  await run(
+    book.shared.applyRemoteOps({
+      owner: GUEST_A,
+      sessionId: 'p1-x',
+      ops: [
+        {
+          rev: 1,
+          opId: 'op-d1',
+          actorId: GUEST_A,
+          op: placeDropOp('d-guest-1', 'g-guest-1', { notes: 'initial' })
+        }
+      ]
+    })
+  );
+  const finalized = await run(
+    book.shared.finalizeSession({
+      owner: GUEST_A,
+      sessionId: 'p1-x',
+      reason: 'ended',
+      endedAt: T0 + 5_000
+    })
+  );
+  expect(finalized.archivedTripId).toBe(finalId);
+  expect((await run(book.shared.readGuest())).credential).toBeNull();
+  expect((await run(book.shared.readGuest())).guestOwners).toEqual([GUEST_A]);
+
+  const signedOutBook = tripBook({
+    idb,
+    positions: positions.source,
+    clock,
+    stored: () => undefined,
+    queued: (pending) => {
+      queuedEvents.push(pending);
+    }
+  });
+  expect((await run(signedOutBook.trips())).past.map((t) => t.id)).toEqual([
+    finalId
+  ]);
+
+  const guestBBook = tripBook({
+    idb,
+    positions: positions.source,
+    clock,
+    stored: () => undefined,
+    owner: GUEST_B
+  });
+  expect((await run(guestBBook.trips())).past.map((t) => t.id)).toEqual([
+    finalId
+  ]);
+
+  const accountBook = tripBook({
+    idb,
+    positions: positions.source,
+    clock,
+    stored: () => undefined,
+    owner: 'userA'
+  });
+  expect((await run(accountBook.trips())).past).toEqual([]);
+
+  expect(
+    (
+      await flip(
+        signedOutBook.saveDrop(
+          'd-guest-1',
+          { details: { ...NO_DETAILS, notes: 'edited' }, catch: null },
+          null
+        )
+      )
+    )._tag
+  ).toBe('DropNotFound');
+  expect((await flip(signedOutBook.deleteDrop('d-guest-1')))._tag).toBe(
+    'DropNotFound'
+  );
+
+  queuedEvents.length = 0;
+  await run(signedOutBook.deleteTrip(finalId));
+  expect((await run(signedOutBook.trips())).past).toEqual([]);
+  expect((await run(signedOutBook.shared.read())).ownedArchives[GUEST_A]).toBe(
+    undefined
+  );
+  expect(queuedEvents).toEqual([]);
+  expect((await run(signedOutBook.sync.readSyncState())).outbox).toEqual([]);
+});
+
+it('excludes guest archives unconditionally from every solo sync path while uploading solo trips and account archives', async () => {
+  const idb = new IDBFactory();
+  const positions = makePositions(FIX);
+  const { clock } = makeClock(T0);
+  const book = tripBook({
+    idb,
+    positions: positions.source,
+    clock,
+    stored: () => undefined
+  });
+
+  const solo = await run(
+    book.placeDrop({ kind: 'pot', details: NO_DETAILS }).result
+  );
+  await run(book.endTrip(solo.trip.id));
+
+  const cred = makeGuestCred(GUEST_A, 's-guest-iso', 'join-iso-1');
+  await run(
+    book.shared.prepareGuestJoin({
+      guestId: cred.guestId,
+      token: cred.token,
+      joinOpId: cred.joinOpId,
+      targetSessionId: 's-guest-iso'
+    })
+  );
+  const snap = guestSessionSnapshot('s-guest-iso', GUEST_A, 0);
+  await run(
+    book.shared.commitGuestJoin({
+      credential: cred,
+      session: snap.meta,
+      confirmed: snap.confirmed,
+      now: T0
+    })
+  );
+  await run(
+    book.shared.applyRemoteOps({
+      owner: GUEST_A,
+      sessionId: 's-guest-iso',
+      ops: [
+        {
+          rev: 1,
+          opId: 'op-g-iso',
+          actorId: GUEST_A,
+          op: placeDropOp('d-g-iso', 'g-g-iso')
+        }
+      ]
+    })
+  );
+  const guestFinal = await run(
+    book.shared.finalizeSession({
+      owner: GUEST_A,
+      sessionId: 's-guest-iso',
+      reason: 'ended',
+      endedAt: T0 + 10_000
+    })
+  );
+  const guestArchiveId = guestFinal.archivedTripId ?? '';
+  expect(isGuestArchiveTripId(guestArchiveId)).toBe(true);
+
+  await run(book.sync.resetSyncState('userA'));
+  await run(book.shared.setOwner('userA'));
+  await run(
+    book.shared.installSnapshot({
+      owner: 'userA',
+      session: sessionMeta('s-acct-iso', { rev: 0 }),
+      confirmed: buildConfirmedState(
+        snapshotSession('s-acct-iso', { rev: 0 }),
+        [],
+        []
+      )
+    })
+  );
+  await run(
+    book.shared.applyRemoteOps({
+      owner: 'userA',
+      sessionId: 's-acct-iso',
+      ops: [
+        {
+          rev: 1,
+          opId: 'op-a-iso',
+          actorId: 'userA',
+          op: placeDropOp('d-a-iso', 'g-a-iso')
+        }
+      ]
+    })
+  );
+  const acctFinal = await run(
+    book.shared.finalizeSession({
+      owner: 'userA',
+      sessionId: 's-acct-iso',
+      reason: 'ended',
+      endedAt: T0 + 20_000
+    })
+  );
+  const acctArchiveId = acctFinal.archivedTripId ?? '';
+  expect(acctArchiveId).toBe(archiveTripIdFor('s-acct-iso', 'userA'));
+
+  const queuedCount = await run(book.sync.enqueueAllTripsForSync());
+  const syncState = await run(book.sync.readSyncState());
+  const outboxIds = syncState.outbox.map((entry) => entry.tripId).toSorted();
+  expect(queuedCount).toBe(2);
+  expect(outboxIds).toEqual([acctArchiveId, solo.trip.id].toSorted());
+  expect(outboxIds).not.toContain(guestArchiveId);
+
+  const remotePending = await run(
+    book.sync.applyRemoteSync({
+      changes: [
+        {
+          tripId: guestArchiveId,
+          serverRevision: 99,
+          trip: null
+        }
+      ],
+      cursor: 99,
+      merge: (local) => local
+    })
+  );
+  expect(remotePending).toBe(2);
+  const afterRemote = await run(book.shared.read());
+  expect(afterRemote.ownedArchives.userA).toEqual([acctArchiveId]);
+
+  await run(book.shared.setOwner(null));
+  expect((await run(book.trips())).past.map((t) => t.id)).toContain(
+    guestArchiveId
+  );
+});
+
+it.each(['switch', 'displace', 'leave', 'removed', 'expired'] as const)(
+  'preserves acknowledged-but-unconfirmed edits in archive with zero recovery duplication on %s exit',
+  async (exitKind) => {
+    const idb = new IDBFactory();
+    const positions = makePositions(FIX);
+    const { clock } = makeClock(T0);
+    const book = tripBook({
+      idb,
+      positions: positions.source,
+      clock,
+      stored: () => undefined
+    });
+
+    const cred1 = makeGuestCred(GUEST_A, 's-ack-1', 'join-ack-1');
+    await run(
+      book.shared.prepareGuestJoin({
+        guestId: cred1.guestId,
+        token: cred1.token,
+        joinOpId: cred1.joinOpId,
+        targetSessionId: 's-ack-1'
+      })
+    );
+    const snap1 = guestSessionSnapshot('s-ack-1', GUEST_A, 0);
+    await run(
+      book.shared.commitGuestJoin({
+        credential: cred1,
+        session: snap1.meta,
+        confirmed: snap1.confirmed,
+        now: T0
+      })
+    );
+    await run(
+      book.shared.applyRemoteOps({
+        owner: GUEST_A,
+        sessionId: 's-ack-1',
+        ops: [
+          {
+            rev: 1,
+            opId: 'op-place',
+            actorId: GUEST_A,
+            op: placeDropOp('d-ack', 'g-ack', { notes: 'before-ack' })
+          }
+        ]
+      })
+    );
+
+    await run(
+      book.shared.enqueueOp({
+        owner: GUEST_A,
+        sessionId: 's-ack-1',
+        membershipGen: 1,
+        opId: 'op-acked-edit',
+        op: {
+          type: 'editDrop',
+          dropId: 'd-ack',
+          patch: { notes: 'acked-survived' },
+          baseFieldRevs: { notes: 0 }
+        },
+        createdAt: T0 + 1_000
+      })
+    );
+    await run(
+      book.shared.recordOpResults({
+        owner: GUEST_A,
+        sessionId: 's-ack-1',
+        membershipGen: 1,
+        results: [{ opId: 'op-acked-edit', kind: 'ok', rev: 2 }],
+        now: T0 + 1_500
+      })
+    );
+    await run(
+      book.shared.enqueueOp({
+        owner: GUEST_A,
+        sessionId: 's-ack-1',
+        membershipGen: 1,
+        opId: 'op-unsent-edit',
+        op: {
+          type: 'editDrop',
+          dropId: 'd-ack',
+          patch: { label: 'unsent-only' },
+          baseFieldRevs: { label: 0 }
+        },
+        createdAt: T0 + 2_000
+      })
+    );
+
+    let expectedArchiveId = sharedProvisionalArchiveTripId(
+      's-ack-1',
+      GUEST_A,
+      1
+    );
+    if (exitKind === 'switch') {
+      const cred2 = makeGuestCred(GUEST_B, 's-ack-2', 'join-ack-2');
+      await run(
+        book.shared.prepareGuestJoin({
+          guestId: cred2.guestId,
+          token: cred2.token,
+          joinOpId: cred2.joinOpId,
+          targetSessionId: 's-ack-2',
+          replaceGuest: {
+            memberId: cred1.guestId,
+            sessionId: cred1.sessionId,
+            membershipGen: 1,
+            token: cred1.token
+          }
+        })
+      );
+      const snap2 = guestSessionSnapshot('s-ack-2', GUEST_B, 0);
+      const switched = await run(
+        book.shared.commitGuestJoin({
+          credential: cred2,
+          session: snap2.meta,
+          confirmed: snap2.confirmed,
+          now: T0 + 3_000
+        })
+      );
+      expect(switched.kind).toBe('ok');
+    } else if (exitKind === 'displace') {
+      const displaced = await run(
+        book.shared.displaceGuestForSignIn({
+          userId: 'userA',
+          now: T0 + 3_000
+        })
+      );
+      expect(displaced.archivedTripId).toBe(expectedArchiveId);
+    } else {
+      const reasons = {
+        leave: 'left',
+        removed: 'removed',
+        expired: 'expired'
+      } as const;
+      const reason = reasons[exitKind];
+      if (reason !== 'left') {
+        expectedArchiveId = archiveTripIdFor('s-ack-1', GUEST_A);
+      }
+      const fin = await run(
+        book.shared.finalizeSession({
+          owner: GUEST_A,
+          sessionId: 's-ack-1',
+          reason,
+          endedAt: T0 + 3_000
+        })
+      );
+      expect(fin.archivedTripId).toBe(expectedArchiveId);
+    }
+
+    const reloaded = tripBook({
+      idb,
+      positions: positions.source,
+      clock,
+      stored: () => undefined,
+      owner: null
+    });
+    const archived = (await run(reloaded.trips())).past.find(
+      (trip) => trip.id === expectedArchiveId
+    );
+    expect(archived).toBeDefined();
+    expect(archived?.drops[0]?.notes).toBe('acked-survived');
+    expect(archived?.drops[0]?.label).toBe('');
+
+    const sharedState = await run(reloaded.shared.read());
+    const guestRecovery = sharedState.recovery.filter(
+      (item) => item.owner === GUEST_A
+    );
+    expect(guestRecovery.map((item) => item.opId)).toEqual(['op-unsent-edit']);
+    expect(guestRecovery[0]?.dropName).toBe('Pot 1');
+  }
+);
+
+it('guards prepareGuestJoin and commitGuestJoin atomically, enqueues both G1 and G2 on interrupted switch displacement, and summarizes guest state', async () => {
+  const idb = new IDBFactory();
+  const positions = makePositions(FIX);
+  const { clock } = makeClock(T0);
+  const book = tripBook({
+    idb,
+    positions: positions.source,
+    clock,
+    stored: () => undefined
+  });
+
+  const emptySummary = await run(book.shared.peekGuestSummary());
+  expect(emptySummary).toEqual({
+    activeGuestId: null,
+    activeSessionId: null,
+    hasPreparedJoin: false,
+    pendingRevocationCount: 0,
+    hasGuestWork: false,
+    hasGuestRecovery: false,
+    guestOwners: []
+  });
+
+  const cred1 = makeGuestCred(GUEST_A, 's-1', 'join-1');
+  const prep1 = await run(
+    book.shared.prepareGuestJoin({
+      guestId: cred1.guestId,
+      token: cred1.token,
+      joinOpId: cred1.joinOpId,
+      targetSessionId: 's-1'
+    })
+  );
+  expect(prep1.kind).toBe('ok');
+  const snap1 = guestSessionSnapshot('s-1', GUEST_A, 0);
+  const comm1 = await run(
+    book.shared.commitGuestJoin({
+      credential: cred1,
+      session: snap1.meta,
+      confirmed: snap1.confirmed,
+      now: T0
+    })
+  );
+  expect(comm1.kind).toBe('ok');
+
+  const blockedWithoutReplace = await run(
+    book.shared.prepareGuestJoin({
+      guestId: createGuestId(),
+      token: createGuestToken(),
+      joinOpId: 'join-no-replace',
+      targetSessionId: 's-2'
+    })
+  );
+  expect(blockedWithoutReplace).toEqual({
+    kind: 'blocked',
+    reason: 'foreign-session'
+  });
+
+  const cred2 = makeGuestCred(GUEST_B, 's-2', 'join-2');
+  const prep2 = await run(
+    book.shared.prepareGuestJoin({
+      guestId: cred2.guestId,
+      token: cred2.token,
+      joinOpId: cred2.joinOpId,
+      targetSessionId: 's-2',
+      replaceGuest: {
+        memberId: cred1.guestId,
+        sessionId: cred1.sessionId,
+        membershipGen: 1,
+        token: cred1.token
+      }
+    })
+  );
+  expect(prep2.kind).toBe('ok');
+
+  const midSummary = await run(book.shared.peekGuestSummary());
+  expect(midSummary.activeGuestId).toBe(GUEST_A);
+  expect(midSummary.hasPreparedJoin).toBe(true);
+  expect(midSummary.hasGuestWork).toBe(true);
+
+  const displaced = await run(
+    book.shared.displaceGuestForSignIn({ userId: 'userA', now: T0 + 5_000 })
+  );
+  expect(displaced.guest.credential).toBeNull();
+  expect(displaced.guest.preparedJoin).toBeNull();
+  expect(displaced.guest.pendingRevocations).toHaveLength(2);
+  expect(
+    displaced.guest.pendingRevocations.map((entry) => ({
+      guestId: entry.guestId,
+      sessionId: entry.sessionId,
+      admitted: entry.admitted,
+      joinOpId: entry.joinOpId
+    }))
+  ).toEqual([
+    { guestId: GUEST_A, sessionId: 's-1', admitted: true, joinOpId: 'join-1' },
+    { guestId: GUEST_B, sessionId: 's-2', admitted: false, joinOpId: 'join-2' }
+  ]);
+  expect((await run(book.sync.readSyncState())).owner).toBe('userA');
+
+  const staleCommit = await run(
+    book.shared.commitGuestJoin({
+      credential: cred2,
+      session: guestSessionSnapshot('s-2', GUEST_B, 0).meta,
+      confirmed: guestSessionSnapshot('s-2', GUEST_B, 0).confirmed,
+      now: T0 + 6_000
+    })
+  );
+  expect(staleCommit.kind).toBe('aborted');
+
+  const blockedByAccount = await run(
+    book.shared.prepareGuestJoin({
+      guestId: createGuestId(),
+      token: createGuestToken(),
+      joinOpId: 'join-after-acct',
+      targetSessionId: 's-3'
+    })
+  );
+  expect(blockedByAccount).toEqual({
+    kind: 'blocked',
+    reason: 'account-owned'
+  });
 });

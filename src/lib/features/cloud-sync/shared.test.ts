@@ -20,9 +20,18 @@ import {
 import { pull, pushBatch } from '../../../../convex/trips';
 import {
   archiveTripIdFor,
+  checkedDetails,
+  createGuestId,
+  createGuestToken,
   decodeTrip,
+  isGuestArchiveTripId,
+  isGuestOwner,
+  loadSharedRuntime,
+  NO_DETAILS,
   sharedProvisionalArchiveTripId,
   tripBook,
+  type GuestAuthArg,
+  type PendingGuestRevocation,
   type SharedHead,
   type SharedLocalState,
   type SharedOp,
@@ -32,10 +41,14 @@ import {
 } from '#lib/features/trip/index.js';
 import { SyncEngine, type SyncTimers } from './engine';
 import {
+  decodeJoinSession,
+  decodeLeaveSession,
   fetchFullSnapshot,
+  type LeaveSessionResponse,
   type PullOpsResponse,
   type SharedConnectionState,
   type SharedTransport,
+  type SharedTransportMode,
   type WatchMembersResponse
 } from './live-convex';
 import {
@@ -65,6 +78,7 @@ const POS_B = { lat: 47.6202, lon: -122.4122, accuracyM: 6 };
 
 type HeadSub = {
   readonly userId: () => string | null;
+  readonly guest?: GuestAuthArg;
   readonly sessionId: string;
   readonly onUpdate: (head: SharedHead) => void;
   readonly isOffline: () => boolean;
@@ -73,6 +87,7 @@ type HeadSub = {
 
 type MembersSub = {
   readonly userId: () => string | null;
+  readonly guest?: GuestAuthArg;
   readonly sessionId: string;
   readonly onUpdate: (res: WatchMembersResponse) => void;
   readonly isOffline: () => boolean;
@@ -100,9 +115,14 @@ const createFakeServer = () => {
 
   const pushHeadTo = async (sub: HeadSub) => {
     if (sub.isOffline() || sub.pushPaused()) return;
-    const head = await call<SharedHead>(watchHead, sub.userId(), {
-      sessionId: sub.sessionId
-    });
+    const head = await call<SharedHead>(
+      watchHead,
+      sub.guest ? null : sub.userId(),
+      {
+        sessionId: sub.sessionId,
+        ...(sub.guest ? { guest: sub.guest } : {})
+      }
+    );
     sub.onUpdate(head);
   };
 
@@ -110,9 +130,10 @@ const createFakeServer = () => {
     if (sub.isOffline()) return;
     const members = await call<WatchMembersResponse>(
       watchMembers,
-      sub.userId(),
+      sub.guest ? null : sub.userId(),
       {
-        sessionId: sub.sessionId
+        sessionId: sub.sessionId,
+        ...(sub.guest ? { guest: sub.guest } : {})
       }
     );
     sub.onUpdate(members);
@@ -132,19 +153,33 @@ const createFakeServer = () => {
   };
 
   const createTransport = () => {
+    let mode: SharedTransportMode = 'account';
     let fetchToken: (() => Promise<string | null>) | null = null;
     let offline = false;
     let failPulls = false;
     let pushPaused = false;
     let pullCount = 0;
     let closeCount = 0;
+    let clientOpenCount = 0;
+    let clientOpen = false;
+    const revokeCalls: PendingGuestRevocation[] = [];
     let onSnapshotPageHook:
       | ((callIndex: number) => Promise<void> | void)
       | null = null;
     let snapshotPageCalls = 0;
     const connListeners = new Set<(state: SharedConnectionState) => void>();
 
-    const currentUser = async () => (fetchToken ? fetchToken() : null);
+    const touchClient = () => {
+      if (!clientOpen) {
+        clientOpen = true;
+        clientOpenCount += 1;
+      }
+    };
+
+    const currentUser = async () => {
+      if (mode === 'guest') return null;
+      return fetchToken ? fetchToken() : null;
+    };
 
     const invoke = <T>(
       fn: unknown,
@@ -152,6 +187,7 @@ const createFakeServer = () => {
       afterCommit?: () => Promise<void>
     ): Effect.Effect<T, ReturnType<typeof syncFailed>> =>
       Effect.suspend(() => {
+        touchClient();
         if (offline) return Effect.fail(syncFailed('offline'));
         return Effect.tryPromise({
           try: async () => {
@@ -165,50 +201,65 @@ const createFakeServer = () => {
       });
 
     const transport: SharedTransport = {
+      setMode: (nextMode) =>
+        Effect.sync(() => {
+          if (nextMode === mode) return;
+          mode = nextMode;
+          if (nextMode === 'guest') {
+            fetchToken = null;
+            lastResolvedUser = null;
+          }
+          if (clientOpen) {
+            clientOpen = false;
+            closeCount += 1;
+          }
+        }),
       setAuth: (fetcher) => {
+        if (mode === 'guest') return Effect.void;
         fetchToken = fetcher;
         return Effect.void;
       },
       subscribeConnectionState: (cb) => {
+        touchClient();
         connListeners.add(cb);
         cb({ isWebSocketConnected: !offline, hasInflightRequests: false });
         return Effect.succeed(() => {
           connListeners.delete(cb);
         });
       },
-      watchHead: (sessionId, onUpdate) =>
+      watchHead: (sessionId, onUpdate, _onError, guest) =>
         Effect.sync(() => {
-          const sub: HeadSub = {
-            userId: () => null,
+          touchClient();
+          const liveSub: HeadSub = {
+            userId: () => (guest ? null : lastResolvedUser),
+            ...(guest ? { guest } : {}),
             sessionId,
             onUpdate,
             isOffline: () => offline,
             pushPaused: () => pushPaused
           };
-          const liveSub: HeadSub = {
-            ...sub,
-            userId: () => lastResolvedUser
-          };
           headSubs.add(liveSub);
           void currentUser().then((uid) => {
-            lastResolvedUser = uid;
+            if (!guest) lastResolvedUser = uid;
             return pushHeadTo(liveSub);
           });
           return () => {
             headSubs.delete(liveSub);
           };
         }),
-      watchMembers: (sessionId, onUpdate) =>
+      watchMembers: (sessionId, onUpdate, _onError, guest) =>
         Effect.sync(() => {
+          touchClient();
           const liveSub: MembersSub = {
-            userId: () => lastResolvedUser,
+            userId: () => (guest ? null : lastResolvedUser),
+            ...(guest ? { guest } : {}),
             sessionId,
             onUpdate,
             isOffline: () => offline
           };
           memberSubs.add(liveSub);
           void currentUser().then((uid) => {
-            lastResolvedUser = uid;
+            if (!guest) lastResolvedUser = uid;
             return pushMembersTo(liveSub);
           });
           return () => {
@@ -217,19 +268,24 @@ const createFakeServer = () => {
         }),
       createSession: (args) =>
         invoke(createSession, args, () => broadcastSession(args.sessionId)),
-      previewInvite: (code) => invoke(previewInvite, { code }),
+      previewInvite: (code, guest) =>
+        invoke(previewInvite, {
+          code,
+          ...(guest ? { guest } : {})
+        }),
       joinSession: (args) =>
         invoke(joinSession, args, () => broadcastSession()),
       listActiveSession: () => invoke(listActiveSession, {}),
       getSnapshotPage: (args) =>
         Effect.suspend(() => {
+          touchClient();
           if (offline) return Effect.fail(syncFailed('offline'));
           return Effect.tryPromise({
             try: async () => {
               snapshotPageCalls += 1;
               if (onSnapshotPageHook)
                 await onSnapshotPageHook(snapshotPageCalls);
-              const userId = await currentUser();
+              const userId = args.guest ? null : await currentUser();
               return call<SharedSnapshotPage>(getSnapshot, userId, args);
             },
             catch: () => syncFailed('offline')
@@ -237,6 +293,7 @@ const createFakeServer = () => {
         }),
       pullOps: (args) =>
         Effect.suspend(() => {
+          touchClient();
           if (offline) return Effect.fail(syncFailed('offline'));
           if (failPulls) {
             pullCount += 1;
@@ -245,7 +302,7 @@ const createFakeServer = () => {
           return Effect.tryPromise({
             try: async () => {
               pullCount += 1;
-              const userId = await currentUser();
+              const userId = args.guest ? null : await currentUser();
               return call<PullOpsResponse>(pullOps, userId, args);
             },
             catch: () => syncFailed('offline')
@@ -255,8 +312,42 @@ const createFakeServer = () => {
         invoke(applyOps, args, () => broadcastSession(args.sessionId)),
       endSession: (args) =>
         invoke(endSession, args, () => broadcastSession(args.sessionId)),
-      leaveSession: (sessionId) =>
-        invoke(leaveSession, { sessionId }, () => broadcastSession(sessionId)),
+      leaveSession: (sessionId, options) =>
+        invoke(
+          leaveSession,
+          {
+            sessionId,
+            ...(options?.guest ? { guest: options.guest } : {}),
+            ...(options?.cancelJoinOpId !== undefined
+              ? { cancelJoinOpId: options.cancelJoinOpId }
+              : {})
+          },
+          () => broadcastSession(sessionId)
+        ),
+      revokeGuest: (entry) =>
+        Effect.suspend(() => {
+          if (offline) return Effect.fail(syncFailed('offline'));
+          revokeCalls.push(entry);
+          return Effect.tryPromise({
+            try: async () => {
+              const res = await call<LeaveSessionResponse>(leaveSession, null, {
+                sessionId: entry.sessionId,
+                guest: {
+                  memberId: entry.guestId,
+                  sessionId: entry.sessionId,
+                  membershipGen: entry.membershipGen,
+                  token: entry.token
+                },
+                ...(!entry.admitted && entry.joinOpId !== undefined
+                  ? { cancelJoinOpId: entry.joinOpId }
+                  : {})
+              });
+              await broadcastSession(entry.sessionId);
+              return res;
+            },
+            catch: () => syncFailed('offline')
+          });
+        }),
       removeMember: (args) =>
         invoke(removeMember, args, () => broadcastSession(args.sessionId)),
       rotateInvite: (sessionId) =>
@@ -266,6 +357,7 @@ const createFakeServer = () => {
       close: () =>
         Effect.sync(() => {
           closeCount += 1;
+          clientOpen = false;
           fetchToken = null;
         })
     };
@@ -273,6 +365,7 @@ const createFakeServer = () => {
     let lastResolvedUser: string | null = null;
     const origSetAuth = transport.setAuth;
     transport.setAuth = (fetcher, onChange) => {
+      if (mode === 'guest') return Effect.void;
       void fetcher().then((uid) => {
         lastResolvedUser = uid;
       });
@@ -285,6 +378,9 @@ const createFakeServer = () => {
 
     return {
       transport,
+      mode: () => mode,
+      clientOpenCount: () => clientOpenCount,
+      revokeCalls: () => [...revokeCalls],
       setOffline: (next: boolean) => {
         offline = next;
         for (const cb of connListeners) {
@@ -2488,3 +2584,732 @@ it('adopts a newer server session after #drainLoop finishes a retried #pendingEn
   phone1.disconnect();
   phone2.disconnect();
 });
+
+it('decodes guest wire responses including left and rate-limited outcomes', async () => {
+  const runtime = await loadSharedRuntime();
+  expect(decodeJoinSession({ kind: 'left' })).toEqual(
+    Result.succeed({ kind: 'left' })
+  );
+  for (const kind of ['ok', 'left', 'ended', 'expired', 'removed'] as const) {
+    expect(decodeLeaveSession({ kind })).toEqual(Result.succeed({ kind }));
+  }
+  expect(
+    decodeLeaveSession({ kind: 'rate-limited', retryAfterMs: 4_500 })
+  ).toEqual(Result.succeed({ kind: 'rate-limited', retryAfterMs: 4_500 }));
+  expect(
+    runtime.decodeSharedApplyResult({
+      kind: 'rate-limited',
+      retryAfterMs: 2_500
+    })
+  ).toEqual(Result.succeed({ kind: 'rate-limited', retryAfterMs: 2_500 }));
+});
+
+it('supports full accountless guest join, live collaboration, 5-failure client cooldown, host-only guards, and clean leave', async () => {
+  const host = createDevice(server, timers, 'host-guest-flow');
+  await host.controller.createSession({ displayName: 'Captain' });
+  const sessionId = host.controller.session?.sessionId ?? '';
+  const code = host.controller.session?.inviteCode ?? '';
+
+  const guestDev = createDevice(server, timers, null);
+  expect(guestDev.controller.canJoin).toBe(true);
+  expect(guestDev.controller.guestEligible).toBe(true);
+  expect(guestDev.net.clientOpenCount()).toBe(0);
+
+  let previewCalls = 0;
+  const countedTransport: SharedTransport = {
+    ...guestDev.net.transport,
+    previewInvite: (raw, guest) => {
+      previewCalls += 1;
+      return guestDev.net.transport.previewInvite(raw, guest);
+    }
+  };
+  const cooldownCtrl = new SharedSessionController({
+    store: guestDev.book.shared,
+    transport: countedTransport,
+    auth: guestDev.auth.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+  for (let i = 0; i < 5; i += 1) {
+    expect((await cooldownCtrl.previewInvite('ZZZZZZ')).kind).toBe('not-found');
+  }
+  expect(previewCalls).toBe(5);
+  const blocked = await cooldownCtrl.previewInvite('ZZZZZZ');
+  expect(blocked.kind).toBe('rate-limited');
+  expect(previewCalls).toBe(5);
+  timers.advance(60_000);
+  const previewOk = await cooldownCtrl.previewInvite(code);
+  expect(previewOk).toEqual({
+    kind: 'ok',
+    sessionId,
+    memberCount: 1,
+    dropCount: 0,
+    alreadyMember: false
+  });
+
+  const joined = await guestDev.controller.joinSession({ code });
+  expect(joined).toEqual({ kind: 'ok', sessionId, alreadyMember: false });
+  expect(guestDev.net.mode()).toBe('guest');
+  expect(guestDev.controller.isGuest).toBe(true);
+  const guestId = guestDev.controller.owner ?? '';
+  expect(isGuestOwner(guestId)).toBe(true);
+
+  const stopCrew = guestDev.controller.watchCrew();
+  await vi.waitFor(() => {
+    expect(guestDev.controller.status).toBe('live');
+    expect(guestDev.controller.members).toHaveLength(2);
+  });
+
+  expect(await guestDev.controller.endSession()).toEqual({ kind: 'forbidden' });
+  expect(await guestDev.controller.removeMember('host-guest-flow')).toEqual({
+    kind: 'forbidden'
+  });
+  expect(await guestDev.controller.rotateInvite()).toEqual({
+    kind: 'forbidden'
+  });
+  expect(await guestDev.controller.createSession()).toEqual({
+    kind: 'unauthenticated'
+  });
+
+  const renamed = await guestDev.controller.updateDisplayName('Deckhand');
+  expect(renamed).toEqual({ kind: 'ok', displayName: 'Deckhand' });
+
+  const guestDetails = checkedDetails({
+    label: 'North',
+    bait: 'Squid',
+    depthFt: 55,
+    notes: 'guest-op'
+  });
+  if (Result.isFailure(guestDetails)) return;
+  const placed = await run(
+    guestDev.book.placeDrop({
+      kind: 'pot',
+      details: guestDetails.success
+    }).result
+  );
+  expect(placed.drop.notes).toBe('guest-op');
+  await vi.waitFor(() => {
+    expect(host.controller.confirmed?.drops[placed.drop.id]?.notes).toBe(
+      'guest-op'
+    );
+    expect(guestDev.controller.pendingCount).toBe(0);
+  });
+
+  const left = await guestDev.controller.leaveSession();
+  expect(left.kind).toBe('ok');
+  const leftArchiveId = left.kind === 'ok' ? left.archivedTripId : null;
+  expect(isGuestArchiveTripId(leftArchiveId ?? '')).toBe(true);
+  expect(guestDev.controller.session).toBeNull();
+  expect(guestDev.controller.isGuest).toBe(false);
+  expect((await run(guestDev.book.shared.readGuest())).credential).toBeNull();
+  expect((await run(guestDev.book.trips())).past.map((t) => t.id)).toEqual([
+    leftArchiveId
+  ]);
+
+  stopCrew();
+  guestDev.disconnect();
+  host.disconnect();
+});
+
+it('backs off and retries cleanly on guest applyOps rate-limited without creating conflict or recovery', async () => {
+  const host = createDevice(server, timers, 'host-rl');
+  await host.controller.createSession();
+  const code = host.controller.session?.inviteCode ?? '';
+
+  const idb = new IDBFactory();
+  const book = tripBook({
+    idb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  const authHandle = createFakeAuth(null, false);
+  const net = server.createTransport();
+  let rateLimitOnce = true;
+  let applyCalls = 0;
+  const rateLimitedTransport: SharedTransport = {
+    ...net.transport,
+    applyOps: (args) =>
+      Effect.suspend(() => {
+        applyCalls += 1;
+        if (rateLimitOnce) {
+          rateLimitOnce = false;
+          return Effect.succeed({
+            kind: 'rate-limited' as const,
+            retryAfterMs: 3_000
+          });
+        }
+        return net.transport.applyOps(args);
+      })
+  };
+  const guest = new SharedSessionController({
+    store: book.shared,
+    transport: rateLimitedTransport,
+    auth: authHandle.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+  const disconnect = guest.connect();
+
+  expect((await guest.joinSession({ code })).kind).toBe('ok');
+  await vi.waitFor(() => {
+    expect(guest.status).toBe('live');
+  });
+
+  await guest.enqueueSharedOp(placeOp('d-rl-1', 'g-rl-1', { notes: 'retry' }));
+  await vi.waitFor(() => {
+    expect(applyCalls).toBe(1);
+    expect(guest.status).toBe('reconnecting');
+  });
+  expect(guest.conflicts).toEqual([]);
+  expect(guest.recovery).toEqual([]);
+  expect(guest.pendingCount).toBe(1);
+
+  timers.advance(3_100);
+  await vi.waitFor(() => {
+    expect(applyCalls).toBe(2);
+    expect(guest.pendingCount).toBe(0);
+    expect(host.controller.confirmed?.drops['d-rl-1']?.notes).toBe('retry');
+  });
+  expect(guest.conflicts).toEqual([]);
+  expect(guest.recovery).toEqual([]);
+
+  disconnect();
+  host.disconnect();
+});
+
+const makeTestGate = () => {
+  let resolveGate: (() => void) | null = null;
+  const promise = new Promise<void>((resolve) => {
+    resolveGate = resolve;
+  });
+  return {
+    promise,
+    open: () => {
+      resolveGate?.();
+    }
+  };
+};
+
+it.each(['join-first', 'revoke-first'] as const)(
+  'converges cleanly on %s commit order of delayed joinSession vs pre-revocation leaveSession(cancelJoinOpId)',
+  async (commitOrder) => {
+    const host = createDevice(server, timers, `host-order-${commitOrder}`);
+    await host.controller.createSession();
+    const sessionId = host.controller.session?.sessionId ?? '';
+    const code = host.controller.session?.inviteCode ?? '';
+
+    const idb = new IDBFactory();
+    const book = tripBook({
+      idb,
+      clock: { now: timers.now, sleepUntil: () => Effect.void },
+      positions: {
+        latest: () => ({ ...POS_A, at: timers.now() }),
+        denied: () => false,
+        subscribe: () => () => undefined
+      },
+      stored: () => undefined
+    });
+    const authHandle = createFakeAuth(null, false);
+    const net = server.createTransport();
+
+    const joinEntered = makeTestGate();
+    const joinGate = makeTestGate();
+
+    const delayedTransport: SharedTransport = {
+      ...net.transport,
+      joinSession: (args) =>
+        Effect.tryPromise({
+          try: async () => {
+            joinEntered.open();
+            await joinGate.promise;
+            return Effect.runPromise(net.transport.joinSession(args));
+          },
+          catch: () => syncFailed('offline')
+        })
+    };
+
+    const ctrl = new SharedSessionController({
+      store: book.shared,
+      transport: delayedTransport,
+      auth: authHandle.auth,
+      timers: timers.timers,
+      now: timers.now,
+      random: () => 0.5
+    });
+    const disconnect = ctrl.connect();
+
+    const joinPromise = ctrl.joinSession({ code, targetSessionId: sessionId });
+    await joinEntered.promise;
+
+    const prepared = (await run(book.shared.readGuest())).preparedJoin;
+    expect(prepared).not.toBeNull();
+    const preparedGuestId = prepared?.guestId ?? '';
+
+    const hasActiveGuestCred = () =>
+      server.store
+        .rowsOf('sharedGuestCredentials')
+        .some(
+          (row) =>
+            row.guestId === preparedGuestId && row.revokedAt === undefined
+        );
+
+    if (commitOrder === 'join-first') {
+      joinGate.open();
+      await vi.waitFor(() => {
+        expect(hasActiveGuestCred()).toBe(true);
+      });
+      await ctrl.displaceGuestForSignIn('accountA');
+      await vi.waitFor(() => {
+        expect(ctrl.pendingRevocationCount).toBe(0);
+      });
+      await joinPromise;
+    } else {
+      await ctrl.displaceGuestForSignIn('accountA');
+      await vi.waitFor(() => {
+        expect(ctrl.pendingRevocationCount).toBe(0);
+      });
+      joinGate.open();
+      const delayedOutcome = await joinPromise;
+      expect(delayedOutcome).toEqual({ kind: 'left' });
+    }
+
+    const activeGuestMembers = server.store
+      .rowsOf('sharedMembers')
+      .filter(
+        (row) => row.userId === preparedGuestId && row.status === 'active'
+      );
+    expect(activeGuestMembers).toEqual([]);
+    const credRows = server.store
+      .rowsOf('sharedGuestCredentials')
+      .filter((row) => row.guestId === preparedGuestId);
+    expect(credRows).toHaveLength(1);
+    expect(credRows[0]?.revokedReason).toBe('left');
+    expect((await run(book.shared.readGuest())).credential).toBeNull();
+    expect((await run(book.shared.readGuest())).preparedJoin).toBeNull();
+    expect((await run(book.sync.readSyncState())).owner).toBe('accountA');
+
+    disconnect();
+    host.disconnect();
+  }
+);
+
+it('enqueues both G1 and G2 on interrupted switch displacement, gates Account A shared activation while offline without blocking solo backup, and enforces authoritative revocation settlement', async () => {
+  const host1 = createDevice(server, timers, 'host-sw-1');
+  const host2 = createDevice(server, timers, 'host-sw-2');
+  const hostAcct = createDevice(server, timers, 'host-acct');
+  await host1.controller.createSession();
+  await host2.controller.createSession();
+  await hostAcct.controller.createSession();
+  const s1 = host1.controller.session?.sessionId ?? '';
+  const code1 = host1.controller.session?.inviteCode ?? '';
+  const s2 = host2.controller.session?.sessionId ?? '';
+  const code2 = host2.controller.session?.inviteCode ?? '';
+  const acctSessionId = hostAcct.controller.session?.sessionId ?? '';
+  const acctCode = hostAcct.controller.session?.inviteCode ?? '';
+
+  const acctOther = createDevice(server, timers, 'account-gated');
+  expect(
+    (await acctOther.controller.joinSession({ code: acctCode })).kind
+  ).toBe('ok');
+  acctOther.disconnect();
+
+  const idb = new IDBFactory();
+  const book = tripBook({
+    idb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  const soloPlaced = await run(
+    book.placeDrop({
+      kind: 'pot',
+      details: NO_DETAILS
+    }).result
+  );
+  await run(book.endTrip(soloPlaced.trip.id));
+
+  const authHandle = createFakeAuth(null, false);
+  const net = server.createTransport();
+  let pauseSecondJoin = false;
+  const secondJoinEntered = makeTestGate();
+  const secondJoinGate = makeTestGate();
+  const transport: SharedTransport = {
+    ...net.transport,
+    joinSession: (args) => {
+      if (!pauseSecondJoin) return net.transport.joinSession(args);
+      return Effect.tryPromise({
+        try: async () => {
+          secondJoinEntered.open();
+          await secondJoinGate.promise;
+          return Effect.runPromise(net.transport.joinSession(args));
+        },
+        catch: () => syncFailed('offline')
+      });
+    }
+  };
+  const ctrl = new SharedSessionController({
+    store: book.shared,
+    transport,
+    auth: authHandle.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+  const disconnect = ctrl.connect();
+
+  expect((await ctrl.joinSession({ code: code1 })).kind).toBe('ok');
+  const g1 = ctrl.owner ?? '';
+  expect(isGuestOwner(g1)).toBe(true);
+  await vi.waitFor(() => {
+    expect(ctrl.status).toBe('live');
+  });
+
+  pauseSecondJoin = true;
+  const switchPromise = ctrl.joinSession({
+    code: code2,
+    replaceSessionId: s1,
+    targetSessionId: s2
+  });
+  await secondJoinEntered.promise;
+
+  net.setOffline(true);
+  await ctrl.displaceGuestForSignIn('account-gated');
+  const afterDisplace = await run(book.shared.readGuest());
+  expect(afterDisplace.pendingRevocations).toHaveLength(2);
+  expect(
+    afterDisplace.pendingRevocations.map((entry) => ({
+      sessionId: entry.sessionId,
+      admitted: entry.admitted
+    }))
+  ).toEqual([
+    { sessionId: s1, admitted: true },
+    { sessionId: s2, admitted: false }
+  ]);
+
+  authHandle.setUser('account-gated', true);
+  await vi.waitFor(() => {
+    expect(ctrl.owner).toBe('account-gated');
+  });
+  expect(ctrl.session).toBeNull();
+  expect((await ctrl.createSession()).kind).toBe('offline');
+  expect((await ctrl.joinSession({ code: acctCode })).kind).toBe('offline');
+
+  const soloEngine = createSoloSyncEngine(
+    server,
+    timers,
+    book,
+    'account-gated'
+  );
+  await soloEngine.start('account-gated');
+  const pulledSolo = await server.call<WireSoloPull>(pull, 'account-gated', {
+    sinceRevision: 0
+  });
+  expect(pulledSolo.changes.map((c) => c.tripId)).toEqual([soloPlaced.trip.id]);
+  soloEngine.stop();
+
+  net.setOffline(false);
+  secondJoinGate.open();
+  await switchPromise;
+  await ctrl.syncNow();
+  await vi.waitFor(() => {
+    expect(ctrl.pendingRevocationCount).toBe(0);
+    expect(ctrl.session?.sessionId).toBe(acctSessionId);
+    expect(ctrl.status).toBe('live');
+  });
+  expect(net.revokeCalls()).toHaveLength(2);
+
+  const settleBook = tripBook({
+    idb: new IDBFactory(),
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  const prepEntry: PendingGuestRevocation = {
+    guestId: createGuestId(),
+    sessionId: s1,
+    membershipGen: 1,
+    token: createGuestToken(),
+    joinOpId: 'op-unsettled',
+    admitted: false
+  };
+  const admittedEntry: PendingGuestRevocation = {
+    guestId: createGuestId(),
+    sessionId: s2,
+    membershipGen: 1,
+    token: createGuestToken(),
+    admitted: true
+  };
+  await run(
+    settleBook.shared.enqueuePendingRevocations([prepEntry, admittedEntry])
+  );
+  let returnLeftForPrep = false;
+  const settleTransport: SharedTransport = {
+    ...server.createTransport().transport,
+    revokeGuest: (entry) =>
+      Effect.succeed(
+        entry.guestId === prepEntry.guestId && returnLeftForPrep
+          ? ({ kind: 'left' } as const)
+          : ({ kind: 'unauthenticated' } as const)
+      )
+  };
+  const settleCtrl = new SharedSessionController({
+    store: settleBook.shared,
+    transport: settleTransport,
+    auth: createFakeAuth(null, false).auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+  expect(await settleCtrl.drainPendingRevocations()).toBe(false);
+  expect(
+    (await run(settleBook.shared.readGuest())).pendingRevocations.map(
+      (entry) => entry.guestId
+    )
+  ).toEqual([prepEntry.guestId]);
+
+  returnLeftForPrep = true;
+  expect(await settleCtrl.drainPendingRevocations()).toBe(true);
+  expect((await run(settleBook.shared.readGuest())).pendingRevocations).toEqual(
+    []
+  );
+
+  disconnect();
+  host1.disconnect();
+  host2.disconnect();
+  hostAcct.disconnect();
+});
+
+it('displays and dismisses persisted guest recovery with zero ConvexClient construction and skips guest resume during pending account boot', async () => {
+  const host = createDevice(server, timers, 'host-idle-rec');
+  await host.controller.createSession();
+  const code = host.controller.session?.inviteCode ?? '';
+
+  const idb = new IDBFactory();
+  const guest1 = createDevice(server, timers, null, { idb });
+  expect((await guest1.controller.joinSession({ code })).kind).toBe('ok');
+  await vi.waitFor(() => {
+    expect(guest1.controller.status).toBe('live');
+  });
+
+  guest1.net.setOffline(true);
+  await guest1.controller.enqueueSharedOp(
+    placeOp('d-rec-idle', 'g-rec-idle', { notes: 'offline-guest' })
+  );
+  guest1.net.setOffline(false);
+  await host.controller.removeMember(guest1.controller.owner ?? '');
+  await vi.waitFor(() => {
+    expect(guest1.controller.session).toBeNull();
+    expect(guest1.controller.recovery).toHaveLength(1);
+  });
+  guest1.disconnect();
+
+  const idleDev = createDevice(server, timers, null, { idb });
+  await vi.waitFor(() => {
+    expect(idleDev.controller.recovery).toHaveLength(1);
+  });
+  expect(idleDev.controller.status).toBe('idle');
+  expect(idleDev.net.clientOpenCount()).toBe(0);
+
+  await idleDev.controller.dismissRecovery(idleDev.controller.recovery[0]?.id);
+  expect(idleDev.controller.recovery).toEqual([]);
+  expect(idleDev.net.clientOpenCount()).toBe(0);
+  idleDev.disconnect();
+
+  const bootIdb = new IDBFactory();
+  const bootGuest = createDevice(server, timers, null, { idb: bootIdb });
+  const rotated = await host.controller.rotateInvite();
+  const nextCode = rotated.kind === 'ok' ? rotated.inviteCode : code;
+  expect(
+    (await bootGuest.controller.joinSession({ code: nextCode })).kind
+  ).toBe('ok');
+  await vi.waitFor(() => {
+    expect(bootGuest.controller.status).toBe('live');
+  });
+  bootGuest.disconnect();
+
+  const pendingBook = tripBook({
+    idb: bootIdb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  const pendingNet = server.createTransport();
+  const pendingAuth: SharedAuthSource = {
+    userId: null,
+    rememberedUserId: null,
+    verified: false,
+    hasPendingAccountBoot: true,
+    guestEligible: false,
+    getToken: () => Effect.succeed(null),
+    subscribe: () => () => undefined
+  };
+  const pendingCtrl = new SharedSessionController({
+    store: pendingBook.shared,
+    transport: pendingNet.transport,
+    auth: pendingAuth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+  const stopPending = pendingCtrl.connect();
+  await pendingCtrl.syncNow();
+  expect(pendingCtrl.session).toBeNull();
+  expect(pendingCtrl.isGuest).toBe(false);
+  expect(pendingNet.clientOpenCount()).toBe(0);
+  stopPending();
+  host.disconnect();
+});
+
+it.each(['switch', 'displace'] as const)(
+  'preserves acknowledged-but-unconfirmed guest edits across real controller %s after interrupted catch-up and reload',
+  async (mode) => {
+    const host1 = createDevice(server, timers, `host-ack-${mode}-1`);
+    const host2 = createDevice(server, timers, `host-ack-${mode}-2`);
+    await host1.controller.createSession();
+    await host2.controller.createSession();
+    const s1 = host1.controller.session?.sessionId ?? '';
+    const code1 = host1.controller.session?.inviteCode ?? '';
+    const s2 = host2.controller.session?.sessionId ?? '';
+    const code2 = host2.controller.session?.inviteCode ?? '';
+
+    await host1.controller.enqueueSharedOp(
+      placeOp('d-ack-ctrl', 'g-ack-ctrl', { notes: 'original' })
+    );
+    await vi.waitFor(() => {
+      expect(host1.controller.session?.rev).toBe(1);
+    });
+
+    const idb = new IDBFactory();
+    const book = tripBook({
+      idb,
+      clock: { now: timers.now, sleepUntil: () => Effect.void },
+      positions: {
+        latest: () => ({ ...POS_A, at: timers.now() }),
+        denied: () => false,
+        subscribe: () => () => undefined
+      },
+      stored: () => undefined
+    });
+    const authHandle = createFakeAuth(null, false);
+    const net = server.createTransport();
+    let blockS1Apply = false;
+    const controlledTransport: SharedTransport = {
+      ...net.transport,
+      applyOps: (args) =>
+        blockS1Apply && args.sessionId === s1
+          ? Effect.fail(syncFailed('offline'))
+          : net.transport.applyOps(args)
+    };
+    const controller = new SharedSessionController({
+      store: book.shared,
+      transport: controlledTransport,
+      auth: authHandle.auth,
+      timers: timers.timers,
+      now: timers.now,
+      random: () => 0.5
+    });
+    const disconnect = controller.connect();
+
+    expect((await controller.joinSession({ code: code1 })).kind).toBe('ok');
+    await vi.waitFor(() => {
+      expect(controller.status).toBe('live');
+      expect(controller.confirmed?.rev).toBe(1);
+    });
+    const guestId = controller.owner ?? '';
+    expect(isGuestOwner(guestId)).toBe(true);
+
+    net.setPushPaused(true);
+    net.setFailPulls(true);
+    await controller.enqueueSharedOp({
+      type: 'editDrop',
+      dropId: 'd-ack-ctrl',
+      patch: { notes: 'acked-before-exit' },
+      baseFieldRevs: { notes: 0 }
+    });
+    const hasAckedEdit = async () => {
+      const state = await run(book.shared.read());
+      return state.outbox.some(
+        (entry) => entry.op.type === 'editDrop' && entry.ackedRev !== undefined
+      );
+    };
+    await vi.waitFor(async () => {
+      expect(await hasAckedEdit()).toBe(true);
+    });
+    expect(controller.confirmed?.rev).toBe(1);
+
+    blockS1Apply = true;
+    await controller.enqueueSharedOp({
+      type: 'editDrop',
+      dropId: 'd-ack-ctrl',
+      patch: { label: 'unsent-before-exit' },
+      baseFieldRevs: { label: 0 }
+    });
+
+    const expectedArchiveId = sharedProvisionalArchiveTripId(s1, guestId, 1);
+    if (mode === 'switch') {
+      net.setFailPulls(false);
+      net.setPushPaused(false);
+      const switched = await controller.joinSession({
+        code: code2,
+        replaceSessionId: s1,
+        targetSessionId: s2
+      });
+      expect(switched).toEqual({
+        kind: 'ok',
+        sessionId: s2,
+        alreadyMember: false
+      });
+    } else {
+      await controller.displaceGuestForSignIn('account-after-ack');
+    }
+    disconnect();
+
+    const reloaded = tripBook({
+      idb,
+      clock: { now: timers.now, sleepUntil: () => Effect.void },
+      positions: {
+        latest: () => ({ ...POS_A, at: timers.now() }),
+        denied: () => false,
+        subscribe: () => () => undefined
+      },
+      stored: () => undefined,
+      owner: null
+    });
+    const archived = (await run(reloaded.trips())).past.find(
+      (trip) => trip.id === expectedArchiveId
+    );
+    expect(archived).toBeDefined();
+    expect(archived?.drops[0]?.notes).toBe('acked-before-exit');
+    expect(archived?.drops[0]?.label).toBe('');
+    const recovery = (await run(reloaded.shared.read())).recovery.filter(
+      (item) => item.owner === guestId
+    );
+    expect(recovery).toHaveLength(1);
+    expect(recovery[0]?.op.type).toBe('editDrop');
+    if (recovery[0]?.op.type === 'editDrop') {
+      expect(recovery[0].op.patch).toEqual({ label: 'unsent-before-exit' });
+    }
+
+    host1.disconnect();
+    host2.disconnect();
+  }
+);

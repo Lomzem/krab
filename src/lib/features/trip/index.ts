@@ -43,7 +43,12 @@ import {
   type DropTarget,
   type Retrieval
 } from './rules';
-import { isForeignArchive, soloWriteBlocker } from './shared-projection';
+import {
+  guestArchiveOwnerOf,
+  isForeignArchive,
+  isGuestArchiveTripId,
+  soloWriteBlocker
+} from './shared-projection';
 import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
 import type { SharedTripStore } from './shared-store';
 import type { SharedLocalState } from './shared-types';
@@ -104,9 +109,13 @@ export type {
 } from './sync';
 export type {
   ApplyRemoteOpsParams,
+  CommitGuestJoinOutcome,
+  CommitGuestJoinParams,
+  DisplaceGuestOutcome,
   EnqueueSharedOpParams,
   FinalizeSessionParams,
   InstallSnapshotParams,
+  PrepareGuestJoinOutcome,
   RecordOpResultsParams,
   SharedHeadPatch,
   SharedTripStore
@@ -122,8 +131,15 @@ export type {
   EditDropOp,
   EditDropPatch,
   EndSessionOp,
+  GuestAuthArg,
+  GuestCredential,
+  GuestJoinArg,
+  GuestStorageState,
+  GuestSummary,
   MoveDropOp,
+  PendingGuestRevocation,
   PlaceDropOp,
+  PreparedGuestJoin,
   ReassignDropOp,
   RemoveRosterGearOp,
   RenameRosterGearOp,
@@ -164,10 +180,21 @@ export type {
 export {
   archiveOwnerOf,
   archiveTripIdFor,
+  createGuestId,
+  createGuestToken,
+  decodeGuestStorageState,
   EDITABLE_FIELDS,
+  EMPTY_GUEST_STATE,
   EMPTY_SHARED_STATE,
+  encodeBase64Url32,
+  guestArchiveOwnerOf,
   INVITE_ALPHABET,
+  isArchiveOwnedBy,
+  isArchiveTripId,
   isForeignArchive,
+  isGuestArchiveTripId,
+  isGuestOwner,
+  isGuestToken,
   isProvisionalArchiveFor,
   isSharedActiveFor,
   normalizeInviteCode,
@@ -176,6 +203,7 @@ export {
   SESSION_BASE_BYTES,
   SHARED_LIMITS,
   sharedProvisionalArchiveTripId,
+  summarizeGuestStorage,
   ZERO_FIELD_REVS
 } from './shared-projection';
 
@@ -442,6 +470,21 @@ const moving =
     );
   };
 
+const withoutArchiveOwner = (
+  ownedArchives: Readonly<Record<string, readonly string[]>>,
+  owner: string,
+  tripId: string
+): Readonly<Record<string, readonly string[]>> => {
+  if (!Object.hasOwn(ownedArchives, owner)) return ownedArchives;
+  const existing = ownedArchives[owner];
+  if (!existing.includes(tripId)) return ownedArchives;
+  const next = existing.filter((id) => id !== tripId);
+  if (next.length > 0) return { ...ownedArchives, [owner]: next };
+  return Object.fromEntries(
+    Object.entries(ownedArchives).filter(([key]) => key !== owner)
+  );
+};
+
 const lazySharedTripStore = (storage: TripStorage): SharedTripStore => {
   let resolved: SharedTripStore | null = null;
   const ensure = (): Effect.Effect<SharedTripStore, StorageFailed> => {
@@ -465,11 +508,30 @@ const lazySharedTripStore = (storage: TripStorage): SharedTripStore => {
   return {
     read: () => storage.read((_trips, _sync, shared) => shared),
     subscribe: (listener) => storage.subscribeShared(listener),
+    readGuest: () => storage.readGuest(),
+    peekGuestSummary: () => storage.peekGuestSummary(),
+    subscribeGuest: (listener) => storage.subscribeGuest(listener),
     setOwner: (owner) => storage.setOwner(owner),
     setPendingTransition: (intent) =>
       Effect.flatMap(ensure(), (store) => store.setPendingTransition(intent)),
     installSnapshot: (params) =>
       Effect.flatMap(ensure(), (store) => store.installSnapshot(params)),
+    prepareGuestJoin: (params) =>
+      Effect.flatMap(ensure(), (store) => store.prepareGuestJoin(params)),
+    commitGuestJoin: (params) =>
+      Effect.flatMap(ensure(), (store) => store.commitGuestJoin(params)),
+    clearPreparedGuestJoin: (params) =>
+      Effect.flatMap(ensure(), (store) => store.clearPreparedGuestJoin(params)),
+    enqueuePendingRevocations: (entries) =>
+      Effect.flatMap(ensure(), (store) =>
+        store.enqueuePendingRevocations(entries)
+      ),
+    settlePendingRevocation: (params) =>
+      Effect.flatMap(ensure(), (store) =>
+        store.settlePendingRevocation(params)
+      ),
+    displaceGuestForSignIn: (params) =>
+      Effect.flatMap(ensure(), (store) => store.displaceGuestForSignIn(params)),
     enqueueOp: (params) =>
       Effect.flatMap(ensure(), (store) => store.enqueueOp(params)),
     applyRemoteOps: (params) =>
@@ -489,6 +551,10 @@ const lazySharedTripStore = (storage: TripStorage): SharedTripStore => {
     dismissRecovery: (owner, recoveryId) =>
       Effect.flatMap(ensure(), (store) =>
         store.dismissRecovery(owner, recoveryId)
+      ),
+    dismissGuestRecovery: (recoveryId) =>
+      Effect.flatMap(ensure(), (store) =>
+        store.dismissGuestRecovery(recoveryId)
       ),
     clearActiveForSignOut: (params) =>
       Effect.flatMap(ensure(), (store) => store.clearActiveForSignOut(params))
@@ -537,17 +603,25 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
     ),
   saveDrop: (dropId, edit, kind) =>
     storage.readModifyWrite<Saved, SaveError>(
-      (trips, _sync, shared, activeOwner) => {
+      (trips, _sync, shared, activeOwner, guest) => {
         const found = findDrop(trips, dropId);
-        const isPastOwned =
-          found !== null &&
-          found.trip.endedAt !== null &&
-          !isForeignArchive(shared, activeOwner, found.trip.id);
+        if (found !== null && isGuestArchiveTripId(found.trip.id)) {
+          return Result.fail(new DropNotFound({ dropId }));
+        }
+        const foreign =
+          found === null ||
+          isForeignArchive(
+            shared,
+            activeOwner,
+            found.trip.id,
+            guest.guestOwners
+          );
+        const isPastOwned = !foreign && found.trip.endedAt !== null;
         if (!isPastOwned) {
           const blocked = sharedActiveError(shared, activeOwner);
           if (blocked) return Result.fail(blocked);
         }
-        if (!found || isForeignArchive(shared, activeOwner, found.trip.id)) {
+        if (foreign) {
           return Result.fail(new DropNotFound({ dropId }));
         }
         const edited = Result.flatMap(
@@ -607,17 +681,25 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
     }, isActive),
   deleteDrop: (dropId) =>
     storage.readModifyWrite<DeletedDrop, DropNotFound | SharedSessionActive>(
-      (trips, _sync, shared, activeOwner) => {
+      (trips, _sync, shared, activeOwner, guest) => {
         const found = findDrop(trips, dropId);
-        const isPastOwned =
-          found !== null &&
-          found.trip.endedAt !== null &&
-          !isForeignArchive(shared, activeOwner, found.trip.id);
+        if (found !== null && isGuestArchiveTripId(found.trip.id)) {
+          return Result.fail(new DropNotFound({ dropId }));
+        }
+        const foreign =
+          found === null ||
+          isForeignArchive(
+            shared,
+            activeOwner,
+            found.trip.id,
+            guest.guestOwners
+          );
+        const isPastOwned = !foreign && found.trip.endedAt !== null;
         if (!isPastOwned) {
           const blocked = sharedActiveError(shared, activeOwner);
           if (blocked) return Result.fail(blocked);
         }
-        if (!found || isForeignArchive(shared, activeOwner, found.trip.id)) {
+        if (foreign) {
           return Result.fail(new DropNotFound({ dropId }));
         }
         const deletion = deletionOf(found.trip, found.drop, found.gear);
@@ -666,13 +748,29 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
     }),
   deleteTrip: (tripId) =>
     storage.readModifyWrite<undefined, TripNotEnded>(
-      (trips, _sync, shared, activeOwner) => {
-        if (isForeignArchive(shared, activeOwner, tripId)) {
+      (trips, sync, shared, activeOwner, guest) => {
+        if (isForeignArchive(shared, activeOwner, tripId, guest.guestOwners)) {
           return Result.succeed({ put: [], remove: [], result: undefined });
         }
         const trip = tripIn(trips, tripId);
         if (trip?.endedAt === null) {
           return Result.fail(new TripNotEnded({ tripId }));
+        }
+        if (isGuestArchiveTripId(tripId)) {
+          const guestOwner = guestArchiveOwnerOf(tripId);
+          const nextOwned =
+            guestOwner !== null
+              ? withoutArchiveOwner(shared.ownedArchives, guestOwner, tripId)
+              : shared.ownedArchives;
+          return Result.succeed({
+            put: [],
+            remove: trip ? [trip.id] : [],
+            sync,
+            ...(nextOwned !== shared.ownedArchives
+              ? { shared: { ...shared, ownedArchives: nextOwned } }
+              : {}),
+            result: undefined
+          });
         }
         return Result.succeed({
           put: [],

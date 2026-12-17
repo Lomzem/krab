@@ -1,5 +1,11 @@
 export type { AuthProblem, Provider } from './clerk';
-export { CloudSync, type CloudStatus } from './controller.svelte';
+export {
+  CloudSync,
+  sharedConvexUrl,
+  type BeforeSignInHook,
+  type CloudStatus,
+  type CloudSyncOptions
+} from './controller.svelte';
 export {
   capturePendingJoin,
   clearPendingJoin,
@@ -24,6 +30,7 @@ export type {
   PullOpsResponse,
   SharedConnectionState,
   SharedTransport,
+  SharedTransportMode,
   UpdateDisplayNameResponse,
   WatchMembersResponse
 } from './shared-transport';
@@ -38,6 +45,7 @@ export type {
   SharedAuthSource,
   SharedControllerDeps,
   SharedLockRequest,
+  SharedPrincipal,
   SharedRemoteEvent,
   SharedSessionController,
   SharedStatus,
