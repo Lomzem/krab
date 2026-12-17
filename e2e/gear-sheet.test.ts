@@ -300,7 +300,7 @@ test('scrolling the sheet viewport to its top snap closes a gear sheet with no c
 }) => {
   const sheet = page.getByRole('dialog');
   const label = sheet.getByLabel('Label');
-  const host = page.locator('[data-slot="dialog-viewport"]');
+  const host = page.locator('[data-slot="drawer-viewport"]');
   const atRest = () => expect.poll(() => sheet.evaluate(springing)).toBe(false);
   const sheetTop = () =>
     sheet.evaluate((element) =>
@@ -890,7 +890,7 @@ test('on a 320 by 640 screen, tabbing from corrected Depth through Label and Bai
 
   const outsideBody = () =>
     notes.evaluate((field) => {
-      const body = field.closest('[data-slot="dialog-content"] > div');
+      const body = field.closest('[data-slot="drawer-content"] > div');
       if (!body) return 'no body';
       const shown = body.getBoundingClientRect();
       const box = field.getBoundingClientRect();
@@ -919,7 +919,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     const collect = sheet.getByRole('button', { name: 'Collect', exact: true });
     const collectHidden = () =>
       collect.evaluate((button) => {
-        const body = button.closest('[data-slot="dialog-content"] > div > div');
+        const body = button.closest('[data-slot="drawer-content"] > div > div');
         if (!body) return 'no body';
         const shown = body.getBoundingClientRect();
         const box = button.getBoundingClientRect();
@@ -1101,7 +1101,7 @@ function countClicksBeneath() {
     if (
       target instanceof Element &&
       target.closest(
-        '[data-slot="dialog-viewport"], [role="dialog"], [role="alertdialog"]'
+        '[data-slot="drawer-viewport"], [data-slot="drawer-backdrop"], [role="dialog"], [role="alertdialog"]'
       )
     )
       return;

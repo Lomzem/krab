@@ -291,7 +291,7 @@
           name="forward"
           size={18}
           class={[
-            'text-muted-foreground transition-transform',
+            'text-muted-foreground transition-transform duration-80 ease-out motion-reduce:transition-none',
             detailsShown && 'rotate-90'
           ]}
         />

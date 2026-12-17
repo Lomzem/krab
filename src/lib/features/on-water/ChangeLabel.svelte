@@ -42,7 +42,10 @@
       >Change label<Icon
         name="forward"
         size={18}
-        class={['transition-transform', open && 'rotate-90']}
+        class={[
+          'transition-transform duration-80 ease-out motion-reduce:transition-none',
+          open && 'rotate-90'
+        ]}
       /></UiButton
     >
     {#if session.dirty}

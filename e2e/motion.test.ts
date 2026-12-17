@@ -5,6 +5,7 @@ import { animationsSettled } from './settled';
 type Recorded = Window & {
   toastFrames: { top: number; opacity: number; moving: boolean }[];
   sheetTops: number[];
+  sheetDuration: number;
 };
 
 const recordMotion = (page: Page) =>
@@ -12,6 +13,7 @@ const recordMotion = (page: Page) =>
     const recorded = window as unknown as Recorded;
     recorded.toastFrames = [];
     recorded.sheetTops = [];
+    recorded.sheetDuration = 0;
     const sample = (element: Element, moving: boolean) => {
       const top = element.getBoundingClientRect().top;
       if (element.matches('[role="dialog"]')) {
@@ -51,6 +53,15 @@ const recordMotion = (page: Page) =>
             animation.playState === 'running' &&
             Number.isFinite(animation.effect?.getComputedTiming().endTime)
         );
+      if (target.matches('[role="dialog"]') && animations.length > 0) {
+        const duration = Math.max(
+          ...animations.map((animation) =>
+            Number(animation.effect?.getComputedTiming().duration)
+          )
+        );
+        if (Number.isFinite(duration))
+          recorded.sheetDuration = Math.max(recorded.sheetDuration, duration);
+      }
       sample(target, animations.length > 0);
       if (!animations.length || sampled.has(target)) return;
       sampled.add(target);
@@ -86,6 +97,9 @@ const sheetAtRest = (page: Page) =>
 const sheetTops = (page: Page) =>
   page.evaluate(() => (window as unknown as Recorded).sheetTops);
 
+const sheetDuration = (page: Page) =>
+  page.evaluate(() => (window as unknown as Recorded).sheetDuration);
+
 const restingTop = (page: Page) =>
   page
     .getByRole('dialog')
@@ -99,7 +113,11 @@ const shownAfterDone = async () => {
   done?.click();
   for (let frame = 0; frame < 2; frame++)
     await new Promise(requestAnimationFrame);
-  return sheet?.checkVisibility() ?? false;
+  const backdrop = document.querySelector('[data-slot="drawer-backdrop"]');
+  return (
+    (sheet?.checkVisibility() ?? false) ||
+    (backdrop?.checkVisibility() ?? false)
+  );
 };
 
 const drop = async (page: Page) => {
@@ -150,6 +168,13 @@ test('the Drop toast rises as it fades in and the Filter sheet slides up', async
   const tops = await sheetTops(page);
   expect(tops[0]).toBeGreaterThan(rest);
   expect(tops.some((top) => top > rest && top < (tops[0] ?? rest))).toBe(true);
+  const duration = await sheetDuration(page);
+  expect(duration).toBeGreaterThan(0);
+  expect(duration).toBeLessThanOrEqual(250);
+  await expect(page.locator('[data-slot="drawer-backdrop"]')).toHaveCSS(
+    'opacity',
+    '1'
+  );
 });
 
 for (const reducedMotion of ['no-preference', 'reduce'] as const)

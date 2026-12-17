@@ -43,6 +43,10 @@
 
   const SHOW_ZOOM = 15;
   const MY_EXTENT = { left: 30, right: 30, up: 30, down: 30 };
+  const zoomOptions = () =>
+    matchMedia('(prefers-reduced-motion: reduce)').matches
+      ? { duration: 0 }
+      : { duration: 160, easing: (t: number) => 1 - (1 - t) ** 3 };
   const OVERVIEW_MAX_ZOOM = 17;
   const ME_ORDER = 1;
   const MIN_ZOOM = 0;
@@ -1201,7 +1205,7 @@
           onclick={() => {
             if (zoom >= MAX_ZOOM) return;
             leaveOverview();
-            map?.zoomIn();
+            map?.zoomIn(zoomOptions());
           }}
         >
           <Icon name="plus" size={20} />
@@ -1213,7 +1217,7 @@
           onclick={() => {
             if (zoom <= MIN_ZOOM) return;
             leaveOverview();
-            map?.zoomOut();
+            map?.zoomOut(zoomOptions());
           }}
         >
           <Icon name="minus" size={20} />
@@ -1237,7 +1241,7 @@
           {#if creditsFolded}
             <Icon
               name="info"
-              class="transition-opacity duration-120 ease-out motion-reduce:transition-none starting:opacity-0"
+              class="transition-opacity duration-80 ease-out motion-reduce:transition-none starting:opacity-0"
             />
           {:else}
             © OpenMapTiles © OpenStreetMap
@@ -1247,7 +1251,7 @@
           side="top"
           align="start"
           sideOffset={8}
-          class="max-h-(--available-height) w-max max-w-(--available-width) overflow-y-auto overscroll-contain rounded-control border border-input bg-card py-1 text-foreground shadow-xs transition-opacity duration-120 ease-out motion-reduce:transition-none starting:opacity-0"
+          class="max-h-(--available-height) w-max max-w-(--available-width) overflow-y-auto overscroll-contain rounded-control border border-input bg-card py-1 text-foreground shadow-xs transition-opacity duration-80 ease-out motion-reduce:transition-none starting:opacity-0"
         >
           <PopoverTitle class="sr-only">Map credits</PopoverTitle>
           <ul>
