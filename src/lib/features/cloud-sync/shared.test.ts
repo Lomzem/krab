@@ -1800,3 +1800,56 @@ it('suppresses late conflict notices when the signed-in owner changes during rec
   disconnect();
   host.disconnect();
 });
+
+it('retries outbox drain without an unhandled rejection when Web Locks rejects', async () => {
+  const idb = new IDBFactory();
+  const book = tripBook({
+    idb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({ ...POS_A, at: timers.now() }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+  const auth = createFakeAuth('lock-host', true);
+  const net = server.createTransport();
+  let rejectNextLock = false;
+  let rejectedLocks = 0;
+  const controller = new SharedSessionController({
+    store: book.shared,
+    transport: net.transport,
+    auth: auth.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5,
+    requestLock: (_name, task) => {
+      if (rejectNextLock) {
+        rejectNextLock = false;
+        rejectedLocks += 1;
+        return Promise.reject(
+          new Error('The provided callback is no longer runnable.')
+        );
+      }
+      return task();
+    }
+  });
+  const disconnect = controller.connect();
+
+  await controller.createSession();
+  rejectNextLock = true;
+  await controller.enqueueSharedOp(placeOp('d-lock', 'g-lock'));
+  await vi.waitFor(() => {
+    expect(rejectedLocks).toBe(1);
+  });
+  expect(controller.pendingCount).toBe(1);
+
+  timers.advance(300);
+  await vi.waitFor(() => {
+    expect(controller.session?.rev).toBe(1);
+    expect(controller.pendingCount).toBe(0);
+  });
+
+  disconnect();
+});

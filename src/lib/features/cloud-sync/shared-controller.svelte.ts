@@ -1869,10 +1869,21 @@ export class SharedSessionController {
       }
       const sessionId = loaded.success.session.sessionId;
       const lockName = `krab-shared-sync-${sessionId}`;
-      const shouldContinue = await this.#requestLock(lockName, () =>
-        this.#flushUnderLock(gen, userId, sessionId)
-      );
-      if (shouldContinue && this.#sessionGen === gen) {
+      const locked = await Promise.resolve()
+        .then(() =>
+          this.#requestLock(lockName, () =>
+            this.#flushUnderLock(gen, userId, sessionId)
+          )
+        )
+        .then(
+          (shouldContinue) => ({ ok: true as const, shouldContinue }),
+          () => ({ ok: false as const })
+        );
+      if (!locked.ok) {
+        if (this.#sessionGen === gen) this.#scheduleRetry(250);
+        return;
+      }
+      if (locked.shouldContinue && this.#sessionGen === gen) {
         this.#drainAgain = true;
       }
     }
