@@ -3,8 +3,7 @@ import type {
   BrowserContext,
   BrowserContextOptions,
   Page,
-  Route,
-  WebSocketRoute
+  Route
 } from '@playwright/test';
 import { devices } from '@playwright/test';
 import { convexToJson, jsonToConvex, type JSONValue } from 'convex/values';
@@ -268,7 +267,7 @@ type QueryEntry = {
 };
 
 type WsConn = {
-  readonly ws: WebSocketRoute;
+  readonly ws: RelaySocket;
   readonly slot: ContextSlot;
   userId: string | null;
   version: StateVersion;
@@ -343,15 +342,27 @@ export type RelayUser = {
   readonly code?: string;
 };
 
+export type RelaySocket = {
+  readonly send: (data: string) => void;
+  readonly close: (options?: {
+    code?: number;
+    reason?: string;
+  }) => Promise<void> | void;
+  readonly onMessage: (handler: (data: string | Buffer) => void) => void;
+  readonly onClose: (handler: () => void) => void;
+};
+
 export type RelayContextHandle = {
   readonly setOffline: (offline: boolean) => void;
   readonly setOAuthUser: (email: string) => void;
   readonly activeUserId: () => string | null;
+  readonly bindSocket: (ws: RelaySocket) => void;
 };
 
 export type AttachOptions = {
   readonly initialSignedIn?: string;
   readonly routeTiles?: boolean;
+  readonly routeWebSocket?: boolean;
 };
 
 const makeClerkSession = (user: RelayUser) => {
@@ -684,7 +695,7 @@ export const createConvexRelay = () => {
     await handleMutation(conn, msg);
   };
 
-  const bindSocket = (slot: ContextSlot, ws: WebSocketRoute) => {
+  const bindSocket = (slot: ContextSlot, ws: RelaySocket) => {
     if (slot.offline) {
       void ws.close({ code: 1006, reason: 'offline' });
       return;
@@ -760,9 +771,11 @@ export const createConvexRelay = () => {
       );
     }
 
-    await context.routeWebSocket(CONVEX_WS_PATTERN, (ws) => {
-      bindSocket(slot, ws);
-    });
+    if (options.routeWebSocket !== false) {
+      await context.routeWebSocket(CONVEX_WS_PATTERN, (ws) => {
+        bindSocket(slot, ws);
+      });
+    }
 
     const answerHttp = (route: Route) => {
       if (slot.offline) return route.abort('internetdisconnected');
@@ -938,7 +951,10 @@ export const createConvexRelay = () => {
         const matched = users.find((u) => u.email === email);
         if (matched) oauthUser = matched;
       },
-      activeUserId: () => slot.activeUser?.userId ?? null
+      activeUserId: () => slot.activeUser?.userId ?? null,
+      bindSocket: (ws: RelaySocket) => {
+        bindSocket(slot, ws);
+      }
     };
   };
 
