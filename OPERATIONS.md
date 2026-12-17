@@ -13,7 +13,7 @@ bun run dev --host 127.0.0.1
 Keep public settings unset for local-only use and Account tests. To enable sync, use [.env.example](.env.example) in local `.env` or Cloudflare's build environment and rebuild. All public values ship to phones.
 
 1. In Clerk, use email codes for sign-up and sign-in. Disable passwords, usernames and phones. Activate the Convex integration for the `convex` audience.
-2. Use `bunx convex dev` for development. Set `CLERK_JWT_ISSUER_DOMAIN` on each Convex deployment to the matching Clerk Frontend API URL. Pair its deployment URL with the Clerk publishable key. Before merging a sync change to `main`, run `bunx convex deploy` so production accepts the new client.
+2. Use `bunx convex dev` for development. Set `CLERK_JWT_ISSUER_DOMAIN` on each Convex deployment to the matching Clerk Frontend API URL. Pair its deployment URL with the Clerk publishable key. Before merging a sync or shared-trip change to `main`, run `bunx convex deploy` so production has the latest schema and functions (`trips` and additive `shared*` tables) before the new client ships.
 3. Before enabling a social sign-in flag, configure the connection in Clerk and register its exact redirect URI with the provider. Store client secrets only in Clerk. Limit Facebook permissions to public profile and email.
 
 ## Cloudflare

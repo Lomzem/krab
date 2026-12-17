@@ -1,5 +1,15 @@
 import { readFileSync } from 'node:fs';
-import type { Page, Route } from '@playwright/test';
+import type {
+  BrowserContext,
+  Page,
+  Route,
+  WebSocketRoute
+} from '@playwright/test';
+import {
+  CONVEX_ORIGIN,
+  createConvexRelay,
+  type RelayUser
+} from './convex-relay';
 import { expect, holdStorage, releaseStorage, test, toastOf } from './fixtures';
 import {
   layoutReport,
@@ -161,6 +171,40 @@ test('the observer catches a late font swap without optional display', async ({
     expect(report.nativeCLS).toBeGreaterThan(0);
 });
 
+const HOST_USER: RelayUser = {
+  userId: 'user_host',
+  email: 'host@example.com',
+  code: '111111'
+};
+const CREW_USER: RelayUser = {
+  userId: 'user_crew',
+  email: 'crew@example.com',
+  code: '222222'
+};
+
+test('the observer catches a remote WebSocket shift arriving 100 ms after a local click', async ({
+  page
+}) => {
+  let socket: WebSocketRoute | null = null;
+  await page.routeWebSocket('ws://127.0.0.1:4173/layout-control-ws', (ws) => {
+    socket = ws;
+  });
+  await control(
+    page,
+    '<button id="tap" type="button">Tap me</button><p id="target">Target line</p><script>const ws = new WebSocket("ws://127.0.0.1:4173/layout-control-ws"); ws.onmessage = () => { const row = document.createElement("div"); row.style.height = "24px"; document.getElementById("target")?.before(row); };</script>'
+  );
+  await expect.poll(() => socket !== null).toBe(true);
+  await page.locator('#tap').click();
+  await pause(100);
+  (socket as WebSocketRoute | null)?.send('remote-shift');
+  await expect
+    .poll(async () => (await layoutReport(page)).unexpectedShiftPx)
+    .toBeGreaterThanOrEqual(24);
+  const report = await layoutReport(page);
+  expect(report.unexpectedShiftPx).toBeCloseTo(24, 4);
+  expect(labels(report)).toContain('p "Target line"');
+});
+
 for (const viewport of VIEWPORTS) {
   const size = `${String(viewport.width)}x${String(viewport.height)}`;
 
@@ -305,3 +349,402 @@ for (const viewport of VIEWPORTS) {
     await expect(sheet).toBeHidden();
   });
 }
+
+const seedSharedSession = async (
+  relay: ReturnType<typeof createConvexRelay>
+) => {
+  const sessionId = 'sess_layout';
+  const created = await relay.runMutation<{
+    kind: string;
+    snapshot?: { session: { inviteCode: string } };
+  }>(HOST_USER.userId, 'shared:createSession', {
+    opId: 'op_seed_create',
+    sessionId,
+    displayName: 'Skipper A'
+  });
+  const code = created.snapshot?.session.inviteCode ?? '';
+  await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+    sessionId,
+    membershipGen: 1,
+    ops: [
+      {
+        opId: 'op_seed_pot_1',
+        op: {
+          type: 'placeDrop',
+          dropId: 'drop_1',
+          gearId: 'gear_1',
+          kind: 'pot',
+          placedAt: Date.now() - 60_000,
+          position: { lat: -47.1234, lon: -128.6543, accuracyM: 6 },
+          noPosition: null,
+          label: 'North buoy',
+          bait: 'Chicken',
+          depthFt: 45,
+          notes: 'Initial note'
+        }
+      },
+      {
+        opId: 'op_seed_pot_2',
+        op: {
+          type: 'placeDrop',
+          dropId: 'drop_2',
+          gearId: 'gear_2',
+          kind: 'pot',
+          placedAt: Date.now() - 30_000,
+          position: { lat: -47.1244, lon: -128.6553, accuracyM: 6 },
+          noPosition: null,
+          label: 'South buoy',
+          bait: 'Squid',
+          depthFt: 55,
+          notes: ''
+        }
+      }
+    ]
+  });
+  return { sessionId, code };
+};
+
+const runCrewRemoteStability = async (
+  viewport: (typeof VIEWPORTS)[number],
+  context: BrowserContext,
+  page: Page
+) => {
+  await page.setViewportSize(viewport);
+  const relay = createConvexRelay();
+  const { sessionId, code } = await seedSharedSession(relay);
+  await relay.attachContext(context, [CREW_USER], {
+    initialSignedIn: CREW_USER.userId,
+    routeTiles: false
+  });
+
+  await observeLayout(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('krab.location-explained', 'yes');
+  });
+  await page.goto(`/?join=${code}`);
+  const joinSheet = page.getByRole('dialog', { name: 'Join trip' });
+  await expect(joinSheet).toBeVisible();
+  await joinSheet.getByRole('button', { name: 'Join trip' }).click();
+  await expect(joinSheet).toBeHidden();
+  await expect(
+    page.getByRole('button', { name: 'Crew 2, live' })
+  ).toBeVisible();
+
+  await resetLayout(page);
+  const mapReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+      sessionId,
+      membershipGen: 1,
+      ops: [
+        {
+          opId: 'op_remote_map_drop',
+          op: {
+            type: 'placeDrop',
+            dropId: 'drop_3',
+            gearId: 'gear_3',
+            kind: 'pot',
+            placedAt: Date.now(),
+            position: { lat: -47.1254, lon: -128.6563, accuracyM: 6 },
+            noPosition: null,
+            label: 'East buoy',
+            bait: 'Herring',
+            depthFt: 70,
+            notes: ''
+          }
+        }
+      ]
+    });
+    await settleLayout(page);
+  });
+  steady(mapReport, 'remote drop on Map');
+
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await expect(page.getByRole('main')).toContainText('Pot 3');
+  await resetLayout(page);
+  const gearReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+      sessionId,
+      membershipGen: 1,
+      ops: [
+        {
+          opId: 'op_remote_gear_drop',
+          op: {
+            type: 'placeDrop',
+            dropId: 'drop_4',
+            gearId: 'gear_4',
+            kind: 'net',
+            placedAt: Date.now(),
+            position: { lat: -47.1264, lon: -128.6573, accuracyM: 6 },
+            noPosition: null,
+            label: 'West point',
+            bait: 'Mackerel',
+            depthFt: 80,
+            notes: 'Line one\nLine two\nLine three'
+          }
+        },
+        {
+          opId: 'op_remote_roster_add',
+          op: {
+            type: 'upsertRosterGear',
+            gearId: 'gear_roster_1',
+            code: 'Z1',
+            kind: 'pot'
+          }
+        }
+      ]
+    });
+    await expect(
+      page.getByRole('button', { name: 'Show updates' })
+    ).toBeVisible();
+    await settleLayout(page);
+  });
+  steady(gearReport, 'remote structural updates buffered on Gear');
+  await page.getByRole('button', { name: 'Show updates' }).click();
+  await expect(page.getByRole('main')).toContainText('Net 1');
+  await expect(page.getByRole('main')).toContainText('Z1');
+
+  await page
+    .getByRole('main')
+    .getByRole('button')
+    .filter({ hasText: 'Pot 1' })
+    .first()
+    .click();
+  const gearSheet = page.getByRole('dialog');
+  await expect(gearSheet).toBeVisible();
+  const notesField = gearSheet.getByLabel('Notes');
+  await notesField.scrollIntoViewIfNeeded();
+  await notesField.fill('Crew typed note');
+  await resetLayout(page);
+  const dirtyEditReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+      sessionId,
+      membershipGen: 1,
+      ops: [
+        {
+          opId: 'op_remote_edit_1',
+          op: {
+            type: 'editDrop',
+            dropId: 'drop_1',
+            patch: { notes: 'Host updated\nmultiline\nnotes' },
+            baseFieldRevs: { notes: 0 }
+          }
+        }
+      ]
+    });
+    await expect(gearSheet).toContainText('Updated by crew');
+    await settleLayout(page);
+  });
+  steady(dirtyEditReport, 'remote edit on open dirty GearSheet');
+
+  await resetLayout(page);
+  const dirtyDeleteReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+      sessionId,
+      membershipGen: 1,
+      ops: [
+        {
+          opId: 'op_remote_del_1',
+          op: { type: 'deleteDrop', dropId: 'drop_1' }
+        }
+      ]
+    });
+    await expect(gearSheet.getByRole('alert')).toContainText('Removed by crew');
+    await settleLayout(page);
+  });
+  steady(dirtyDeleteReport, 'remote delete on open dirty GearSheet');
+  await gearSheet
+    .getByRole('alert')
+    .getByRole('button', { name: 'Close' })
+    .click();
+  await expect(gearSheet).toBeHidden();
+
+  await page
+    .getByRole('main')
+    .getByRole('button')
+    .filter({ hasText: 'Pot 2' })
+    .first()
+    .click();
+  await expect(gearSheet).toBeVisible();
+  await resetLayout(page);
+  const cleanCollectReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+      sessionId,
+      membershipGen: 1,
+      ops: [
+        {
+          opId: 'op_remote_collect_2',
+          op: {
+            type: 'collectDrop',
+            dropId: 'drop_2',
+            at: Date.now()
+          }
+        }
+      ]
+    });
+    await expect(gearSheet).toContainText('Updated by crew');
+    await settleLayout(page);
+  });
+  steady(cleanCollectReport, 'remote collect on open clean GearSheet');
+  await page.keyboard.press('Escape');
+  await expect(gearSheet).toBeHidden();
+
+  await page.getByRole('button', { name: /^Z1\b/ }).first().click();
+  const nextSheet = page.getByRole('dialog', { name: 'Z1' });
+  await expect(nextSheet).toBeVisible();
+  await resetLayout(page);
+  const nextDropReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+      sessionId,
+      membershipGen: 1,
+      ops: [
+        {
+          opId: 'op_remote_next_drop',
+          op: {
+            type: 'placeDrop',
+            dropId: 'drop_5',
+            gearId: 'gear_5',
+            kind: 'pot',
+            placedAt: Date.now(),
+            position: { lat: -47.1274, lon: -128.6583, accuracyM: 6 },
+            noPosition: null,
+            label: 'Deep drop',
+            bait: 'Salmon',
+            depthFt: 120,
+            notes: ''
+          }
+        }
+      ]
+    });
+    await settleLayout(page);
+  });
+  steady(nextDropReport, 'remote drop on open NextDropSheet');
+  await page.keyboard.press('Escape');
+  await expect(nextSheet).toBeHidden();
+
+  await page.getByRole('button', { name: /^Crew \d+/ }).click();
+  const crewSheet = page.getByRole('dialog', { name: 'Crew' });
+  await expect(crewSheet).toBeVisible();
+  await resetLayout(page);
+  const crewReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:updateDisplayName', {
+      sessionId,
+      displayName: 'Captain A'
+    });
+    await relay.runMutation(HOST_USER.userId, 'shared:rotateInvite', {
+      sessionId
+    });
+    await expect(crewSheet).toContainText('Captain A');
+    await settleLayout(page);
+  });
+  steady(crewReport, 'remote member and invite update on open CrewSheet');
+  await page.keyboard.press('Escape');
+  await expect(crewSheet).toBeHidden();
+
+  await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+    sessionId,
+    membershipGen: 1,
+    ops: [
+      {
+        opId: 'op_remote_roster_rm',
+        op: { type: 'removeRosterGear', gearId: 'gear_roster_1' }
+      }
+    ]
+  });
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^Crew \d+/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+  await resetLayout(page);
+  const endTripReport = await withPermit(page, async () => {
+    await relay.runMutation(HOST_USER.userId, 'shared:endSession', {
+      sessionId,
+      opId: 'op_remote_end',
+      endedAt: Date.now()
+    });
+    await expect(page.getByRole('button', { name: /^Crew \d+/ })).toHaveCount(
+      0
+    );
+    await settleLayout(page);
+  });
+  steady(endTripReport, 'remote endSession on Map');
+};
+
+const runHostEndTripStability = async (
+  viewport: (typeof VIEWPORTS)[number],
+  context: BrowserContext,
+  page: Page
+) => {
+  await page.setViewportSize(viewport);
+  const relay = createConvexRelay();
+  const { sessionId, code } = await seedSharedSession(relay);
+  await relay.runMutation(CREW_USER.userId, 'shared:joinSession', {
+    code,
+    displayName: 'Crew B'
+  });
+  await relay.attachContext(context, [HOST_USER], {
+    initialSignedIn: HOST_USER.userId,
+    routeTiles: false
+  });
+
+  await observeLayout(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('krab.location-explained', 'yes');
+  });
+  await page.goto('/');
+  await expect(
+    page.getByRole('button', { name: 'Crew 2, live' })
+  ).toBeVisible();
+
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'End trip' }).click();
+  const endSheet = page.getByRole('alertdialog', { name: 'End trip?' });
+  await expect(endSheet).toBeVisible();
+  await resetLayout(page);
+
+  const endReport = await withPermit(page, async () => {
+    await relay.runMutation(CREW_USER.userId, 'shared:applyOps', {
+      sessionId,
+      membershipGen: 1,
+      ops: [
+        {
+          opId: 'op_crew_end_drop',
+          op: {
+            type: 'placeDrop',
+            dropId: 'drop_end_3',
+            gearId: 'gear_end_3',
+            kind: 'pot',
+            placedAt: Date.now(),
+            position: { lat: -47.1284, lon: -128.6593, accuracyM: 6 },
+            noPosition: null,
+            label: 'Late buoy',
+            bait: 'Squid',
+            depthFt: 50,
+            notes: ''
+          }
+        }
+      ]
+    });
+    await settleLayout(page);
+  });
+  steady(endReport, 'remote drop on open EndTripSheet');
+};
+
+test.describe('multiplayer remote layout stability', () => {
+  test.skip(
+    process.env.PUBLIC_CONVEX_URL !== CONVEX_ORIGIN,
+    'Requires a build with fictional account services'
+  );
+
+  for (const viewport of VIEWPORTS) {
+    const size = `${String(viewport.width)}x${String(viewport.height)}`;
+
+    test(`at ${size} live remote ops keep Map, Gear, GearSheet, NextDropSheet, CrewSheet, and EndTripSheet steady`, ({
+      context,
+      page
+    }) => runCrewRemoteStability(viewport, context, page));
+
+    test(`at ${size} remote drops keep open EndTripSheet buttons steady for Host`, ({
+      context,
+      page
+    }) => runHostEndTripStability(viewport, context, page));
+  }
+});
