@@ -37,8 +37,8 @@ All 4 lanes check all 11 safety invariants plus temporal liveness:
 
 1. `TypeOK`: finite domains, bounded revisions/generations, unique outbox op IDs.
 2. `ConfirmedMonotonic`: for any `(device, owner, session)` identity, `confirmedRev` never moves backwards below its high-water mark.
-3. `NoSilentDataLoss`: every durably submitted recoverable user intent is committed with a server receipt, present in owner-scoped outbox/conflicts/recovery, explicitly dismissed, or linked through folding/Reapply provenance.
-4. `NoCrossAccountLeak`: visible session, conflicts, recovery, archives, and every emitted solo archive upload carry only records owned by the authenticated active user.
+3. `NoSilentDataLoss`: every durably submitted recoverable user intent (including every edited field's exact submitted value across conflict folding and Reapply) is committed in a matching server receipt, preserved with exact value in non-superseded owner-scoped outbox/conflicts/recovery, explicitly dismissed, or superseded by a newer own user decision on that field.
+4. `NoCrossAccountLeak`: visible session, conflicts, recovery, archives, and every emitted solo archive upload carry only records owned by the authenticated active user, and every raw `disk[d]` outbox, conflict, recovery, and archive record traces to its owner's own submitted intent or active session membership.
 5. `RemovedCannotWriteOrRejoin`: per-session removal is permanent; removed users cannot commit new ops or rejoin with stale or rotated invites.
 6. `ExactFieldCASNoStaleOverwrite`: committed edits satisfy exact `baseFieldRev = preCommitFieldRev` on every patched field, leave unpatched fields intact, and rejected edits mutate zero fields.
 7. `SingleActivePhysicalGearDeployment`: at most one non-deleted active drop per canonical physical gear per session across place, code aliases, collect, restore, and undo.

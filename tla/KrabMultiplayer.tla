@@ -250,31 +250,90 @@ NextSupersededChain(oid) ==
   ELSE IF supersededBy[supersededBy[oid]] = NONE THEN supersededBy[oid]
   ELSE supersededBy[supersededBy[oid]]
 
-IntentCoveredOnDevice(e, d) ==
+SupersededByNewerOwnEdit(e, f) ==
+  \E e2 \in submitted :
+    /\ e2.reapplyOf # e.opId
+    /\ e2.owner = e.owner
+    /\ e2.session = e.session
+    /\ e2.opType = "editDrop"
+    /\ e2.drop = e.drop
+    /\ f \in e2.fields
+    /\ e2.seq > e.seq
+
+FieldDismissed(e, f) ==
+  \E dm \in dismissed :
+    /\ dm.owner = e.owner
+    /\ dm.session = e.session
+    /\ dm.drop = e.drop
+    /\ f \in dm.fields
+
+FieldAcceptedWithValue(e, f) ==
+  \E oid \in OpIds :
+    LET r == opReceipts[e.session][oid] IN
+    /\ r.present
+    /\ r.actor = e.owner
+    /\ r.opType = "editDrop"
+    /\ r.drop = e.drop
+    /\ f \in r.fields
+    /\ r.vals[f] = e.vals[f]
+
+FieldCoveredOnDevice(e, f, d) ==
+  \/ \E i \in 1..Len(disk[d].outbox) :
+       LET ob == disk[d].outbox[i] IN
+       /\ ob.owner = e.owner
+       /\ ob.session = e.session
+       /\ ob.supersededRev = 0
+       /\ ob.op.type = "editDrop"
+       /\ ob.op.drop = e.drop
+       /\ f \in ob.op.fields
+       /\ ob.op.vals[f] = e.vals[f]
+       /\ (ob.ackedRev > 0 => IsAccepted(e.session, ob.opId, e.owner))
+  \/ \E c \in disk[d].conflicts :
+       /\ c.owner = e.owner
+       /\ c.session = e.session
+       /\ c.drop = e.drop
+       /\ f \in c.patchFields
+       /\ c.vals[f] = e.vals[f]
+  \/ \E r \in disk[d].recovery :
+       /\ r.owner = e.owner
+       /\ r.session = e.session
+       /\ r.opType = "editDrop"
+       /\ r.drop = e.drop
+       /\ f \in r.fields
+       /\ r.vals[f] = e.vals[f]
+
+EditFieldSafe(e, f) ==
+  \/ SupersededByNewerOwnEdit(e, f)
+  \/ FieldDismissed(e, f)
+  \/ FieldAcceptedWithValue(e, f)
+  \/ \E d \in Devices : FieldCoveredOnDevice(e, f, d)
+
+NonEditIntentCoveredOnDevice(e, d) ==
   LET cid == NextSupersededChain(e.opId) IN
   \/ \E i \in 1..Len(disk[d].outbox) :
        /\ (disk[d].outbox[i].opId = e.opId \/ disk[d].outbox[i].opId = cid)
        /\ disk[d].outbox[i].owner = e.owner
        /\ disk[d].outbox[i].session = e.session
+       /\ disk[d].outbox[i].supersededRev = 0
        /\ (disk[d].outbox[i].ackedRev > 0 =>
             IsAccepted(e.session, disk[d].outbox[i].opId, e.owner))
-  \/ \E c \in disk[d].conflicts :
-       /\ c.owner = e.owner /\ c.session = e.session
-       /\ c.drop = e.drop
-       /\ (c.id = e.opId \/ c.id = cid \/
-            (e.opType = "editDrop" /\ (e.fields \cap c.patchFields) # {}))
   \/ \E r \in disk[d].recovery :
-       /\ r.owner = e.owner /\ r.session = e.session
+       /\ r.owner = e.owner
+       /\ r.session = e.session
+       /\ r.opType = e.opType
+       /\ r.drop = e.drop
        /\ (r.id = e.opId \/ r.id = cid)
 
 IntentSafe(e) ==
-  LET cid == NextSupersededChain(e.opId) IN
-  \/ ~e.recoverable
-  \/ e.opId \in dismissed
-  \/ cid \in dismissed
-  \/ IsAccepted(e.session, e.opId, e.owner)
-  \/ IsAccepted(e.session, cid, e.owner)
-  \/ \E d \in Devices : IntentCoveredOnDevice(e, d)
+  IF ~e.recoverable THEN TRUE
+  ELSE IF e.opType = "editDrop" THEN
+    \A f \in e.fields : EditFieldSafe(e, f)
+  ELSE
+    LET cid == NextSupersededChain(e.opId) IN
+    \/ \E dm \in dismissed : dm.id = e.opId \/ dm.id = cid
+    \/ IsAccepted(e.session, e.opId, e.owner)
+    \/ IsAccepted(e.session, cid, e.owner)
+    \/ \E d \in Devices : NonEditIntentCoveredOnDevice(e, d)
 
 -----------------------------------------------------------------------------
 (* Pure reducer matching convex/sharedReducer.ts and shared-reducer.ts *)
@@ -550,7 +609,9 @@ EnqueueLocal(d, oid, op, isRec) ==
         drop |-> op.drop,
         fields |-> op.fields,
         vals |-> op.vals,
-        recoverable |-> isRec
+        recoverable |-> isRec,
+        seq |-> Cardinality({x \in submitted : x.owner = u /\ x.session = s /\ x.drop = op.drop}) + 1,
+        reapplyOf |-> NONE
       ]
   IN /\ oid \notin UsedOpIds
      /\ ~OutboxHasOp(disk[d].outbox, oid)
@@ -771,6 +832,7 @@ QuarantineStaleOutbox(d) ==
                    session |-> disk[d].outbox[i].session,
                    reason |-> "rejected",
                    opType |-> disk[d].outbox[i].op.type,
+                   drop |-> disk[d].outbox[i].op.drop,
                    fields |-> disk[d].outbox[i].op.fields,
                    vals |-> disk[d].outbox[i].op.vals
                  ] : i \in staleIdxs
@@ -925,6 +987,7 @@ FinalizeState(cur, u, s, reason, isFinalSync) ==
         [
           id |-> cur.outbox[i].opId, owner |-> u, session |-> s,
           reason |-> reason, opType |-> cur.outbox[i].op.type,
+          drop |-> cur.outbox[i].op.drop,
           fields |-> cur.outbox[i].op.fields, vals |-> cur.outbox[i].op.vals
         ] : i \in {
           k \in 1..Len(cur.outbox) :
@@ -936,6 +999,7 @@ FinalizeState(cur, u, s, reason, isFinalSync) ==
         [
           id |-> c.id, owner |-> u, session |-> s,
           reason |-> reason, opType |-> "editDrop",
+          drop |-> c.drop,
           fields |-> c.patchFields, vals |-> c.vals
         ] : c \in {x \in cur.conflicts : x.owner = u /\ x.session = s}
       }
@@ -1063,12 +1127,11 @@ DeliverApplyAck(d) ==
                 }
                 foldedVals == [
                   f \in Fields |->
-                    IF f \in mergedConfFields /\ foldable # {}
-                      THEN LET lastI == CHOOSE i \in foldable : \A j \in foldable : i >= j
-                           IN IF f \in cur.outbox[lastI].op.fields
-                                THEN cur.outbox[lastI].op.vals[f]
-                                ELSE mergedVals[f]
-                      ELSE mergedVals[f]
+                    LET withF == {i \in foldable : f \in cur.outbox[i].op.fields}
+                    IN IF f \in mergedConfFields /\ withF # {}
+                         THEN LET lastI == CHOOSE i \in withF : \A j \in withF : i >= j
+                              IN cur.outbox[lastI].op.vals[f]
+                         ELSE mergedVals[f]
                 ]
                 finalConf == [
                   id |-> prior.id,
@@ -1123,6 +1186,7 @@ DeliverApplyAck(d) ==
                     THEN {[
                       id |-> entry.opId, owner |-> entry.owner, session |-> entry.session,
                       reason |-> recReason, opType |-> entry.op.type,
+                      drop |-> entry.op.drop,
                       fields |-> entry.op.fields, vals |-> entry.op.vals
                     ]}
                     ELSE {}
@@ -1187,6 +1251,7 @@ ApplyContiguousOp(d, s) ==
     cur EXCEPT
       !.confirmedRev = nextR,
       !.metaRev = Max2(@, nextR),
+      !.endedKnown = (cur.endedKnown \/ rem.op.type = "endSession"),
       !.confirmedDrops = nextDrops,
       !.outbox = rebasedOb
   ]
@@ -1321,19 +1386,23 @@ ReconcileSnapshotOutbox(preservedOb, sGen) ==
           id |-> preservedOb[i].opId, owner |-> preservedOb[i].owner,
           session |-> preservedOb[i].session, reason |-> "rejected",
           opType |-> preservedOb[i].op.type,
+          drop |-> preservedOb[i].op.drop,
           fields |-> preservedOb[i].op.fields, vals |-> preservedOb[i].op.vals
         ] : i \in {k \in 1..Len(preservedOb) : isStale(preservedOb[k])}
       }
       freshOb == FilterOutbox(preservedOb, LAMBDA e : ~isStale(e))
   IN [outbox |-> freshOb, recovery |-> staleRec]
 
+DisplacedSnapshotBase(cur, u, s) ==
+  IF cur.owner # NONE /\ cur.session # NONE /\ (cur.owner # u \/ cur.session # s)
+    THEN FinalizeState(cur, cur.owner, cur.session, IF cur.owner # u THEN "signed-out" ELSE "left", FALSE)
+    ELSE cur
+
 InstallSnapshotState(cur, u, s, sRev, sGen, sDrops) ==
-  LET isRollback == cur.owner = u /\ cur.session = s /\ sRev < Max2(cur.metaRev, cur.confirmedRev)
-      displaced == cur.owner # NONE /\ cur.session # NONE /\ (cur.owner # u \/ cur.session # s)
-      baseDisk ==
-        IF displaced THEN
-          FinalizeState(cur, cur.owner, cur.session, IF cur.owner # u THEN "signed-out" ELSE "left", FALSE)
-        ELSE cur
+  LET isRollback ==
+        cur.owner = u /\ cur.session = s /\
+        (sRev < Max2(cur.metaRev, cur.confirmedRev) \/ sGen < cur.membershipGen)
+      baseDisk == DisplacedSnapshotBase(cur, u, s)
       preservedOb ==
         IF baseDisk.owner = u /\ baseDisk.session = s THEN
           FilterOutbox(baseDisk.outbox, LAMBDA e :
@@ -1486,7 +1555,9 @@ ResolveConflictReapply(d) ==
               intent == [
                 opId |-> "o4", device |-> d, owner |-> c.owner,
                 session |-> c.session, opType |-> "editDrop", drop |-> c.drop,
-                fields |-> c.patchFields, vals |-> c.vals, recoverable |-> TRUE
+                fields |-> c.patchFields, vals |-> c.vals, recoverable |-> TRUE,
+                seq |-> Cardinality({x \in submitted : x.owner = c.owner /\ x.session = c.session /\ x.drop = c.drop}) + 1,
+                reapplyOf |-> c.id
               ]
           IN /\ dr.exists /\ ~dr.deleted
              /\ disk' = [disk EXCEPT
@@ -1509,7 +1580,13 @@ ResolveConflictKeepLatest(d) ==
   /\ auth[d].user # NONE
   /\ \E c \in VisibleConflicts(d) :
        /\ disk' = [disk EXCEPT ![d].conflicts = @ \ {c}]
-       /\ dismissed' = dismissed \cup {c.id}
+       /\ dismissed' = dismissed \cup {[
+            id |-> c.id,
+            owner |-> c.owner,
+            session |-> c.session,
+            drop |-> c.drop,
+            fields |-> c.patchFields
+          ]}
        /\ UNCHANGED <<
             scenario, srv, members, drops, opLog, opReceipts,
             auth, inflight, delayedHead, endingResumable, uploads,
@@ -1924,6 +2001,20 @@ NoCrossAccountLeak ==
        /\ \A c \in VisibleConflicts(d) : c.owner = auth[d].user
        /\ \A r \in VisibleRecovery(d) : r.owner = auth[d].user
        /\ \A a \in VisibleArchives(d) : a.owner = auth[d].user
+       /\ \A i \in 1..Len(disk[d].outbox) :
+            \E e \in submitted :
+              e.opId = disk[d].outbox[i].opId /\
+              e.owner = disk[d].outbox[i].owner /\
+              e.session = disk[d].outbox[i].session
+       /\ \A c \in disk[d].conflicts :
+            \E e \in submitted :
+              e.opId = c.id /\ e.owner = c.owner /\ e.session = c.session
+       /\ \A r \in disk[d].recovery :
+            \E e \in submitted :
+              e.opId = r.id /\ e.owner = r.owner /\ e.session = r.session
+       /\ \A a \in disk[d].archives :
+            members[a.session][a.owner].status # "absent" /\
+            members[a.session][a.owner].gen >= 1
   /\ \A up \in uploads : up.actor = up.archiveOwner
 
 RemovedCannotWriteOrRejoin ==
