@@ -3,6 +3,7 @@ import {
   dayOf,
   findDrop,
   gearName,
+  isGuestArchiveTripId,
   isInWater,
   labelChoice,
   sameDrop,
@@ -362,8 +363,17 @@ export class GearSheetSession {
     return this.busy && this.#current?.action === 'save';
   }
 
+  get readOnly() {
+    const subject = this.#subject;
+    return subject !== null && isGuestArchiveTripId(subject.trip.id);
+  }
+
   get fieldsLocked() {
-    return this.writing || (this.busy && this.#current?.action === 'close');
+    return (
+      this.readOnly ||
+      this.writing ||
+      (this.busy && this.#current?.action === 'close')
+    );
   }
 
   get repeatBlocked() {
@@ -481,6 +491,7 @@ export class GearSheetSession {
 
   labelLocked(swapId: string | null = null) {
     return (
+      this.readOnly ||
       this.#remoteDeleted ||
       this.busy ||
       this.dirty ||
@@ -508,7 +519,7 @@ export class GearSheetSession {
   }
 
   save() {
-    if (this.#remoteDeleted) {
+    if (this.#remoteDeleted || this.readOnly) {
       this.close();
       return;
     }
@@ -599,6 +610,7 @@ export class GearSheetSession {
   }
 
   deleteDrop() {
+    if (this.readOnly) return;
     this.#closeAfter('delete', this.#commands.remove);
   }
 

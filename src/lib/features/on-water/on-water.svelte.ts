@@ -233,6 +233,10 @@ export class OnWater {
     return this.#book.shared;
   }
 
+  peekGuestSummary() {
+    return resultOf(this.#book.shared.peekGuestSummary());
+  }
+
   get sharedHost(): SharedOnWaterHost {
     return {
       trip: () => this.trip,

@@ -361,12 +361,33 @@ export type RelayContextHandle = {
   readonly setOAuthUser: (email: string) => void;
   readonly activeUserId: () => string | null;
   readonly bindSocket: (ws: RelaySocket) => void;
+  readonly clerkRequests: () => readonly string[];
 };
 
 export type AttachOptions = {
   readonly initialSignedIn?: string;
   readonly routeTiles?: boolean;
   readonly routeWebSocket?: boolean;
+  readonly blockClerk?: boolean;
+};
+
+export type SoloUploadItem = {
+  readonly tripId: string;
+  readonly expectedRevision: number | null;
+  readonly deleted: boolean;
+  readonly payload: unknown;
+};
+
+export type SoloUploadRecord = {
+  readonly actorUserId: string;
+  readonly batchId: string | null;
+  readonly tripIds: readonly string[];
+  readonly items: readonly SoloUploadItem[];
+};
+
+export type HeldMutation = {
+  readonly waitReached: Promise<{ readonly args: Record<string, unknown> }>;
+  readonly release: () => void;
 };
 
 const makeClerkSession = (user: RelayUser) => {
@@ -456,12 +477,67 @@ export const openPage = async (
   return page;
 };
 
+const decodeBearerSub = (header: string | undefined): string | null => {
+  if (!header || !header.startsWith('Bearer ')) return null;
+  return decodeJwtSub(header.slice('Bearer '.length).trim());
+};
+
+const parseSoloPushBody = (
+  raw: unknown
+): {
+  readonly batchId: string | null;
+  readonly items: readonly SoloUploadItem[];
+} => {
+  if (raw === null || typeof raw !== 'object') {
+    return { batchId: null, items: [] };
+  }
+  const body = raw as { readonly args?: unknown };
+  const first: unknown = Array.isArray(body.args)
+    ? (body.args as readonly unknown[])[0]
+    : body.args;
+  if (first === null || typeof first !== 'object') {
+    return { batchId: null, items: [] };
+  }
+  const arg = first as {
+    readonly batchId?: unknown;
+    readonly items?: unknown;
+  };
+  const batchId = typeof arg.batchId === 'string' ? arg.batchId : null;
+  if (!Array.isArray(arg.items)) return { batchId, items: [] };
+  const items: SoloUploadItem[] = [];
+  for (const item of arg.items) {
+    if (item === null || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.tripId !== 'string') continue;
+    items.push({
+      tripId: rec.tripId,
+      expectedRevision:
+        typeof rec.expectedRevision === 'number' ? rec.expectedRevision : null,
+      deleted: rec.deleted === true,
+      payload: rec.payload ?? null
+    });
+  }
+  return { batchId, items };
+};
+
 export const createConvexRelay = () => {
   const store = createFakeDb();
   const emails = new Map<string, string>();
   const conns = new Set<WsConn>();
+  const capturedSoloUploads: SoloUploadRecord[] = [];
+  const blockedCatchUpSessions = new Set<string>();
+  const heldMutations = new Map<
+    string,
+    {
+      readonly reached: (info: {
+        readonly args: Record<string, unknown>;
+      }) => void;
+      readonly gate: Promise<undefined>;
+    }[]
+  >();
   let globalTs = 1;
   let soloRevision = 0;
+  let wsAuthCount = 0;
   let chain: Promise<void> = Promise.resolve();
 
   const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
@@ -494,6 +570,15 @@ export const createConvexRelay = () => {
   ): Promise<
     { ok: true; value: JSONValue; json: string } | { ok: false; error: string }
   > => {
+    const sessionId =
+      typeof entry.args.sessionId === 'string' ? entry.args.sessionId : null;
+    if (
+      entry.udfPath === 'shared:pullOps' &&
+      sessionId !== null &&
+      blockedCatchUpSessions.has(sessionId)
+    ) {
+      return { ok: false, error: 'Catch-up blocked by relay' };
+    }
     const fn = QUERIES.get(entry.udfPath);
     if (!fn) {
       return { ok: false, error: `Unknown query ${entry.udfPath}` };
@@ -513,6 +598,16 @@ export const createConvexRelay = () => {
   ): Promise<QueryMod[]> => {
     const mods: QueryMod[] = [];
     for (const entry of conn.queries.values()) {
+      const sessionId =
+        typeof entry.args.sessionId === 'string' ? entry.args.sessionId : null;
+      if (
+        !forceAll &&
+        entry.udfPath === 'shared:watchHead' &&
+        sessionId !== null &&
+        blockedCatchUpSessions.has(sessionId)
+      ) {
+        continue;
+      }
       const evaluated = await evaluateQuery(conn.userId, entry);
       if (!evaluated.ok) {
         mods.push({
@@ -563,6 +658,7 @@ export const createConvexRelay = () => {
     conn: WsConn,
     msg: Extract<WireClientMessage, { type: 'Authenticate' }>
   ) => {
+    wsAuthCount += 1;
     conn.userId =
       msg.tokenType === 'User' && msg.value ? decodeJwtSub(msg.value) : null;
     globalTs += 1;
@@ -681,12 +777,8 @@ export const createConvexRelay = () => {
     await broadcastTransition(commitTs, conn);
   };
 
-  const processMessage = async (conn: WsConn, raw: string | Buffer) => {
+  const processMessage = async (conn: WsConn, msg: WireClientMessage) => {
     if (conn.closed || conn.slot.offline) return;
-    const text = typeof raw === 'string' ? raw : raw.toString('utf8');
-    const parsed = Result.try(() => JSON.parse(text) as WireClientMessage);
-    if (Result.isFailure(parsed)) return;
-    const msg = parsed.success;
     if (msg.type === 'Connect' || msg.type === 'Event') return;
     if (msg.type === 'Authenticate') {
       await handleAuthenticate(conn, msg);
@@ -697,6 +789,24 @@ export const createConvexRelay = () => {
       return;
     }
     await handleMutation(conn, msg);
+  };
+
+  const dispatchMessage = async (conn: WsConn, raw: string | Buffer) => {
+    if (conn.closed || conn.slot.offline) return;
+    const text = typeof raw === 'string' ? raw : raw.toString('utf8');
+    const parsed = Result.try(() => JSON.parse(text) as WireClientMessage);
+    if (Result.isFailure(parsed)) return;
+    const msg = parsed.success;
+    if (msg.type === 'Mutation') {
+      const path = canonicalPath(msg.udfPath);
+      const queue = heldMutations.get(path);
+      const waiter = queue?.shift();
+      if (waiter) {
+        waiter.reached({ args: decodeFirstArg(msg.args) });
+        await waiter.gate;
+      }
+    }
+    await enqueue(() => processMessage(conn, msg));
   };
 
   const bindSocket = (slot: ContextSlot, ws: RelaySocket) => {
@@ -715,7 +825,7 @@ export const createConvexRelay = () => {
     conns.add(conn);
     slot.conns.add(conn);
     ws.onMessage((raw) => {
-      void enqueue(() => processMessage(conn, raw));
+      void dispatchMessage(conn, raw);
     });
     ws.onClose(() => {
       conn.closed = true;
@@ -755,6 +865,7 @@ export const createConvexRelay = () => {
     let callback = '';
     let prepared = false;
     const browserId = `db_${firstUser?.userId ?? 'crew'}`;
+    const seenClerkRequests: string[] = [];
 
     if (options.routeTiles !== false) {
       await context.route(OPEN_FREE_MAP, serveTileRoute);
@@ -808,7 +919,10 @@ export const createConvexRelay = () => {
       }
 
       if (url.origin === CONVEX_ORIGIN && path === '/api/query') {
-        if (!activeSession) return json({ status: 'error' }, 401);
+        const actorUserId = decodeBearerSub(request.headers()['authorization']);
+        if (!activeSession || actorUserId === null) {
+          return json({ status: 'error' }, 401);
+        }
         return json({
           status: 'success',
           value: { kind: 'ok', changes: [], cursor: 0, hasMore: false }
@@ -816,16 +930,22 @@ export const createConvexRelay = () => {
       }
 
       if (url.origin === CONVEX_ORIGIN && path === '/api/mutation') {
-        if (!activeSession) return json({ status: 'error' }, 401);
-        const body = request.postDataJSON() as {
-          args?: [{ items?: { tripId: string }[] }];
-        };
-        const items = body.args?.[0]?.items ?? [];
+        const actorUserId = decodeBearerSub(request.headers()['authorization']);
+        if (!activeSession || actorUserId === null) {
+          return json({ status: 'error' }, 401);
+        }
+        const parsed = parseSoloPushBody(request.postDataJSON());
+        capturedSoloUploads.push({
+          actorUserId,
+          batchId: parsed.batchId,
+          tripIds: parsed.items.map((item) => item.tripId),
+          items: parsed.items
+        });
         return json({
           status: 'success',
           value: {
             kind: 'ok',
-            results: items.map(({ tripId }) => ({
+            results: parsed.items.map(({ tripId }) => ({
               status: 'ok',
               tripId,
               serverRevision: (soloRevision += 1)
@@ -835,6 +955,8 @@ export const createConvexRelay = () => {
       }
 
       if (url.hostname !== CLERK_HOST) return route.abort();
+      seenClerkRequests.push(request.url());
+      if (options.blockClerk === true) return route.abort('blockedbyclient');
       if (path === '/v1/dev_browser') return json({ id: browserId });
       if (url.searchParams.get('__clerk_db_jwt') !== browserId) {
         return route.abort();
@@ -958,8 +1080,30 @@ export const createConvexRelay = () => {
       activeUserId: () => slot.activeUser?.userId ?? null,
       bindSocket: (ws: RelaySocket) => {
         bindSocket(slot, ws);
+      },
+      clerkRequests: () => [...seenClerkRequests]
+    };
+  };
+
+  const holdNextMutation = (udfPath: string): HeldMutation => {
+    const reached = Promise.withResolvers<{
+      readonly args: Record<string, unknown>;
+    }>();
+    const gate = Promise.withResolvers<undefined>();
+    const list = heldMutations.get(udfPath) ?? [];
+    list.push({ reached: reached.resolve, gate: gate.promise });
+    heldMutations.set(udfPath, list);
+    return {
+      waitReached: reached.promise,
+      release: () => {
+        gate.resolve(undefined);
       }
     };
+  };
+
+  const setCatchUpBlocked = (sessionId: string, blocked: boolean) => {
+    if (blocked) blockedCatchUpSessions.add(sessionId);
+    else blockedCatchUpSessions.delete(sessionId);
   };
 
   const runMutation = <T = unknown>(
@@ -991,6 +1135,10 @@ export const createConvexRelay = () => {
     attachContext,
     runMutation,
     runQuery,
+    holdNextMutation,
+    setCatchUpBlocked,
+    soloUploads: (): readonly SoloUploadRecord[] => [...capturedSoloUploads],
+    wsAuthenticateCount: () => wsAuthCount,
     connectionCount: () => conns.size,
     rowsOf: (table: string) => store.rowsOf(table)
   };

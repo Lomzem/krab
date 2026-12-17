@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Result } from 'effect';
   import { Button } from '@ui-sdk/svelte/button';
   import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
   import { elementRef } from '#lib/shared/element-ref.js';
@@ -101,7 +102,7 @@
   let destroyed = false;
 
   const ensureShared = (): Promise<SharedSessionController | null> => {
-    if (!cloud.configured) return Promise.resolve(null);
+    if (!cloud.canJoin) return Promise.resolve(null);
     if (shared !== null) return Promise.resolve(shared);
     sharedLoading ??= Promise.all([
       loadSharedController(),
@@ -143,6 +144,20 @@
       });
     return sharedLoading;
   };
+  const unsubSignInBarrier = cloud.onBeforeSignIn(async (userId) => {
+    const summary = await water.peekGuestSummary();
+    if (Result.isFailure(summary)) {
+      return Promise.reject(new Error('guest-summary-read-failed'));
+    }
+    if (!summary.success.hasGuestWork) return;
+    const controller = shared ?? (await ensureShared());
+    if (!controller) {
+      return Promise.reject(new Error('shared-controller-unavailable'));
+    }
+    await controller.displaceGuestForSignIn(userId);
+    water.clearNotice();
+    endedTripId = null;
+  });
   water.observeQueued((pending) => {
     cloud.wrote(pending);
   });
@@ -258,7 +273,7 @@
   let crewOpen = $state(false);
   let joinOpen = $state(
     initialPendingJoin !== null &&
-      cloud.configured &&
+      cloud.canJoin &&
       cloud.returningProvider === null
   );
   let shareConfirmOpen = $state(false);
@@ -459,13 +474,36 @@
       clearTimeout(prefetchTimer);
       disconnectShared?.();
       disconnectShared = null;
+      unsubSignInBarrier();
       disconnectCloud();
     };
   });
 
+  let guestBootChecked = false;
   $effect(() => {
     if (
-      cloud.configured &&
+      !cloud.canJoin ||
+      shared !== null ||
+      cloud.hasPendingAccountBoot ||
+      guestBootChecked
+    ) {
+      return;
+    }
+    guestBootChecked = true;
+    void water.peekGuestSummary().then((summary) => {
+      if (destroyed || shared !== null || cloud.hasPendingAccountBoot) return;
+      if (
+        Result.isSuccess(summary) &&
+        (summary.success.hasGuestWork || summary.success.hasGuestRecovery)
+      ) {
+        void ensureShared();
+      }
+    });
+  });
+
+  $effect(() => {
+    if (
+      cloud.canJoin &&
       shared === null &&
       (initialPendingJoin !== null ||
         cloud.rememberedUserId !== null ||
@@ -488,14 +526,42 @@
     if (shared && !shared.active && crewOpen) crewOpen = false;
   });
 
-  let previousOwner: string | null = null;
+  const activePrincipalKey = $derived.by((): string | null => {
+    const account = cloud.userId ?? cloud.rememberedUserId;
+    if (account !== null) return `account:${account}`;
+    const principal = shared?.activePrincipal ?? null;
+    if (principal === null) return null;
+    return principal.kind === 'account'
+      ? `account:${principal.userId}`
+      : `guest:${principal.guestId}`;
+  });
+
+  let previousPrincipal: string | null = null;
+  let lastNonNullPrincipal: string | null = null;
   $effect(() => {
-    const currentOwner = cloud.userId ?? cloud.rememberedUserId;
-    if (previousOwner !== null && previousOwner !== currentOwner) {
+    const current = activePrincipalKey;
+    const fencing = cloud.fencing;
+    if (previousPrincipal === current) return;
+    const accountSignedOut =
+      previousPrincipal !== null &&
+      previousPrincipal.startsWith('account:') &&
+      current === null;
+    const guestDisplaced =
+      previousPrincipal !== null &&
+      previousPrincipal.startsWith('guest:') &&
+      current === null &&
+      fencing;
+    const crossPrincipalSwitch =
+      current !== null &&
+      lastNonNullPrincipal !== null &&
+      lastNonNullPrincipal !== current;
+    if (accountSignedOut || guestDisplaced || crossPrincipalSwitch) {
       water.clearNotice();
       endedTripId = null;
     }
-    previousOwner = currentOwner;
+    previousPrincipal = current;
+    if (current !== null) lastNonNullPrincipal = current;
+    else if (accountSignedOut || guestDisplaced) lastNonNullPrincipal = null;
   });
 
   $effect(() => {
@@ -706,7 +772,7 @@
   };
 
   const requestShareTrip = () => {
-    if (!cloud.configured || shareBusy) return;
+    if (!cloud.canShare || shareBusy) return;
     if (!cloud.verified) {
       pendingIntent = 'share';
       accountOpen = true;
@@ -725,8 +791,9 @@
   };
 
   const requestJoinTrip = () => {
-    if (!cloud.configured) return;
-    if (!cloud.verified) {
+    if (!cloud.canJoin) return;
+    if (!cloud.verified && !cloud.guestEligible) {
+      if (!cloud.canShare) return;
       pendingIntent = 'join';
       accountOpen = true;
       return;
@@ -1112,7 +1179,9 @@
           attachEndButton={elementRef<HTMLButtonElement>((element) => {
             endButton = element;
           })}
-          cloudConfigured={cloud.configured}
+          canShare={cloud.canShare}
+          canJoin={cloud.canJoin &&
+            (cloud.status.kind === 'signed-in' || cloud.guestEligible)}
           sharedActive={shared?.active ?? false}
           isHost={shared?.session?.role !== 'member'}
           crewCount={shared?.session?.memberCount ?? 0}

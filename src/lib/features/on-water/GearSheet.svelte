@@ -290,7 +290,7 @@
         {direction}
       />
     {/key}
-    {#if !undoAction}
+    {#if !undoAction && !session.readOnly}
       <UiButton
         variant="destructive-ghost"
         size="compact"

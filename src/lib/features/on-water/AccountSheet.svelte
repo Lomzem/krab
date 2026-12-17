@@ -25,6 +25,10 @@
   const RETRY_SIGN_OUT_ID = 'retry-sign-out';
 
   type Busy = 'check' | 'send' | 'verify' | Provider | 'sign-out' | null;
+  type PendingSignIn =
+    | { readonly kind: 'social'; readonly provider: Provider }
+    | { readonly kind: 'send' }
+    | { readonly kind: 'check' };
   type Problem =
     | AuthProblem
     | 'check-failed'
@@ -86,8 +90,14 @@
   let problem = $state<Problem | 'no-session' | null>(null);
   let signOutConfirm = $state(false);
   let signOutButton = $state<HTMLButtonElement>();
+  let pendingSignIn = $state.raw<PendingSignIn | null>(null);
+  let signInOpener: HTMLElement | null = null;
 
   const status = $derived<CloudStatus>(cloud.status);
+  const activeGuest = $derived(Boolean(shared?.active && shared.isGuest));
+  const showSharedSignedOut = $derived(
+    cloud.sharedConfigured && !cloud.expired
+  );
   const codeReady = $derived(/^\d{6}$/.test(code));
   const emailInvalid = $derived(problem === 'email' || problem === 'no-email');
   const codeInvalid = $derived(
@@ -110,11 +120,19 @@
     if (!open) {
       code = '';
       problem = null;
+      pendingSignIn = null;
       return;
     }
     untrack(() => {
       cloud.openAccount();
+      if (shared && shared.pendingRevocationCount > 0) {
+        void shared.drainPendingRevocations();
+      }
     });
+  });
+
+  $effect(() => {
+    if (!activeGuest) pendingSignIn = null;
   });
 
   $effect.pre(() => {
@@ -205,6 +223,43 @@
     else await focus(problem ? CODE_ID : SYNC_NOW_ID);
   };
 
+  const runSignIn = (action: PendingSignIn) => {
+    if (action.kind === 'social') {
+      void social(action.provider);
+      return;
+    }
+    if (action.kind === 'send') {
+      void send();
+      return;
+    }
+    if (busy) return;
+    busy = 'check';
+    cloud.openAccount(true);
+  };
+
+  const requestSignIn = (
+    action: PendingSignIn,
+    opener?: HTMLElement | null
+  ) => {
+    if (busy) return;
+    if (activeGuest) {
+      signInOpener =
+        opener ??
+        (document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null);
+      pendingSignIn = action;
+      return;
+    }
+    runSignIn(action);
+  };
+
+  const confirmGuestSignIn = () => {
+    const action = pendingSignIn;
+    pendingSignIn = null;
+    if (action) runSignIn(action);
+  };
+
   const submit = (event: SubmitEvent & { currentTarget: HTMLFormElement }) => {
     event.preventDefault();
     if (busy) return;
@@ -214,7 +269,10 @@
       problem = email.trim() ? 'email' : 'no-email';
       void focus(EMAIL_ID);
     } else {
-      void send();
+      requestSignIn(
+        { kind: 'send' },
+        event.submitter instanceof HTMLElement ? event.submitter : null
+      );
     }
   };
 
@@ -258,6 +316,9 @@
 
   {#if status.kind === 'unconfigured'}
     <p class="text-base text-muted-foreground">Cloud sync unavailable</p>
+    {#if showSharedSignedOut}
+      {@render sharedSection(false)}
+    {/if}
   {:else if signingOut}
     {#if busy === 'sign-out'}
       <p role="status">Signing out</p>
@@ -301,59 +362,8 @@
         </dd>
       </div>
     </dl>
-    {#if cloud.configured}
-      <div class="mt-4 grid gap-3 border-t border-border pt-4">
-        <p class="text-base font-semibold">Shared trip</p>
-        {#if shared?.active && shared.session}
-          <UiButton
-            size="compact"
-            variant="outline"
-            aria-haspopup="dialog"
-            onclick={() => {
-              onclose();
-              oncrew?.();
-            }}>Crew {shared.session.memberCount}</UiButton
-          >
-        {:else}
-          <div class="flex flex-wrap gap-2">
-            <UiButton
-              size="compact"
-              variant="outline"
-              class="flex-1"
-              aria-haspopup="dialog"
-              onclick={() => {
-                onclose();
-                onshare?.();
-              }}>Share trip</UiButton
-            >
-            <UiButton
-              size="compact"
-              variant="outline"
-              class="flex-1"
-              aria-haspopup="dialog"
-              onclick={() => {
-                onclose();
-                onjoin?.();
-              }}>Join trip</UiButton
-            >
-          </div>
-        {/if}
-        {#if shared && shared.recovery.length > 0}
-          <div
-            role="status"
-            class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-secondary p-3"
-          >
-            <p class="font-semibold text-destructive">
-              Unsent edits · {shared.recovery.length}
-            </p>
-            <UiButton
-              size="compact"
-              variant="outline"
-              onclick={() => void shared.dismissRecovery()}>Dismiss</UiButton
-            >
-          </div>
-        {/if}
-      </div>
+    {#if cloud.sharedConfigured}
+      {@render sharedSection(true)}
     {/if}
   {:else if cloud.checking}
     <p role="status">Checking account</p>
@@ -376,7 +386,14 @@
                   PRESS
                 ]}
                 aria-disabled={busy !== null}
-                onclick={() => void social(provider)}
+                onclick={(event: MouseEvent) => {
+                  requestSignIn(
+                    { kind: 'social', provider },
+                    event.currentTarget instanceof HTMLElement
+                      ? event.currentTarget
+                      : null
+                  );
+                }}
               >
                 <img
                   src={SIGN_IN[provider].mark}
@@ -495,14 +512,22 @@
             PRESS
           ]}
           aria-disabled={busy !== null}
-          onclick={() => {
-            if (busy) return;
-            busy = 'check';
-            cloud.openAccount(true);
+          onclick={(event: MouseEvent) => {
+            requestSignIn(
+              { kind: 'check' },
+              event.currentTarget instanceof HTMLElement
+                ? event.currentTarget
+                : null
+            );
           }}>Check existing session</Button
         >
       {/if}
     </form>
+    {#if !destination && showSharedSignedOut}
+      <div class="mx-auto max-w-md">
+        {@render sharedSection(false)}
+      </div>
+    {/if}
   {/if}
   <Confirm
     open={signOutConfirm}
@@ -517,7 +542,86 @@
   >
     <p>Pending edits stay unsent</p>
   </Confirm>
+  <Confirm
+    open={pendingSignIn !== null}
+    title="Leave shared trip?"
+    keep="Stay in trip"
+    go="Leave trip"
+    onkeep={() => {
+      pendingSignIn = null;
+    }}
+    ongo={confirmGuestSignIn}
+    returnFocus={() => (signInOpener?.isConnected ? signInOpener : null)}
+  >
+    <p>Trip kept in Past trips</p>
+  </Confirm>
 </Sheet>
+
+{#snippet sharedSection(allowShare: boolean)}
+  {@const showCrew = Boolean(shared?.active && shared.session)}
+  {@const showShare = !showCrew && allowShare && cloud.canShare}
+  {@const showJoin =
+    !showCrew && cloud.canJoin && (allowShare || cloud.guestEligible)}
+  {@const showRecovery = Boolean(shared && shared.recovery.length > 0)}
+  {#if showCrew || showShare || showJoin || showRecovery}
+    <div class="mt-4 grid gap-3 border-t border-border pt-4">
+      <p class="text-base font-semibold">Shared trip</p>
+      {#if showCrew && shared?.session}
+        <UiButton
+          size="compact"
+          variant="outline"
+          aria-haspopup="dialog"
+          onclick={() => {
+            onclose();
+            oncrew?.();
+          }}>Crew {shared.session.memberCount}</UiButton
+        >
+      {:else if showShare || showJoin}
+        <div class="flex flex-wrap gap-2">
+          {#if showShare}
+            <UiButton
+              size="compact"
+              variant="outline"
+              class="flex-1"
+              aria-haspopup="dialog"
+              onclick={() => {
+                onclose();
+                onshare?.();
+              }}>Share trip</UiButton
+            >
+          {/if}
+          {#if showJoin}
+            <UiButton
+              size="compact"
+              variant="outline"
+              class="flex-1"
+              aria-haspopup="dialog"
+              onclick={() => {
+                onclose();
+                onjoin?.();
+              }}>Join trip</UiButton
+            >
+          {/if}
+        </div>
+      {/if}
+      {#if showRecovery && shared}
+        <div
+          role="status"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-secondary p-3"
+        >
+          <p class="font-semibold text-destructive">
+            Unsent edits · {shared.recovery.length}
+          </p>
+          <UiButton
+            size="compact"
+            variant="outline"
+            onclick={() => void shared.dismissRecovery()}>Dismiss</UiButton
+          >
+        </div>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 
 {#snippet actions()}
   {#if status.kind === 'signed-in'}
