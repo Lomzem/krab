@@ -165,14 +165,18 @@ it('offers collected labels only for later drops and identifies the exact in-wat
   const { session } = sessionWith({ trips: () => [namedTrip] });
   const roster = [
     { code: 'RED', kind: 'pot' },
+    { code: 'Pot 10', kind: 'pot' },
     { code: 'Johnny', kind: 'pot' },
+    { code: 'Pot 2', kind: 'pot' },
     { code: 'blue', kind: 'pot' },
     { code: 'New', kind: 'pot' }
   ] as const;
   session.show(origin('d2'));
   expect(session.labelChoices(roster)).toEqual([
     { code: 'blue', swapId: 'd3' },
-    { code: 'New', swapId: null }
+    { code: 'New', swapId: null },
+    { code: 'Pot 2', swapId: null },
+    { code: 'Pot 10', swapId: null }
   ]);
   session.show(origin('d3'));
   expect(session.labelChoices(roster)).toContainEqual({

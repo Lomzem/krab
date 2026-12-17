@@ -43,7 +43,6 @@ export type SharedOnWaterHost = {
   readonly positions: PositionSource;
   readonly roster: GearRoster;
   readonly next: NextDrop;
-  readonly bumpLocalTick: () => void;
   readonly trackSaving: <T>(ids: string[], run: () => Promise<T>) => Promise<T>;
   readonly setEnding: (value: boolean) => void;
   readonly clearUnsaved: () => void;
@@ -218,14 +217,12 @@ export const createSharedOnWaterActions = (
     opId?: string
   ): Promise<Result.Result<string, 'not-active' | 'storage'>> => {
     if (!shared.active) return Result.fail('not-active');
-    host.bumpLocalTick();
-    const res = await shared.enqueueSharedOp(op, opId);
-    if (Result.isSuccess(res)) host.bumpLocalTick();
-    return res;
+    return shared.enqueueSharedOp(op, opId);
   };
 
   host.roster.setSharedBridge({
     active: () => shared.active,
+    revOf: (gearId) => shared.confirmed?.gear[gearId]?.rev,
     upsert: async (entries) => {
       for (const entry of entries) {
         const res = await enqueue({
@@ -238,14 +235,14 @@ export const createSharedOnWaterActions = (
       }
       return true;
     },
-    rename: async (gearId, code, kind) => {
-      const expectedRev = shared.confirmed?.gear[gearId]?.rev;
+    rename: async (gearId, code, kind, expectedRev) => {
+      const rev = expectedRev ?? shared.confirmed?.gear[gearId]?.rev;
       const res = await enqueue({
         type: 'renameRosterGear',
         gearId,
         code,
         kind,
-        ...(expectedRev !== undefined ? { expectedRev } : {})
+        ...(rev !== undefined ? { expectedRev: rev } : {})
       });
       return Result.isSuccess(res);
     },

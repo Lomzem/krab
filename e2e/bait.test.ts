@@ -1,5 +1,12 @@
 import type { Page } from '@playwright/test';
-import { expect, storedBaits, tapsDuring, test, toastOf } from './fixtures';
+import {
+  expect,
+  positionReady,
+  storedBaits,
+  tapsDuring,
+  test,
+  toastOf
+} from './fixtures';
 
 const tab = (page: Page, name: string) =>
   page.getByRole('tab', { name, exact: true });
@@ -17,7 +24,7 @@ const dropPot = async (page: Page, name: string) => {
 const start = async (page: Page) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 };
 
 test('typed bait saves directly, stays out of suggestions after discard and takes one tap to reuse across trips', async ({

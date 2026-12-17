@@ -63,13 +63,6 @@
   </span>
 {/snippet}
 
-{#snippet findingSpinner()}
-  <span
-    class="size-3.5 flex-none animate-spin rounded-full border-2 border-primary-ink border-t-transparent motion-reduce:animate-none"
-    aria-hidden="true"
-  ></span>
-{/snippet}
-
 {#snippet locationOff()}
   <section
     class="flex min-h-14 w-full items-center gap-2.5 py-1 pr-2 pl-4"
@@ -131,12 +124,7 @@
           >
         {/if}
       </span>
-      {#if status?.kind === 'finding'}
-        <span class={LINE_2}>
-          {@render findingSpinner()}
-          Finding position
-        </span>
-      {:else if rough}
+      {#if rough}
         {#if selected}<span class={LINE_2} aria-hidden="true">Selected</span
           >{/if}
         {@render roughLine()}
@@ -204,34 +192,17 @@
   {:else}
     {@render locationOff()}
   {/if}
-{:else if screen === 'gear'}
-  {#if status?.kind === 'finding'}
-    <p
-      class="flex min-h-14 w-full items-center gap-2 px-4 py-1 text-sm text-muted-foreground"
-    >
-      {@render findingSpinner()}
-      Finding position
+{:else if screen === 'map'}
+  {#if target && (direction || selected)}
+    {@render targetRow(target)}
+  {:else}
+    <p class="flex min-h-14 w-full flex-col justify-center px-4 py-1">
+      {#if count}
+        <span class="text-base font-medium text-muted-foreground">{count}</span>
+      {/if}
+      {#if rough}
+        {@render roughLine()}
+      {/if}
     </p>
   {/if}
-{:else if status?.kind === 'finding' && !selected}
-  <p class="flex min-h-14 w-full flex-col justify-center px-4 py-1">
-    {#if count}
-      <span class={LINE_1}>{count}</span>
-    {/if}
-    <span class={LINE_2}>
-      {@render findingSpinner()}
-      Finding position
-    </span>
-  </p>
-{:else if target && (direction || selected)}
-  {@render targetRow(target)}
-{:else}
-  <p class="flex min-h-14 w-full flex-col justify-center px-4 py-1">
-    {#if count}
-      <span class="text-base font-medium text-muted-foreground">{count}</span>
-    {/if}
-    {#if rough}
-      {@render roughLine()}
-    {/if}
-  </p>
 {/if}

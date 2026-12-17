@@ -1,5 +1,11 @@
 import type { BrowserContext, Page, Route } from '@playwright/test';
-import { expect, test as base, toastOf, workerReady } from './fixtures';
+import {
+  expect,
+  positionReady,
+  test as base,
+  toastOf,
+  workerReady
+} from './fixtures';
 
 type SessionConflict = 'none' | 'matching-id' | 'missing-id' | 'unresolved';
 const test = base.extend<{ sessionConflict: SessionConflict }>({
@@ -224,6 +230,8 @@ const expectCrew = async (page: Page) => {
   await expect(dialog).toContainText(email);
   await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeVisible();
   await expect(dialog.getByRole('status')).toHaveText('Synced');
+  await expect(dialog).toContainText('Saved locally');
+  await expect(dialog).not.toContainText('Backed up');
   await expect(dialog).not.toContainText('On this phone only');
 };
 const signInByEmail = async (page: Page) => {
@@ -480,7 +488,7 @@ test.describe('offline relaunch', () => {
     await signInByEmail(page);
     await close(page);
     await page.getByRole('button', { name: 'Turn on location' }).click();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await page.reload();
@@ -524,6 +532,8 @@ test.describe('offline relaunch', () => {
     await open(relaunched);
     await expect(account(relaunched)).toContainText(email);
     await expect(account(relaunched).getByRole('status')).toHaveText('Offline');
+    await expect(account(relaunched)).toContainText('Saved locally');
+    await expect(account(relaunched)).not.toContainText('Backed up');
     const after = await syncState(relaunched);
     expect(after).toMatchObject({
       owner: before.owner,

@@ -273,7 +273,7 @@
   {@attach showing && row ? coverRow(row) : undefined}
 >
   <Toast
-    class="pointer-events-auto relative flex min-w-0 items-center gap-1.5 bg-inverse py-1.5 pr-2 pl-4 text-inverse-foreground transition-[opacity,translate] duration-(--motion-receipt-in) ease-out data-starting-style:translate-y-1 data-starting-style:opacity-0 {FOCUS}"
+    class="pointer-events-auto relative flex min-w-0 items-center gap-1.5 bg-inverse py-1.5 pr-2 pl-4 text-inverse-foreground transition-[opacity,translate] duration-(--motion-receipt-in) ease-[cubic-bezier(0.16,1,0.3,1)] data-starting-style:translate-y-1 data-starting-style:opacity-0 {FOCUS}"
     {@attach (element: HTMLElement) => {
       item = element;
       return () => {

@@ -57,7 +57,6 @@ export type ActionTargets = {
   cancelPosition: ClickTarget | null;
   undoButton: ClickTarget | null;
   crewButton: ClickTarget | null;
-  showUpdates: ClickTarget | null;
   endTrip: ClickTarget | null;
   dismissRecovery: ClickTarget | null;
   inWaterRows: ClickTarget[];
@@ -137,7 +136,6 @@ export type UiSnapshot = {
   inWaterRowTexts: string[];
   inWaterRowBaitValues: string[];
   duplicateActiveGearNames: string[];
-  hasShowUpdates: boolean;
   inWaterRowCount: number;
   collectedRowCount: number;
   pastTripListCount: number;
@@ -1019,9 +1017,6 @@ export const ui = extract((state: State): UiSnapshot => {
     inWaterRowTexts: gearList.inWaterRowTexts,
     inWaterRowBaitValues: gearList.inWaterRowBaitValues,
     duplicateActiveGearNames: gearList.duplicates,
-    hasShowUpdates:
-      main !== null &&
-      findButton(main, doc, win, (l) => l === 'Show updates') !== null,
     inWaterRowCount: gearList.inWaterCount,
     collectedRowCount: gearList.collectedCount,
     pastTripListCount: pastTrips.listCount,
@@ -1058,9 +1053,6 @@ export const ui = extract((state: State): UiSnapshot => {
       cancelPosition: findTarget(doc, doc, win, (l) => l === 'Cancel'),
       undoButton: undoTarget,
       crewButton: makeTarget(doc, win, crew.crewBtn),
-      showUpdates: main
-        ? findTarget(main, doc, win, (l) => l === 'Show updates')
-        : null,
       endTrip: main
         ? findTarget(main, doc, win, (l) => l === 'End trip')
         : null,

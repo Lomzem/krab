@@ -116,6 +116,25 @@ export const controlled = (page: Page) =>
 export const toastOf = (page: Page) =>
   page.getByRole('region', { name: 'Messages' }).getByRole('listitem');
 
+export const positionReady = async (page: Page) => {
+  const centre = page.getByRole('button', { name: 'Centre on my position' });
+  await expect(centre).toBeVisible();
+  await expect(centre).not.toHaveAttribute('aria-disabled', 'true');
+};
+
+const NATURAL = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base'
+});
+
+export const inNaturalOrder = (names: readonly string[]) =>
+  names.toSorted((a, b) => {
+    const compared = NATURAL.compare(a, b);
+    if (compared !== 0) return compared;
+    if (a < b) return -1;
+    return a > b ? 1 : 0;
+  });
+
 type HeldStorage = { releaseStorage?: boolean };
 
 export const holdStorage = (page: Page) =>

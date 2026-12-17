@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import { expect, test } from './recipe';
 import { expectAccessibleInBothThemes } from '../../e2e/accessibility';
 import { chooseDays } from '../../e2e/day-choices';
-import { toastOf } from '../../e2e/fixtures';
+import { positionReady, toastOf } from '../../e2e/fixtures';
 import { readTrips, recorder } from './evidence';
 import { MADE_UP_SEA } from '../../playwright.config';
 import { deliverFix, holdFixes } from '../../e2e/held-geolocation';
@@ -16,7 +16,7 @@ const dropPotAt = async (page: Page, north: number, name: string) => {
     latitude: MADE_UP_SEA.latitude + north,
     longitude: MADE_UP_SEA.longitude
   });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText(`${name} dropped`);
 };

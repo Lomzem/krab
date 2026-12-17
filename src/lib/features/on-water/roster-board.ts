@@ -4,6 +4,7 @@ import {
   type GearRow,
   type Kind
 } from '#lib/features/trip/index.js';
+import { compareGearNames, compareText } from './gear-order';
 import type { NextDrop } from './next-drop.svelte';
 import { setupSummary } from './next-drop-prep';
 
@@ -13,19 +14,10 @@ export type RosterGear = {
   readonly gearId?: string;
 };
 
-type Rename = (
-  rawCode: string,
-  kind?: Kind
-) => 'empty' | 'duplicate' | 'renamed' | 'failed';
-
 export type BoardSlot = { readonly item: RosterGear } & (
   | { readonly state: 'in-water'; readonly row: GearRow }
-  | {
-      readonly state: 'ready';
-      readonly summary: string;
-      readonly rename: Rename;
-    }
-  | { readonly state: 'available'; readonly rename: Rename }
+  | { readonly state: 'ready'; readonly summary: string }
+  | { readonly state: 'available' }
 );
 
 export const gearEntry = (
@@ -52,8 +44,7 @@ export const buildGearBoard = (
   items: ReadonlyMap<string, RosterGear>,
   preferred: string,
   gear: ActiveGear | null,
-  next: NextDrop,
-  renameItem: (item: RosterGear, code: string, kind: Kind) => ReturnType<Rename>
+  next: NextDrop
 ) => {
   const inWater = new Map<string, GearRow>();
   const extraInWater: GearRow[] = [];
@@ -66,18 +57,19 @@ export const buildGearBoard = (
   const slots = Array.from(items, ([key, item]): BoardSlot => {
     const row = inWater.get(key);
     if (row) return { state: 'in-water', item, row };
-    const rename: Rename = (code, kind = item.kind) =>
-      renameItem(item, code, kind);
     if (next.isReadyFor(item.code, item.gearId)) {
       return {
         state: 'ready',
         item,
-        rename,
         summary: next.summaryFor(item.code, item.gearId)
       };
     }
-    return { state: 'available', item, rename };
-  });
+    return { state: 'available', item };
+  }).toSorted(
+    (a, b) =>
+      compareGearNames(a.item.code, b.item.code) ||
+      compareText(a.item.gearId ?? '', b.item.gearId ?? '')
+  );
   const available = slots.filter((slot) => slot.state !== 'in-water');
   const preferredItem = items.get(preferred);
   const selected =

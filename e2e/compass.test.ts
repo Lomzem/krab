@@ -1,6 +1,6 @@
 import type { Locator, Page } from '@playwright/test';
 import { MADE_UP_SEA } from '../playwright.config';
-import { expect, test, toastOf } from './fixtures';
+import { expect, positionReady, test, toastOf } from './fixtures';
 import { deliverFix, holdFixes } from './held-geolocation';
 
 const MOTION_OFF = 'Motion access off';
@@ -45,7 +45,7 @@ const openMap = async (
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   if (access === 'granted') await deliverFix(page, MADE_UP_SEA);
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.getByRole('tab', { name: 'Map', exact: true }).click();

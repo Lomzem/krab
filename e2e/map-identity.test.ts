@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, storedDrops, test, toastOf } from './fixtures';
+import { expect, positionReady, storedDrops, test, toastOf } from './fixtures';
 
 const refuseWrite = (page: Page) =>
   page.evaluate(() => {
@@ -16,7 +16,7 @@ const refuseWrite = (page: Page) =>
 const addGear = async (page: Page, names: string[]) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await page.getByRole('button', { name: 'Add several' }).click();
   await page
@@ -33,7 +33,14 @@ test('releasing Drop after the target changes cancels the press', async ({
   page
 }) => {
   const dock = await addGear(page, ['East', 'West']);
-  await expect(dock.getByRole('button', { name: 'All gear' })).toHaveCount(0);
+  await expect(dock.getByRole('button', { name: 'Choose gear' })).toHaveCount(
+    0
+  );
+  await expect(
+    dock.locator(
+      '[data-slot="scroll-area-scrollbar"][data-orientation="horizontal"]'
+    )
+  ).toBeHidden();
   await dock.getByRole('button', { name: 'Drop East' }).hover();
   await page.mouse.down();
   await dock.getByRole('radio', { name: 'West' }).press('Space');
@@ -99,11 +106,20 @@ test('long gear names stay distinct on the strip and the full list selects witho
     return null;
   });
   expect(clipped).toBeNull();
-  const all = dock.getByRole('button', { name: 'All gear' });
+  const scrollbar = dock.locator(
+    '[data-slot="scroll-area-scrollbar"][data-orientation="horizontal"]'
+  );
+  await expect(scrollbar).toBeVisible();
+  await expect(scrollbar).toHaveAttribute('data-visible', '');
+  const thumb = scrollbar.locator('[data-slot="scroll-area-thumb"]');
+  await expect(thumb).toBeVisible();
+  const thumbBox = await thumb.boundingBox();
+  expect(thumbBox?.width ?? 0).toBeGreaterThan(0);
+  const all = dock.getByRole('button', { name: 'Choose gear' });
   await all.tap();
-  await expect(
-    sheet.getByRole('button', { name: /TrapAEastRedZZ/ })
-  ).toContainText('45 ft');
+  await expect(sheet.getByRole('button', { name: /^Blue / })).toContainText(
+    '45 ft'
+  );
   const blue = names[13];
   const choose = sheet.getByRole('button', { name: blue });
   await expect(choose).toContainText('Available');

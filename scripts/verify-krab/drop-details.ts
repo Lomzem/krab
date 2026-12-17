@@ -5,7 +5,7 @@ import {
   expectAccessibleInBothThemes,
   expectFocusTrapped
 } from '../../e2e/accessibility';
-import { toastOf } from '../../e2e/fixtures';
+import { positionReady, toastOf } from '../../e2e/fixtures';
 import { readTrips, recorder } from './evidence';
 import { MADE_UP_SEA } from '../../playwright.config';
 
@@ -31,7 +31,7 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
       .getByRole('radiogroup', { name: 'Gear to drop' })
       .getByText(kind, { exact: true })
       .click();
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page
       .getByRole('button', { name: `Drop ${kind.toLowerCase()}`, exact: true })
       .click();

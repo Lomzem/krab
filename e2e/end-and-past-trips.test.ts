@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test';
 import {
   expect,
   holdStorage,
+  positionReady,
   releaseStorage,
   seedTrips,
   test,
@@ -40,7 +41,7 @@ const dropPotAt = async (page: Page, north: number, name: string) => {
     latitude: MADE_UP_SEA.latitude + north,
     longitude: MADE_UP_SEA.longitude
   });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText(`${name} dropped`);
 };
@@ -63,7 +64,7 @@ const startMixedTrip = async (page: Page, afterAllow?: () => Promise<void>) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await afterAllow?.();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await dropOf(page, 'Pot', 'Pot 1');
   await dropOf(page, 'Net', 'Net 1');
 
@@ -122,7 +123,7 @@ test('Export CSV downloads active and ended trips offline only after confirming 
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await deliverFix(page, { ...MADE_UP_SEA, accuracy: 8 });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await dropOf(page, 'Pot', 'Pot 1');
   await tab(page, 'Past trips').click();
   await expect(open).toBeVisible();
@@ -532,7 +533,7 @@ test('past trips show what was just written even while storage reads fail, and h
   await page.clock.install({ time: MORNING });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await dropOf(page, 'Pot', 'Pot 1');
 
   await failStorage(page, 'reads');
@@ -637,7 +638,7 @@ test('two past trips on the same day show their start times, and Delete trip nam
   await page.clock.install({ time: MORNING });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await dropOf(page, 'Pot', 'Pot 1');
   await dropOf(page, 'Net', 'Net 1');
   await endTheTrip(page, '2 uncollected');
@@ -719,7 +720,7 @@ test('on a 640 by 320 screen with doubled text, the End trip ask fits the screen
   await page.setViewportSize({ width: 640, height: 320 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await dropOf(page, 'Pot', 'Pot 1');
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '200%';

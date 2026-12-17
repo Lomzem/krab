@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, storedBaits, test, toastOf } from './fixtures';
+import { expect, positionReady, storedBaits, test, toastOf } from './fixtures';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -20,7 +20,7 @@ test('Drop and Undo commit when next drop changes last for this session only', a
 }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await page.getByRole('button', { name: 'Add several' }).tap();
   await page.getByLabel('Gear names').fill('West\nNorth\nSouth');
@@ -39,8 +39,8 @@ test('Drop and Undo commit when next drop changes last for this session only', a
   await drop.tap();
   await expect(toast).toContainText(/North dropped.*setup not saved/i);
   expect(await storedBaits(page)).toEqual(['Squid']);
-  await bar.getByRole('radio', { name: 'South' }).tap();
-  await expect(bar.getByRole('button', { name: 'Drop South' })).toBeVisible();
+  await bar.getByRole('radio', { name: 'West' }).tap();
+  await expect(bar.getByRole('button', { name: 'Drop West' })).toBeVisible();
 
   await refuseWrite(page);
   await toast.getByRole('button', { name: 'Undo' }).tap();
@@ -48,7 +48,7 @@ test('Drop and Undo commit when next drop changes last for this session only', a
   expect(await storedBaits(page)).toEqual([]);
   await expect(drop).toHaveAccessibleDescription('Squid');
   await page.reload();
-  await expect(bar.getByRole('radio', { name: 'South' })).toBeChecked();
+  await expect(bar.getByRole('radio', { name: 'West' })).toBeChecked();
   await expect(
     bar.getByRole('radio', { name: 'North', exact: true })
   ).toBeVisible();
@@ -85,23 +85,47 @@ test('offline roster edits stay open for retry when device storage refuses a wri
     rows.getByRole('button', { name: /^North/ })
   ).toHaveAccessibleDescription(/Net/);
 
-  await main.getByRole('button', { name: 'Edit gear North' }).tap();
-  const save = main.getByRole('button', { name: 'Save' });
-  await name.fill('Blue');
+  const sheet = page.getByRole('dialog');
+  await rows.getByRole('button', { name: /^North/ }).tap();
+  await expect(sheet.getByRole('heading', { name: 'North' })).toBeVisible();
+  await sheet.getByRole('button', { name: 'Name and type' }).tap();
+  const sheetName = sheet.getByLabel('Gear name', { exact: true });
+  const save = sheet.getByRole('button', { name: 'Save', exact: true });
+  await sheetName.fill('Blue');
   await refuseWrite(page);
   await save.tap();
-  await expect(main.getByRole('alert')).toContainText("Couldn't save");
-  await expect(name).toHaveValue('Blue');
-  await expect(main.getByText('North', { exact: true })).toBeVisible();
+  await expect(sheet.getByRole('alert')).toContainText("Couldn't save");
+  await expect(sheetName).toHaveValue('Blue');
+  await expect(sheet.getByRole('heading', { name: 'North' })).toBeVisible();
   await save.tap();
-  await expect(main.getByRole('alert')).toBeHidden();
+  await expect(sheet).toBeHidden();
   await page.reload();
   await gear.click();
   const board = page.getByRole('list', { name: 'My gear' });
   await expect(board.getByRole('listitem')).toHaveCount(1);
   await expect(board).toContainText('Blue');
-  await page.getByRole('button', { name: 'Edit gear Blue' }).tap();
-  await main.getByRole('button', { name: 'Remove Blue' }).tap();
+
+  await board.getByRole('button', { name: /^Blue/ }).tap();
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await sheet.getByRole('button', { name: 'Name and type' }).tap();
+  await sheetName.fill('Cobalt');
+  await refuseWrite(page);
+  await save.tap();
+  await expect(sheet.getByRole('alert')).toContainText("Couldn't save");
+  await expect(sheetName).toHaveValue('Cobalt');
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Squid'
+  );
+  await expect(sheet.getByRole('heading', { name: 'Blue' })).toBeVisible();
+  await save.tap();
+  await expect(sheet).toBeHidden();
+  await expect(board.getByRole('button', { name: /^Cobalt/ })).toContainText(
+    'Squid'
+  );
+
+  await board.getByRole('button', { name: /^Cobalt/ }).tap();
+  await sheet.getByRole('button', { name: 'Name and type' }).tap();
+  await sheet.getByRole('button', { name: 'Remove Cobalt' }).tap();
   const confirmation = page.getByRole('alertdialog');
   const remove = confirmation.getByRole('button', {
     name: 'Remove',
@@ -114,6 +138,7 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   );
   await remove.tap();
   await expect(confirmation).toBeHidden();
+  await expect(sheet).toBeHidden();
   await expect(rows).toHaveCount(0);
   await page.reload();
   await gear.click();
@@ -127,7 +152,7 @@ test('offline, gear prepared one at a time and by Repeat setup stays ready after
 }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
   });

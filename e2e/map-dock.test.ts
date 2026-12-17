@@ -1,6 +1,8 @@
 import { MADE_UP_SEA } from '../playwright.config';
 import {
   expect,
+  inNaturalOrder,
+  positionReady,
   storedBaits,
   storedPlacements,
   test,
@@ -24,7 +26,7 @@ test('the drop dock shows the full selected name, bait and depth before release'
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await gear.click();
   const board = page.getByRole('list', { name: 'My gear' });
   await page.getByRole('button', { name: 'Add several' }).click();
@@ -49,7 +51,7 @@ test('the drop dock shows the full selected name, bait and depth before release'
   await expect(names).toBeHidden();
   const rows = board.getByRole('listitem');
   await expect(rows).toHaveCount(13);
-  await expect(rows).toContainText(pots);
+  await expect(rows).toContainText(inNaturalOrder(pots));
   await page.getByRole('button', { name: 'Add gear', exact: true }).click();
   const field = page.getByRole('textbox', { name: 'Gear name', exact: true });
   await expect(field).toHaveValue('');
@@ -58,7 +60,7 @@ test('the drop dock shows the full selected name, bait and depth before release'
   await page.getByRole('button', { name: 'Add net', exact: true }).click();
   await expect(field).toBeHidden();
   await expect(rows).toHaveCount(14);
-  await expect(rows).toContainText([...pots, blue]);
+  await expect(rows).toContainText(inNaturalOrder([...pots, blue]));
   const prepare = async (name: string, bait: string, depth: string) => {
     await board
       .getByRole('button', { name: `${name} Available Prepare`, exact: true })
@@ -128,7 +130,9 @@ test('Show on map follows the selected gear past nearer gear until cleared or co
   await holdFixes(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Centre on my position' })
+  ).toHaveAttribute('aria-disabled', 'true');
   const drop = page.getByRole('button', { name: 'Drop pot' });
   const sheet = page.getByRole('dialog');
   const nearest = page.getByRole('button', {
@@ -202,7 +206,9 @@ test('Show on map follows the selected gear past nearer gear until cleared or co
   await show();
   await letFixAge(page);
   await page.clock.fastForward(6000);
-  await expect(selected.getByText('Finding position')).toBeVisible();
+  await expect(selected.getByText('Selected', { exact: true })).toBeVisible();
+  await expect(selected).not.toHaveAccessibleName(/miles|ft/);
+  await expect(selected.getByText('Finding position')).toHaveCount(0);
   await selected.tap();
   await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 1');
   await page.keyboard.press('Escape');
@@ -236,7 +242,7 @@ test('gear chosen with Show on map before location is on stays openable from the
   const selected = page.getByRole('button', { name: /^Selected gear: Pot 1/ });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.evaluate(() => {

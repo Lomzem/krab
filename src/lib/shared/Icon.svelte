@@ -18,6 +18,7 @@
     | 'filter'
     | 'forward'
     | 'gear'
+    | 'grid'
     | 'info'
     | 'location'
     | 'location-off'
@@ -108,6 +109,11 @@
     <circle cx="4.75" cy="6.5" r="1" fill="currentColor" />
     <circle cx="4.75" cy="12" r="1" fill="currentColor" />
     <circle cx="4.75" cy="17.5" r="1" fill="currentColor" />
+  {:else if name === 'grid'}
+    <rect x="4" y="4" width="6.5" height="6.5" rx="1.5" />
+    <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" />
+    <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" />
+    <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5" />
   {:else if name === 'info'}
     <circle cx="12" cy="12" r="8.5" />
     <path d="M12 11v5.5M12 7.75v.01" />

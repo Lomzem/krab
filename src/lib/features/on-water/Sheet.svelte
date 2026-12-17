@@ -1,11 +1,13 @@
 <script lang="ts">
   import {
-    Dialog,
-    DialogClose,
-    DialogContent,
-    DialogTitle,
-    type DialogOpenChangeDetails
-  } from '@ui-sdk/svelte/dialog';
+    Drawer,
+    DrawerBackdrop,
+    DrawerClose,
+    DrawerContent,
+    DrawerTitle,
+    type DrawerOpenChangeReason
+  } from '@ui-sdk/svelte/drawer';
+  import type { DialogOpenChangeDetails } from '@ui-sdk/svelte/dialog';
   import Icon from '#lib/shared/Icon.svelte';
   import { FOCUS } from '#lib/shared/control-states.js';
   import { untrack, type Snippet } from 'svelte';
@@ -77,7 +79,10 @@
     };
   });
 
-  const changeOpen = (next: boolean, details: DialogOpenChangeDetails) => {
+  const changeOpen = (
+    next: boolean,
+    details: DialogOpenChangeDetails<DrawerOpenChangeReason>
+  ) => {
     if (next) return;
     details.cancel();
     if (backdropped(details.reason)) (onbackdrop ?? onclose)();
@@ -85,11 +90,12 @@
   };
 </script>
 
-<Dialog {open} presentation="sheet" onOpenChange={changeOpen}>
-  <DialogContent
+<Drawer {open} physics={{ response: 0.12 }} onOpenChange={changeOpen}>
+  <DrawerBackdrop class="fixed inset-0 bg-overlay" />
+  <DrawerContent
     aria-describedby={describedBy}
     {finalFocus}
-    class="mx-auto flex max-h-[90dvh] w-full max-w-xl flex-col overflow-y-auto rounded-t-panel border-t border-border bg-card text-foreground shadow-[0_-4px_16px_-8px] shadow-scrim/20 [--sheet-backdrop:var(--overlay)] in-data-keyboard:max-h-(--visual-viewport-height)"
+    class="mx-auto flex max-h-[90dvh] w-full max-w-xl flex-col overflow-y-auto rounded-t-panel border-t border-border bg-card text-foreground shadow-[0_-4px_16px_-8px] shadow-scrim/20 in-data-keyboard:max-h-(--visual-viewport-height)"
     onpointerdown={presses.note}
     onkeydown={presses.forget}
   >
@@ -105,18 +111,18 @@
       >
         {@render icon?.()}
         <div class="min-w-0 flex-1">
-          <DialogTitle
+          <DrawerTitle
             class="flex items-center gap-2 text-title font-semibold [overflow-wrap:anywhere]"
-            >{@render title()}</DialogTitle
+            >{@render title()}</DrawerTitle
           >
           {@render subtitle?.()}
         </div>
-        <DialogClose
+        <DrawerClose
           class="flex size-11 flex-none touch-manipulation items-center justify-center rounded-control text-muted-foreground {FOCUS}"
         >
           <Icon name="close" />
           <span class="sr-only">Close</span>
-        </DialogClose>
+        </DrawerClose>
       </header>
       <div
         class="relative min-h-0 overflow-y-auto px-4 pt-4 pb-5 [&_:focus]:scroll-my-4"
@@ -140,5 +146,5 @@
         {@render footer()}
       </div>
     {/if}
-  </DialogContent>
-</Dialog>
+  </DrawerContent>
+</Drawer>

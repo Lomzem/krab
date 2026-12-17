@@ -1,5 +1,6 @@
 <script lang="ts">
   import { FOCUS } from '#lib/shared/control-states.js';
+  import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
 
   const DEADLINE_ID = 'finding-drop-position-deadline';
@@ -29,10 +30,7 @@
   aria-labelledby="finding-drop-position-title"
 >
   <div class="flex items-center gap-2.5 pl-1 compact:flex-1">
-    <span
-      class="size-4 shrink-0 animate-spin rounded-full border-2 border-action border-t-transparent motion-reduce:animate-none"
-      aria-hidden="true"
-    ></span>
+    <Icon name="location" size={16} class="shrink-0 text-action" />
     <div class="min-w-0">
       <h2
         id="finding-drop-position-title"
@@ -41,7 +39,7 @@
         tabindex="-1"
         class="text-base leading-4 font-semibold text-foreground {FOCUS}"
       >
-        Finding drop position
+        Waiting for position
       </h2>
       <p
         aria-hidden="true"

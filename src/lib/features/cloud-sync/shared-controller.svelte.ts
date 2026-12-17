@@ -398,7 +398,6 @@ export class SharedSessionController {
   pendingJoin = $state.raw<PendingJoin | null>(null);
   pendingCount = $state(0);
   inFlight = $state(false);
-  remoteTick = $state(0);
 
   readonly #deps: SharedControllerDeps;
   readonly #timers: SyncTimers;
@@ -1651,7 +1650,6 @@ export class SharedSessionController {
         applied.success.remoteOps.length > 0 &&
         applied.success.state.confirmed !== null
       ) {
-        this.remoteTick += 1;
         this.#deps.onRemoteEvent?.({
           kind: 'ops',
           ops: applied.success.remoteOps,
@@ -1776,7 +1774,6 @@ export class SharedSessionController {
       applied.success.remoteOps.length > 0 &&
       state.confirmed !== null
     ) {
-      this.remoteTick += 1;
       this.#deps.onRemoteEvent?.({
         kind: 'ops',
         ops: applied.success.remoteOps,

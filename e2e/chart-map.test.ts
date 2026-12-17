@@ -1,5 +1,12 @@
 import type { BrowserContext, Locator, Page } from '@playwright/test';
-import { expect, storedDrops, test, toastOf, type Providers } from './fixtures';
+import {
+  expect,
+  positionReady,
+  storedDrops,
+  test,
+  toastOf,
+  type Providers
+} from './fixtures';
 import { gearSpots, markerAt, type Spot } from './gear-on-map';
 import { MADE_UP_SEA } from '../playwright.config';
 import { deliverFix, holdFixes, letFixAge } from './held-geolocation';
@@ -15,7 +22,7 @@ const CREDIT_LINE = '© OpenMapTiles © OpenStreetMap';
 const dropPotAndOpenMap = async (page: Page) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
@@ -667,7 +674,7 @@ test('eight drops shown apart merge into groups as I zoom out without any marker
       latitude: MADE_UP_SEA.latitude + index * 0.001,
       longitude: MADE_UP_SEA.longitude
     });
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(
       `Pot ${String(index + 1)} dropped`
@@ -781,7 +788,7 @@ for (const { width, height, colorScheme, last } of SIX_IN_A_LINE) {
         latitude: MADE_UP_SEA.latitude + index * 0.0012,
         longitude: MADE_UP_SEA.longitude + index * 0.0004
       });
-      await expect(page.getByText('Finding position')).toBeHidden();
+      await positionReady(page);
       const kind = name.startsWith('Net') ? 'Net' : 'Pot';
       await page
         .getByRole('radiogroup', { name: 'Gear to drop' })
@@ -891,7 +898,7 @@ test('while the map shows all gear, a drop beyond its edge brings all gear back 
       latitude: MADE_UP_SEA.latitude + north,
       accuracy: 8
     });
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(`${name} dropped`);
     return mapArea(page).getByRole('button', {
@@ -1016,7 +1023,7 @@ test('while the map shows all gear, a map notice that appears later leaves every
     latitude: MADE_UP_SEA.latitude + 0.01,
     accuracy: 8
   });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 2 dropped');
   const pins = mapArea(page).getByRole('button', { name: /^Pot \d,/ });
@@ -1268,7 +1275,7 @@ test('on a 320 by 640 screen with a map notice showing, a new drop stays clear o
     latitude: MADE_UP_SEA.latitude - 0.02,
     accuracy: 8
   });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 2 dropped');
   const newest = mapArea(page).getByRole('button', { name: /^Pot 2[ ,]/ });
@@ -1315,7 +1322,7 @@ for (const [width, height] of [
     await page.goto('/');
     await page.getByRole('button', { name: 'Turn on location' }).click();
     await deliverFix(page, MADE_UP_SEA);
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await expect(drawnView(page)).toBeVisible();
@@ -1329,7 +1336,7 @@ for (const [width, height] of [
       ...MADE_UP_SEA,
       latitude: MADE_UP_SEA.latitude - 0.02
     });
-    await expect(page.getByText('Finding position')).toBeHidden();
+    await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
     await expect
       .poll(async () => {
@@ -1607,7 +1614,7 @@ const dropAt = async (page: Page, number: number, north = 0, east = 0) => {
     latitude: MADE_UP_SEA.latitude + north,
     longitude: MADE_UP_SEA.longitude + east
   });
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText(`Pot ${String(number)} dropped`);
 };
@@ -1961,7 +1968,7 @@ test('uncollected gear from past trips grouped at the east edge of the map shows
   await page.reload();
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await deliverFix(page, MADE_UP_SEA);
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
   await map.getByRole('button', { name: /^Filter/ }).click();
   await sheet
@@ -2137,7 +2144,7 @@ test('on a 320 by 640 screen, the newest drop and its time label stay above Undo
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await page.evaluate(watchCredits, 30);
@@ -2473,7 +2480,6 @@ test('when the map cannot start, Show on map leaves no pending show, so a gear s
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await expect(page.getByText("This phone can't show maps")).toBeVisible();

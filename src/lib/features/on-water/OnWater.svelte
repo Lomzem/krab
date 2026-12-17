@@ -55,7 +55,9 @@
   import { setupChoices } from './setup-options';
   import { DEFAULT_MAP_FILTER, filterToShow } from './map-filter';
   import MapTab from './MapTab.svelte';
-  import NextDropSheet from './NextDropSheet.svelte';
+  import NextDropSheet, {
+    type NextDropSaveInput
+  } from './NextDropSheet.svelte';
   import {
     latestDropSetup,
     priorSetup,
@@ -69,7 +71,7 @@
     saveKind,
     savedKind
   } from './preferences';
-  import type { RosterGear } from './roster.svelte';
+  import type { BoardSlot, RosterGear, SaveGearOutcome } from './roster.svelte';
   import { TABS, tabOf, type Tab } from './tabs';
 
   const TICK_MS = 15_000;
@@ -216,7 +218,22 @@
   let prepareButton = $state<HTMLButtonElement>();
   let nextOpen = $state(false);
   let nextTarget = $state.raw<RosterGear | null>(null);
+  let nextTargetRev = $state<number | undefined>(undefined);
   let nextOpener: HTMLElement | null = null;
+  let nextFromDock = false;
+  let nextFocusCode: string | null = null;
+  let nextRemoved = false;
+  let nextRemovedNeighborCode: string | null = null;
+  let nextRemovedNeighborDropId: string | null = null;
+  let gearList = $state<{
+    revealRenamed: (code: string) => void;
+    neighborAfterRemove: (target: RosterGear) => BoardSlot | null;
+    clearEmptyFilters: () => void;
+    liveFocusTarget: (
+      code: string | null,
+      opener: HTMLElement | null
+    ) => HTMLElement | null;
+  }>();
   let lastPrepared = $state.raw<{
     setup: PrepSetup;
     at: number;
@@ -332,8 +349,7 @@
     tab === 'map' ||
       water.notice !== null ||
       water.unsaved.length > 0 ||
-      (tab === 'gear' &&
-        (dockStatus?.kind === 'denied' || dockStatus?.kind === 'finding'))
+      (tab === 'gear' && dockStatus?.kind === 'denied')
   );
   const dockShown = $derived(rowShown || panelShown);
   const sheetDirection = $derived.by(() => {
@@ -464,7 +480,7 @@
     }
   });
 
-  $effect(() => {
+  $effect.pre(() => {
     water.syncSharedRoster();
   });
 
@@ -795,7 +811,15 @@
     setupChoices(allTrips, water.trip?.id ?? '', preparedSetups)
   );
 
-  const nextPrep = $derived(roster.prepare(nextTarget, board.selected));
+  const nextLiveTarget = $derived.by(() => {
+    const target = nextTarget;
+    if (!target) return null;
+    return roster.findCurrent(target);
+  });
+
+  const nextPrep = $derived(
+    roster.prepare(nextLiveTarget ?? nextTarget, board.selected)
+  );
 
   const nextPrior = $derived(
     priorSetup(lastPrepared, latestDropSetup(allTrips))
@@ -803,10 +827,25 @@
 
   const openPrepare = (
     target: RosterGear | null,
-    opener: HTMLElement | null
+    opener: HTMLElement | null,
+    fromDock = false
   ) => {
-    nextTarget = target;
+    let resolvedTarget: RosterGear | null = null;
+    let resolvedRev: number | undefined;
+    if (target !== null) {
+      const snapshot = roster.snapshotOf(target);
+      if (!snapshot) return;
+      resolvedTarget = snapshot.item;
+      resolvedRev = snapshot.expectedRev;
+    }
+    nextTarget = resolvedTarget;
+    nextTargetRev = resolvedRev;
     nextOpener = opener;
+    nextFromDock = fromDock;
+    nextFocusCode = resolvedTarget?.code ?? null;
+    nextRemoved = false;
+    nextRemovedNeighborCode = null;
+    nextRemovedNeighborDropId = null;
     nextOpen = true;
   };
 
@@ -814,14 +853,46 @@
     lastPrepared = { setup, at: Date.now(), code };
   };
 
-  const savePrepare = (details: DropDetails, nextKind: Kind) => {
+  const savePrepare = async (
+    input: NextDropSaveInput
+  ): Promise<SaveGearOutcome> => {
     const target = nextTarget;
-    const select = target !== null ? !board.prepared : true;
-    if (!nextPrep.onsave(details, select)) return false;
-    if (target === null) kind = nextKind;
-    const setup = setupOf(details);
-    if (setup) rememberSetup(setup, target?.code);
-    return true;
+    if (target === null) {
+      if (!input.details || !nextPrep.onsave(input.details)) {
+        return { kind: 'prep-failed' };
+      }
+      kind = input.kind;
+      const setup = setupOf(input.details);
+      if (setup) rememberSetup(setup, null);
+      return { kind: 'saved', code: '' };
+    }
+    const outcome = await roster.saveGear({
+      item: target,
+      code: input.code,
+      kind: input.kind,
+      identityChanged: input.identityChanged,
+      details: input.details,
+      select: !board.prepared,
+      currentSelected: board.selected,
+      gear,
+      expectedRev: nextTargetRev
+    });
+    if (outcome.kind !== 'saved') {
+      if (outcome.kind === 'rename-failed' && outcome.prepSaved) {
+        const setup = setupOf(outcome.prepSaved);
+        if (setup) rememberSetup(setup, target.code);
+      }
+      return outcome;
+    }
+    nextFocusCode = outcome.code;
+    if (input.identityChanged) gearList?.revealRenamed(outcome.code);
+    if (input.details) {
+      const setup = setupOf(input.details);
+      if (setup) rememberSetup(setup, outcome.code);
+    } else if (lastPrepared?.code === target.code) {
+      lastPrepared = { ...lastPrepared, code: outcome.code };
+    }
+    return outcome;
   };
 
   const clearPrepare = () => {
@@ -832,13 +903,69 @@
     return true;
   };
 
+  const boardNeighborAfterRemove = (target: RosterGear): BoardSlot | null => {
+    const index = board.slots.findIndex(
+      (slot) =>
+        slot.item === target ||
+        (target.gearId !== undefined && slot.item.gearId === target.gearId)
+    );
+    if (index === -1) return null;
+    const remaining = board.slots.filter(
+      (slot) =>
+        slot.item !== target &&
+        !(target.gearId !== undefined && slot.item.gearId === target.gearId)
+    );
+    return remaining.at(index) ?? remaining.at(index - 1) ?? null;
+  };
+
+  const removePrepare = async (): Promise<boolean> => {
+    const target = nextTarget;
+    if (!target) return false;
+    const neighbor =
+      gearList?.neighborAfterRemove(target) ?? boardNeighborAfterRemove(target);
+    const neighborDropId =
+      neighbor?.state === 'in-water' ? neighbor.row.drop.id : null;
+    const neighborCode =
+      neighbor && neighbor.state !== 'in-water' ? neighbor.item.code : null;
+    const removed = roster.shared
+      ? await roster.removeShared(target.code, target.gearId)
+      : roster.remove(target.code);
+    if (!removed) return false;
+    if (lastPrepared?.code === target.code) lastPrepared = null;
+    gearList?.clearEmptyFilters();
+    nextRemoved = true;
+    nextRemovedNeighborDropId = neighborDropId;
+    nextRemovedNeighborCode = neighborCode;
+    return true;
+  };
+
   const nextReturnFocus = () => {
-    const target = nextOpener?.isConnected
-      ? nextOpener
-      : nextTarget &&
-        document.querySelector<HTMLElement>(
-          `[data-roster-code="${CSS.escape(nextTarget.code)}"]`
+    if (nextFromDock) {
+      return prepareButton?.isConnected ? prepareButton : restingFocus();
+    }
+    if (nextRemoved) {
+      if (nextRemovedNeighborDropId) {
+        const dropRow = document.querySelector<HTMLElement>(
+          `[data-drop="${CSS.escape(nextRemovedNeighborDropId)}"]`
         );
+        if (dropRow) return dropRow;
+      }
+      if (nextRemovedNeighborCode) {
+        const rosterRow = document.querySelector<HTMLElement>(
+          `[data-roster-code="${CSS.escape(nextRemovedNeighborCode)}"]`
+        );
+        if (rosterRow) return rosterRow;
+      }
+      return document.getElementById('add-gear') ?? restingFocus();
+    }
+    const target =
+      gearList?.liveFocusTarget(nextFocusCode, nextOpener) ??
+      (nextFocusCode
+        ? document.querySelector<HTMLElement>(
+            `[data-roster-code="${CSS.escape(nextFocusCode)}"]`
+          )
+        : null) ??
+      (nextOpener?.isConnected ? nextOpener : null);
     if (target) {
       if (target !== prepareButton)
         void tick().then(() => {
@@ -968,6 +1095,7 @@
       {:else if water.load === 'ready' && gearKept && gearListView.view}
         {@const GearList = gearListView.view}
         <GearList
+          bind:this={gearList}
           {gear}
           {board}
           compass={$compass}
@@ -991,8 +1119,6 @@
           crewStatus={shared?.status ?? 'idle'}
           conflictCount={shared?.conflicts.length ?? 0}
           recoveryCount={shared?.recovery.length ?? 0}
-          remoteTick={shared?.remoteTick ?? 0}
-          localTick={water.localTick}
           onshare={requestShareTrip}
           onjoin={requestJoinTrip}
           oncrew={() => {
@@ -1088,14 +1214,16 @@
       {:else if readiness.status.kind === 'denied'}
         <p class="text-sm text-muted-foreground">Location is off</p>
       {:else if readiness.status.kind === 'finding'}
-        <p class="text-sm text-muted-foreground">Finding position</p>
+        <p class="text-sm text-muted-foreground">Direction unavailable</p>
       {/if}
     {/snippet}
   </GearSheet>
 
   <NextDropSheet
     open={nextOpen}
+    shared={roster.shared}
     target={nextTarget}
+    liveTarget={nextLiveTarget}
     {kind}
     details={nextPrep.details}
     prepared={nextPrep.prepared}
@@ -1103,6 +1231,7 @@
     prior={nextPrior}
     onsave={savePrepare}
     onclear={clearPrepare}
+    onremove={nextTarget ? removePrepare : undefined}
     onclose={() => {
       nextOpen = false;
     }}
@@ -1219,8 +1348,6 @@
                 dropButton = element;
               })}
               denied={readiness.status.kind === 'denied'}
-              finding={(water.notice !== null || water.unsaved.length > 0) &&
-                readiness.status.kind === 'finding'}
               busy={water.placementBlocked(board.selected?.code)}
               pending={water.pending !== null}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
@@ -1228,7 +1355,7 @@
               })}
               ondrop={drop}
               onprepare={() => {
-                openPrepare(board.selected, prepareButton ?? null);
+                openPrepare(board.selected, prepareButton ?? null, true);
               }}
               onselect={(code: string) => roster.select(code)}
               onopengear={() => {

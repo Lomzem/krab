@@ -222,7 +222,10 @@
         }}
         ><Icon
           name="forward"
-          class={['transition-transform', showReleased && 'rotate-90']}
+          class={[
+            'transition-transform duration-80 ease-out motion-reduce:transition-none',
+            showReleased && 'rotate-90'
+          ]}
           size={18}
         />Released</Button
       >

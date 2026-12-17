@@ -11,8 +11,9 @@ import {
   type RelayContextHandle,
   type RelayUser
 } from './convex-relay';
-import { expect, test as base, toastOf } from './fixtures';
+import { expect, positionReady, test as base, toastOf } from './fixtures';
 import { animationsSettled } from './settled';
+import { failStorage, injectStorageFaults } from './storage-faults';
 
 const HOST: RelayUser = {
   userId: 'user_host',
@@ -56,6 +57,37 @@ test.skip(
   'Requires a build with fictional account services'
 );
 
+const watchRemovedBanner = (page: Page) =>
+  page.evaluate(() => {
+    let sawRemovedBanner = false;
+    const onMutation = (records: MutationRecord[]) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (node.textContent?.includes('Removed by crew')) {
+            sawRemovedBanner = true;
+          }
+        }
+      }
+    };
+    const observer = new MutationObserver(onMutation);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+    const finish = () => {
+      observer.disconnect();
+      return sawRemovedBanner;
+    };
+    Reflect.set(window, '__checkRemovedBanner', finish);
+  });
+
+const readRemovedBanner = (page: Page) =>
+  page.evaluate(() => {
+    const check = Reflect.get(window, '__checkRemovedBanner') as () => boolean;
+    return check();
+  });
+
 const tabOf = (page: Page, name: 'Map' | 'Gear' | 'Past trips') =>
   page.getByRole('tab', { name, exact: true });
 
@@ -72,7 +104,7 @@ const crewButton = (page: Page) =>
 
 const waitReady = async (page: Page) => {
   await expect(page.getByRole('button', { name: 'Drop pot' })).toBeVisible();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 };
 
 const signInEmailInOpenSheet = async (page: Page, user: RelayUser) => {
@@ -121,17 +153,6 @@ const hasDropInSession = (
   relay: ReturnType<typeof createConvexRelay>,
   sessionId: string
 ) => relay.rowsOf('sharedDrops').some((row) => row['sessionId'] === sessionId);
-
-const flushUpdatesIfShown = async (page: Page) => {
-  const updates = page.getByRole('button', { name: 'Show updates' });
-  if (await updates.isVisible()) await updates.click();
-};
-
-const waitAndFlushUpdates = async (page: Page) => {
-  const updates = page.getByRole('button', { name: 'Show updates' });
-  await expect(updates).toBeVisible();
-  await updates.click();
-};
 
 type SharedPair = {
   readonly relay: ReturnType<typeof createConvexRelay>;
@@ -341,18 +362,23 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
   await expect(crewPage.getByRole('main')).toContainText('45 ft');
   await expect(hostPage.getByRole('main')).not.toContainText('Squid');
 
-  await hostPage.getByRole('button', { name: 'Edit gear R1' }).click();
-  await hostPage.getByLabel('Gear name').fill('R10');
-  await hostPage.getByRole('button', { name: 'Save', exact: true }).click();
+  await hostPage.getByRole('button', { name: /^R1\b/ }).first().click();
+  const hostNextSheet = hostPage.getByRole('dialog', { name: 'R1' });
+  await expect(hostNextSheet).toBeVisible();
+  await hostNextSheet.getByRole('button', { name: 'Name and type' }).click();
+  await hostNextSheet.getByLabel('Gear name', { exact: true }).fill('R10');
+  await hostNextSheet
+    .getByRole('button', { name: 'Save', exact: true })
+    .click();
+  await expect(hostNextSheet).toBeHidden();
   await expect(hostPage.getByRole('main')).toContainText('R10');
 
-  await expect(
-    crewPage.getByRole('button', { name: 'Show updates' })
-  ).toBeVisible();
-  await crewPage.getByRole('button', { name: 'Show updates' }).click();
   await expect(crewPage.getByRole('main')).toContainText('R10');
   await expect(crewPage.getByRole('main')).toContainText('Squid');
   await expect(crewPage.getByRole('main')).toContainText('45 ft');
+  await expect(
+    crewPage.getByRole('button', { name: 'Show updates' })
+  ).toHaveCount(0);
 
   await tabOf(crewPage, 'Map').click();
   await crewPage.getByRole('button', { name: 'Drop R10' }).click();
@@ -366,7 +392,6 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
   ).toBeVisible();
 
   await tabOf(crewPage, 'Gear').click();
-  await flushUpdatesIfShown(crewPage);
   await clickGearRow(crewPage, 'R10');
   const crewSheet = crewPage.getByRole('dialog');
   await crewSheet.getByRole('button', { name: 'Collect' }).click();
@@ -394,14 +419,14 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
   await hostSheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(hostSheet).toBeHidden();
 
-  await waitAndFlushUpdates(crewPage);
+  await expect(crewPage.getByRole('main')).toContainText('Chicken');
   await clickGearRow(crewPage, 'R2');
   const crewPot = crewPage.getByRole('dialog');
   await crewPot.getByLabel('Depth').fill('60');
   await crewPot.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(crewPot).toBeHidden();
 
-  await waitAndFlushUpdates(hostPage);
+  await expect(hostPage.getByRole('main')).toContainText('60 ft');
   await clickGearRow(hostPage, 'R2');
   await expect(
     hostPage.getByRole('dialog').getByRole('combobox', { name: 'Bait' })
@@ -462,12 +487,14 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await expect(crewDialog(crewPage)).toContainText('Edit reapplied');
   await closeSheet(crewDialog(crewPage));
 
-  await waitAndFlushUpdates(hostPage);
-  await clickGearRow(hostPage, 'Pot 1');
-  await expect(hostPage.getByRole('dialog').getByLabel('Notes')).toHaveValue(
-    'Crew note'
-  );
-  await closeSheet(hostPage.getByRole('dialog'));
+  await expect(async () => {
+    await clickGearRow(hostPage, 'Pot 1');
+    const dialog = hostPage.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    const notes = await dialog.getByLabel('Notes').inputValue();
+    await closeSheet(dialog);
+    expect(notes).toBe('Crew note');
+  }).toPass({ timeout: 10_000 });
 
   crewHandle.setOffline(true);
   await crewContext.setOffline(true);
@@ -526,7 +553,7 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await closeSheet(crewDialog(crewPage));
 
   await tabOf(crewPage, 'Gear').click();
-  await flushUpdatesIfShown(crewPage);
+  await expect(crewPage.getByRole('main')).toContainText('Sardine');
   await clickGearRow(crewPage, 'Pot 2');
   await expect(
     crewPage.getByRole('dialog').getByRole('combobox', { name: 'Bait' })
@@ -540,7 +567,6 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await expect(hostPage.getByRole('dialog')).toBeHidden();
   await expect(crewPage.getByRole('dialog')).toBeHidden();
 
-  await flushUpdatesIfShown(crewPage);
   await clickGearRow(crewPage, 'Pot 1');
   const dirtySheet = crewPage.getByRole('dialog');
   await fillNotes(dirtySheet, 'Keep my draft');
@@ -564,7 +590,6 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await hostPage.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(hostPage)).toContainText('Pot 3 dropped');
 
-  await waitAndFlushUpdates(crewPage);
   await expect(crewPage.getByRole('main')).toContainText('Pot 3');
   await clickGearRow(crewPage, 'Pot 3');
   await crewPage
@@ -812,19 +837,16 @@ test('passes WCAG 2.2 AA, focus trap, and responsive geometry on CrewSheet, Join
   await hostPage.getByRole('button', { name: 'Add gear' }).click();
   await hostPage.getByLabel('Gear name').fill('B1');
   await hostPage.getByRole('button', { name: 'Add pot', exact: true }).click();
-  const updates = crewPage.getByRole('button', { name: 'Show updates' });
-  await expect(updates).toBeVisible();
+  await expect(crewPage.getByRole('main')).toContainText('B1');
+  await expect(
+    crewPage.getByRole('button', { name: 'Show updates' })
+  ).toHaveCount(0);
   const overflow320 = await crewPage.evaluate(
     () => document.documentElement.scrollWidth > window.innerWidth
   );
   expect(overflow320).toBe(false);
   const crewBox = await crewButton(crewPage).boundingBox();
-  const updatesBox = await updates.boundingBox();
   expect(crewBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-  expect(updatesBox?.height ?? 0).toBeGreaterThanOrEqual(44);
-  expect((crewBox?.x ?? 0) + (crewBox?.width ?? 0)).toBeLessThanOrEqual(
-    (updatesBox?.x ?? 0) + 1
-  );
 
   await hostPage.setViewportSize({ width: 852, height: 300 });
   await tabOf(hostPage, 'Map').click();
@@ -905,5 +927,263 @@ test('passes WCAG 2.2 AA, focus trap, and responsive geometry on CrewSheet, Join
   ).toBeLessThanOrEqual(1);
   expect((copyPhone?.x ?? 0) + (copyPhone?.width ?? 0)).toBeLessThanOrEqual(
     (changePhone?.x ?? 0) + 1
+  );
+});
+
+test('guards concurrent crew roster rename with opening revision and handles remote removal while NextDropSheet is open', async ({
+  makeContext
+}) => {
+  const { hostPage, crewPage } = await setupSharedPair(makeContext);
+
+  await hostPage.getByRole('button', { name: 'Add gear' }).click();
+  await hostPage.getByRole('button', { name: 'Add several' }).click();
+  await hostPage.getByLabel('Gear names', { exact: true }).fill('M1\nM2\nM3');
+  await hostPage
+    .getByRole('button', { name: 'Add 3 pots', exact: true })
+    .click();
+  await expect(hostPage.getByRole('main')).toContainText('M3');
+
+  await tabOf(crewPage, 'Gear').click();
+  await expect(crewPage.getByRole('main')).toContainText('M3');
+
+  await crewPage.getByRole('button', { name: /^M1\b/ }).first().click();
+  const crewNext = crewPage.getByRole('dialog', { name: 'M1' });
+  await expect(crewNext).toBeVisible();
+  await crewNext.getByRole('button', { name: 'Name and type' }).click();
+  await crewNext.getByLabel('Gear name', { exact: true }).fill('M1 crew');
+
+  await hostPage.getByRole('button', { name: /^M1\b/ }).first().click();
+  const hostNext = hostPage.getByRole('dialog', { name: 'M1' });
+  await expect(hostNext).toBeVisible();
+  await hostNext.getByRole('button', { name: 'Name and type' }).click();
+  await hostNext.getByLabel('Gear name', { exact: true }).fill('M1 host');
+  await hostNext.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(hostNext).toBeHidden();
+  await expect(hostPage.getByRole('main')).toContainText('M1 host');
+
+  await expect(crewNext.getByLabel('Gear name', { exact: true })).toHaveValue(
+    'M1 crew'
+  );
+  await crewNext.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(crewNext).toBeHidden();
+  await expect(crewButton(crewPage)).toHaveAccessibleName(
+    'Crew 2, edit conflict'
+  );
+  await expect(hostPage.getByRole('main')).toContainText('M1 host');
+  await crewButton(crewPage).click();
+  await crewDialog(crewPage)
+    .getByRole('button', { name: 'Keep latest', exact: true })
+    .click();
+  await closeSheet(crewDialog(crewPage));
+
+  await crewPage.getByRole('button', { name: /^M2\b/ }).first().click();
+  const cleanNext = crewPage.getByRole('dialog', { name: 'M2' });
+  await expect(cleanNext).toBeVisible();
+  await watchRemovedBanner(hostPage);
+  await hostPage.getByRole('button', { name: /^M2\b/ }).first().click();
+  const hostRemoveM2 = hostPage.getByRole('dialog', { name: 'M2' });
+  await hostRemoveM2.getByRole('button', { name: 'Name and type' }).click();
+  await hostRemoveM2.getByRole('button', { name: 'Remove M2' }).click();
+  await hostPage
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Remove', exact: true })
+    .click();
+  await expect(hostRemoveM2).toBeHidden();
+  await expect(cleanNext).toBeHidden();
+  await expect(
+    hostPage.getByRole('button', { name: /^M3\b/ }).first()
+  ).toBeFocused();
+  expect(await readRemovedBanner(hostPage)).toBe(false);
+
+  await crewPage.getByRole('button', { name: /^M3\b/ }).first().click();
+  const dirtyNext = crewPage.getByRole('dialog', { name: 'M3' });
+  await expect(dirtyNext).toBeVisible();
+  await dirtyNext.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await hostPage.getByRole('button', { name: /^M3\b/ }).first().click();
+  const hostRemoveM3 = hostPage.getByRole('dialog', { name: 'M3' });
+  await hostRemoveM3.getByRole('button', { name: 'Name and type' }).click();
+  await hostRemoveM3.getByRole('button', { name: 'Remove M3' }).click();
+  await hostPage
+    .getByRole('alertdialog')
+    .getByRole('button', { name: 'Remove', exact: true })
+    .click();
+  await expect(hostRemoveM3).toBeHidden();
+  await expect(dirtyNext.getByRole('alert')).toContainText('Removed by crew');
+  await crewPage.keyboard.press('Escape');
+  await expect(crewPage.getByRole('alertdialog')).toHaveCount(0);
+  await expect(dirtyNext).toBeHidden();
+});
+
+test('releasing a held row renamed by host preserves the host rename and filtered modal unfreeze keeps focus off body', async ({
+  makeContext
+}) => {
+  const { hostPage, crewPage } = await setupSharedPair(makeContext);
+
+  await hostPage.getByRole('button', { name: 'Add gear' }).click();
+  await hostPage.getByRole('button', { name: 'Add several' }).click();
+  await hostPage.getByLabel('Gear names', { exact: true }).fill('Pear\nPlum');
+  await hostPage
+    .getByRole('button', { name: 'Add 2 pots', exact: true })
+    .click();
+  await expect(hostPage.getByRole('main')).toContainText('Plum');
+
+  await tabOf(crewPage, 'Gear').click();
+  const pearRow = crewPage.getByRole('button', { name: /^Pear\b/ }).first();
+  await expect(pearRow).toBeVisible();
+
+  const box = await pearRow.boundingBox();
+  expect(box).not.toBeNull();
+  await crewPage.mouse.move(
+    (box?.x ?? 0) + (box?.width ?? 0) / 2,
+    (box?.y ?? 0) + (box?.height ?? 0) / 2
+  );
+  await crewPage.mouse.down();
+
+  await hostPage
+    .getByRole('button', { name: /^Pear\b/ })
+    .first()
+    .click();
+  const hostSheet = hostPage.getByRole('dialog', { name: 'Pear' });
+  await hostSheet.getByRole('button', { name: 'Name and type' }).click();
+  await hostSheet.getByLabel('Gear name', { exact: true }).fill('Peach');
+  await hostSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(hostSheet).toBeHidden();
+  await expect(hostPage.getByRole('main')).toContainText('Peach');
+  await crewPage.waitForTimeout(300);
+
+  await crewPage.mouse.up();
+  const crewSheet = crewPage.getByRole('dialog');
+  await expect(crewSheet).toBeVisible();
+  await expect(crewSheet.getByRole('heading', { name: 'Peach' })).toBeVisible();
+  await crewSheet.getByRole('button', { name: 'Name and type' }).click();
+  await crewSheet.getByRole('radio', { name: 'Net', exact: true }).click();
+  await crewSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(crewSheet).toBeHidden();
+
+  await expect(
+    hostPage.getByRole('button', { name: /^Peach\b/ }).first()
+  ).toHaveAccessibleDescription(/Net/);
+  await expect(
+    crewPage.getByRole('button', { name: /^Peach\b/ }).first()
+  ).toHaveAccessibleDescription(/Net/);
+  await expect(hostPage.getByRole('main')).not.toContainText('Pear');
+  await expect(crewPage.getByRole('main')).not.toContainText('Pear');
+  await expect(crewButton(crewPage)).toHaveAccessibleName('Crew 2, live');
+
+  await crewPage
+    .getByRole('group', { name: 'Gear status' })
+    .getByRole('button', { name: /^Available\b/ })
+    .click();
+  await crewPage
+    .getByRole('button', { name: /^Peach\b/ })
+    .first()
+    .click();
+  const prepSheet = crewPage.getByRole('dialog', { name: 'Peach' });
+  await prepSheet.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await prepSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(prepSheet).toBeHidden();
+  await expect(crewPage.getByRole('button', { name: /^Peach\b/ })).toHaveCount(
+    0
+  );
+  await expect(
+    crewPage.getByRole('button', { name: /^Plum\b/ }).first()
+  ).toBeFocused();
+
+  await crewPage
+    .getByRole('button', { name: /^Plum\b/ })
+    .first()
+    .click();
+  const lastSheet = crewPage.getByRole('dialog', { name: 'Plum' });
+  await lastSheet.getByRole('combobox', { name: 'Bait' }).fill('Herring');
+  await lastSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(lastSheet).toBeHidden();
+  await expect(crewPage.getByText('No matching gear')).toBeVisible();
+  expect(
+    await crewPage.evaluate(() => document.activeElement !== document.body)
+  ).toBe(true);
+});
+
+test('shared partial failure updates preparation baseline and reveals Clear preparation immediately', async ({
+  makeContext
+}) => {
+  const relay = createConvexRelay();
+  const hostContext = await makeContext();
+  await relay.attachContext(hostContext, [HOST], {
+    initialSignedIn: HOST.userId
+  });
+  const hostPage = await hostContext.newPage();
+  await injectStorageFaults(hostPage);
+  await hostPage.goto('/');
+  await hostPage.getByRole('button', { name: 'Turn on location' }).click();
+  await waitReady(hostPage);
+  await expect(
+    hostPage
+      .getByRole('banner')
+      .getByRole('button', { name: 'Account, synced' })
+  ).toBeVisible();
+
+  await tabOf(hostPage, 'Gear').click();
+  await hostPage.getByRole('button', { name: 'Share trip' }).click();
+  await expect(crewDialog(hostPage)).toBeVisible();
+  await closeSheet(crewDialog(hostPage));
+
+  await hostPage.getByRole('button', { name: 'Add gear' }).click();
+  await hostPage.getByLabel('Gear name', { exact: true }).fill('Pear');
+  await hostPage.getByRole('button', { name: 'Add pot', exact: true }).click();
+  const pearRow = hostPage.getByRole('button', { name: /^Pear\b/ }).first();
+  await expect(pearRow).toBeVisible();
+
+  await pearRow.click();
+  const sheet = hostPage.getByRole('dialog');
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Herring');
+  await sheet.getByRole('button', { name: 'Name and type' }).click();
+  await sheet.getByLabel('Gear name', { exact: true }).fill('Peach');
+  await failStorage(hostPage, 'writes');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet.getByRole('alert')).toContainText(
+    "Couldn't save gear, retry"
+  );
+  await expect(
+    sheet.getByRole('button', { name: 'Clear preparation', exact: true })
+  ).toBeVisible();
+
+  await failStorage(hostPage, null);
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet).toBeHidden();
+
+  await hostPage
+    .getByRole('button', { name: /^Peach\b/ })
+    .first()
+    .click();
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Squid'
+  );
+  await sheet.getByRole('button', { name: 'Close' }).first().click();
+  await expect(sheet).toBeHidden();
+
+  await hostPage
+    .getByRole('button', { name: /^Peach\b/ })
+    .first()
+    .click();
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Herring');
+  await sheet.getByRole('button', { name: 'Name and type' }).click();
+  await sheet.getByLabel('Gear name', { exact: true }).fill('Plum');
+  await failStorage(hostPage, 'writes');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet.getByRole('alert')).toContainText(
+    "Couldn't save gear, retry"
+  );
+  await failStorage(hostPage, null);
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill('Squid');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet).toBeHidden();
+
+  await hostPage
+    .getByRole('button', { name: /^Plum\b/ })
+    .first()
+    .click();
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Squid'
   );
 });

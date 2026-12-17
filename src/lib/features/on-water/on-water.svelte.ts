@@ -179,7 +179,6 @@ export class OnWater {
   #unsaved = $state.raw<readonly Unsaved[]>([]);
   #retrying = $state(false);
   #ending = $state(false);
-  localTick = $state(0);
   readonly unsaved = $derived(this.#unsaved.map(({ capture }) => capture));
   pending = $state.raw<PendingDrop | null>(null);
   readonly next = new NextDrop();
@@ -240,9 +239,6 @@ export class OnWater {
       positions: this.#positions,
       roster: this.roster,
       next: this.next,
-      bumpLocalTick: () => {
-        this.localTick += 1;
-      },
       trackSaving: (ids, run) => {
         this.#saving = [...this.#saving, ids];
         return run().finally(() => {
@@ -377,7 +373,6 @@ export class OnWater {
       )
     )
       return false;
-    if (this.#shared?.active()) this.localTick += 1;
     const attempt = this.#book.placeDrop(target);
     const waited = attempt.phase() === 'acquiring';
     this.pending = { kind, attempt, phase: attempt.phase(), waited };
@@ -482,7 +477,6 @@ export class OnWater {
   }
 
   #placed(placed: PlacedDrop, target: DropTarget) {
-    this.localTick += 1;
     const receipt = this.next.placed(
       target.details,
       placed.drop.id,

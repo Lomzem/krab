@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, toastOf } from './fixtures';
+import { expect, positionReady, test, toastOf } from './fixtures';
 
 const aboveKeyboard = (sheet: Element) => {
   const viewport = window.visualViewport;
@@ -119,17 +119,31 @@ test('Gear keeps multiline entry steady and inline Save reachable above the keyb
   }
   await expect(field).toHaveValue('One\nTwo\nThree\nFour\n');
   await page.getByRole('button', { name: 'Add 4 pots' }).tap();
-  await page.getByRole('button', { name: 'Edit gear Four' }).tap();
-  const rename = page.getByLabel('Gear name', { exact: true });
-  const save = page.getByRole('button', { name: 'Save', exact: true });
-  await expect(rename).toBeFocused();
+  await page
+    .getByRole('list', { name: 'My gear' })
+    .getByRole('button', { name: /^Four\b/ })
+    .tap();
+  const sheet = page.getByRole('dialog');
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: 'Name and type' }).tap();
+  const rename = sheet.getByLabel('Gear name', { exact: true });
+  const remove = sheet.getByRole('button', { name: 'Remove Four' });
+  const save = sheet.getByRole('button', { name: 'Save', exact: true });
   await expectEntrySize(rename);
+  await rename.tap();
+  await expect(rename).toBeFocused();
   await simulateKeyboard(page);
+  await expect.poll(() => sheet.evaluate(aboveKeyboard)).toBe(true);
   await expect.poll(() => save.evaluate(inVisualViewport)).toBe(true);
-  expect(await rename.evaluate(inVisualViewport)).toBe(true);
+  await expect.poll(() => rename.evaluate(inVisualViewport)).toBe(true);
+  await remove.scrollIntoViewIfNeeded();
+  await expect.poll(() => remove.evaluate(inVisualViewport)).toBe(true);
   await rename.fill('North');
   await save.tap();
-  const renamed = page.getByRole('button', { name: 'Edit gear North' });
+  await expect(sheet).toBeHidden();
+  const renamed = page
+    .getByRole('list', { name: 'My gear' })
+    .getByRole('button', { name: /^North\b/ });
   await expect(renamed).toBeFocused();
   await expect(renamed).toBeInViewport({ ratio: 1 });
 });
@@ -137,7 +151,7 @@ test('Gear keeps multiline entry steady and inline Save reachable above the keyb
 test('Map filter, End trip and Account move focus inside on their first open while their code loads', async ({
   page
 }) => {
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).tap();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 

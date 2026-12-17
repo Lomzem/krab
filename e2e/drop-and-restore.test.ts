@@ -1,4 +1,4 @@
-import { expect, tapsDuring, test, toastOf } from './fixtures';
+import { expect, positionReady, tapsDuring, test, toastOf } from './fixtures';
 import { MADE_UP_SEA } from '../playwright.config';
 import { expectAccessibleInBothThemes } from './accessibility';
 
@@ -34,7 +34,7 @@ test('a pot dropped with a granted fix is listed under Gear and survives a reloa
   await expectAccessibleInBothThemes(page);
 
   await turnOnLocation.click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   const dropTaps = await tapsDuring(page, async () => {
     await page.getByRole('button', { name: 'Drop pot' }).tap();
     await expect(toastOf(page)).toContainText('Pot 1 dropped');

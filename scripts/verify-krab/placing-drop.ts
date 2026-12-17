@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { expect, test } from './recipe';
-import { toastOf } from '../../e2e/fixtures';
+import { positionReady, toastOf } from '../../e2e/fixtures';
 import { expectDoctorReceipt, readTrips, recorder } from './evidence';
 import { MADE_UP_SEA } from '../../playwright.config';
 
@@ -29,8 +29,8 @@ test('placing a drop from Map survives reload', async ({
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
   await page.getByRole('button', { name: 'Turn on location' }).click();
   log('acknowledge location explanation');
-  await expect(page.getByText('Finding position')).toBeHidden();
-  log('Finding position clears');
+  await positionReady(page);
+  log('position ready');
   await capture('02-before-drop');
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');

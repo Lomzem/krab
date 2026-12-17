@@ -758,8 +758,6 @@ const runPartnerEdit = async (
   }
 ): Promise<void> => {
   await partnerPage.getByRole('tab', { name: 'Gear', exact: true }).click();
-  const showUpdates = partnerPage.getByRole('button', { name: 'Show updates' });
-  if (await showUpdates.isVisible()) await showUpdates.click();
   await partnerPage
     .getByRole('main')
     .getByRole('button')
@@ -844,8 +842,10 @@ const bootstrapSharedSession = async (
     .getByRole('button', { name: 'Drop pot' })
     .waitFor({ state: 'visible', timeout: 10_000 });
   await primaryPage
-    .getByText('Finding position')
-    .waitFor({ state: 'hidden', timeout: 10_000 });
+    .locator(
+      'button[aria-label="Centre on my position"]:not([aria-disabled="true"])'
+    )
+    .waitFor({ state: 'visible', timeout: 10_000 });
   await primaryPage
     .getByRole('banner')
     .getByRole('button', { name: 'Account, synced' })
@@ -1208,8 +1208,10 @@ const runScenario = async (
         .getByRole('button', { name: 'Drop pot' })
         .waitFor({ state: 'visible', timeout: 10_000 });
       await primaryPage
-        .getByText('Finding position')
-        .waitFor({ state: 'hidden', timeout: 10_000 });
+        .locator(
+          'button[aria-label="Centre on my position"]:not([aria-disabled="true"])'
+        )
+        .waitFor({ state: 'visible', timeout: 10_000 });
     }
 
     const cliResult = await runBombadilCli(

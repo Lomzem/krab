@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { Locator, Page } from '@playwright/test';
 import type { Manifest } from 'vite';
 import { contrastRatio, expectAccessibleInBothThemes } from './accessibility';
-import { expect, test } from './fixtures';
+import { expect, positionReady, test } from './fixtures';
 
 const CLOUD = /clerk|convex/i;
 
@@ -147,7 +147,7 @@ test('a phone nobody signed in on makes no Clerk or Convex request and loads no 
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(
     page.getByRole('region', { name: 'Messages' }).getByText('Pot 1 dropped')
@@ -218,7 +218,7 @@ test('navigation switches to a left side rail on wide and short landscape viewpo
 }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  await expect(page.getByText('Finding position')).toBeHidden();
+  await positionReady(page);
 
   const tabs = page.getByRole('tablist', { name: 'Screens' });
   const nav = page.getByRole('banner');

@@ -1,4 +1,5 @@
 import type { LatLon } from '#lib/shared/lat-lon.js';
+import { compareGearNames } from './gear-order';
 import type { ChipFace, Layer } from './pin-chip';
 
 export type HereItem = ChipFace & {
@@ -80,11 +81,9 @@ export const groupChip = (
   };
 };
 
-const NAMES = new Intl.Collator('en', { numeric: true });
-
 export const inListOrder = (items: readonly HereItem[]) =>
   items.toSorted(
     (a, b) =>
       LAYER_RANK.indexOf(a.layer) - LAYER_RANK.indexOf(b.layer) ||
-      NAMES.compare(a.name, b.name)
+      compareGearNames(a.name, b.name)
   );

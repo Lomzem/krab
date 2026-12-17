@@ -23,9 +23,11 @@
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import Confirm from './Confirm.svelte';
   import { crewAlertOf, PROBLEM } from './controls';
+  import { compareGearRows } from './gear-order';
   import GearForm from './GearForm.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
+  import { modalOpen } from './modal.svelte';
   import ListTotal from './ListTotal.svelte';
   import GearListRow from './GearListRow.svelte';
   import type {
@@ -55,8 +57,6 @@
     crewStatus = 'idle',
     conflictCount = 0,
     recoveryCount = 0,
-    remoteTick = 0,
-    localTick = 0,
     onshare,
     onjoin,
     oncrew,
@@ -85,8 +85,6 @@
     crewStatus?: SharedStatus;
     conflictCount?: number;
     recoveryCount?: number;
-    remoteTick?: number;
-    localTick?: number;
     onshare?: () => void;
     onjoin?: () => void;
     oncrew?: () => void;
@@ -97,86 +95,256 @@
     heading?: HTMLHeadingElement;
   } = $props();
 
-  const sharedFingerprint = (
-    nextGear: ActiveGear | null,
-    nextBoard: GearBoard
-  ): string => {
-    const inWater = (nextGear?.inWater ?? []).map(
-      ({ drop, gear: g }) =>
-        `${drop.id}|${g.id}|${g.code ?? ''}|${g.kind}|${String(g.number)}|${drop.label}|${drop.bait}|${String(drop.depthFt ?? '')}|${drop.notes}|${String(drop.liftedAt ?? '')}`
-    );
-    const done = (nextGear?.collected ?? []).map(
-      ({ drop, gear: g }) =>
-        `${drop.id}|${g.id}|${g.code ?? ''}|${g.kind}|${String(g.number)}|${drop.label}|${drop.bait}|${String(drop.depthFt ?? '')}|${drop.notes}|${String(drop.collectedAt ?? '')}|${JSON.stringify(drop.catch)}`
-    );
-    const avail = nextBoard.available.map(
-      ({ item }) => `${item.gearId ?? ''}|${item.code}|${item.kind}`
-    );
-    return `${inWater.join(';')}#${done.join(';')}#${avail.join(';')}`;
+  type ScrollCandidate = {
+    readonly el: HTMLElement;
+    readonly top: number;
+  };
+  type ScrollAnchor = {
+    readonly main: HTMLElement;
+    readonly focused: ScrollCandidate | null;
+    readonly candidates: readonly ScrollCandidate[];
   };
 
-  let shownGear = $state.raw<ActiveGear | null>(untrack(() => gear));
-  let shownBoard = $state.raw<GearBoard>(untrack(() => board));
-  let shownFp = untrack(() => sharedFingerprint(gear, board));
-  let shownRemoteTick = untrack(() => remoteTick);
-  let shownLocalTick = untrack(() => localTick);
-  let wasActive = untrack(() => active);
-  let wasShared = untrack(() => sharedActive);
-  let hasBuffered = $state(false);
+  let panel = $state<HTMLDivElement>();
+  let latestGear = untrack(() => gear);
+  let latestBoard = untrack(() => board);
+  let frozenGear = $state.raw<ActiveGear | null>(untrack(() => gear));
+  let frozenBoard = $state.raw<GearBoard>(untrack(() => board));
+  let wasHolding = false;
+  let pointerHeld = $state(false);
+  let activePointerId: number | null = null;
+  let pointerReleaseFrame = 0;
+  let scrollAnchorFrame = 0;
+  const covered = $derived(modalOpen());
+  const holding = $derived(sharedActive && active && (pointerHeld || covered));
 
   $effect.pre(() => {
     const nextGear = gear;
     const nextBoard = board;
-    const nextActive = active;
-    const nextShared = sharedActive;
-    const nextRemote = remoteTick;
-    const nextLocal = localTick;
+    const nextHolding = holding;
     untrack(() => {
-      const entering = (nextActive && !wasActive) || nextShared !== wasShared;
-      wasActive = nextActive;
-      wasShared = nextShared;
-      const nextFp = sharedFingerprint(nextGear, nextBoard);
-      if (!nextActive || !nextShared || entering) {
-        shownGear = nextGear;
-        shownBoard = nextBoard;
-        shownFp = nextFp;
-        shownRemoteTick = nextRemote;
-        shownLocalTick = nextLocal;
-        hasBuffered = false;
-        return;
+      if (nextHolding && !wasHolding) {
+        frozenGear = latestGear;
+        frozenBoard = latestBoard;
       }
-      if (nextLocal !== shownLocalTick) {
-        shownGear = nextGear;
-        shownBoard = nextBoard;
-        shownFp = nextFp;
-        shownRemoteTick = nextRemote;
-        shownLocalTick = nextLocal;
-        hasBuffered = false;
-        return;
-      }
-      if (nextFp !== shownFp || nextRemote !== shownRemoteTick) {
-        if (nextFp !== shownFp) hasBuffered = true;
-        else shownRemoteTick = nextRemote;
-        return;
-      }
-      if (!hasBuffered) {
-        shownGear = nextGear;
-        shownBoard = nextBoard;
+      wasHolding = nextHolding;
+      if (!nextHolding) {
+        latestGear = nextGear;
+        latestBoard = nextBoard;
       }
     });
   });
 
-  const flushUpdates = () => {
-    shownGear = gear;
-    shownBoard = board;
-    shownFp = sharedFingerprint(gear, board);
-    shownRemoteTick = remoteTick;
-    shownLocalTick = localTick;
-    hasBuffered = false;
+  const liveGear = $derived(holding ? frozenGear : gear);
+  const liveBoard = $derived(holding ? frozenBoard : board);
+
+  const stopPointerHold = () => {
+    activePointerId = null;
+    cancelAnimationFrame(pointerReleaseFrame);
+    pointerReleaseFrame = 0;
+    pointerHeld = false;
   };
 
-  const viewGear = $derived(sharedActive && active ? shownGear : gear);
-  const viewBoard = $derived(sharedActive && active ? shownBoard : board);
+  const releaseAfterClick = () => {
+    if (!pointerHeld) return;
+    cancelAnimationFrame(pointerReleaseFrame);
+    pointerReleaseFrame = requestAnimationFrame(() => {
+      pointerReleaseFrame = 0;
+      pointerHeld = false;
+    });
+  };
+
+  const watchPointerHold: Attachment<HTMLElement> = (panelNode) => {
+    const onDown = (event: PointerEvent) => {
+      if (!sharedActive || !event.isPrimary || event.button !== 0) return;
+      if (!(event.target instanceof Element) || !event.target.closest('li'))
+        return;
+      cancelAnimationFrame(pointerReleaseFrame);
+      pointerReleaseFrame = 0;
+      activePointerId = event.pointerId;
+      if (!holding) {
+        frozenGear = gear;
+        frozenBoard = board;
+      }
+      pointerHeld = true;
+    };
+    const onUp = (event: PointerEvent) => {
+      if (activePointerId === null || event.pointerId !== activePointerId)
+        return;
+      activePointerId = null;
+      releaseAfterClick();
+    };
+    const onCancel = (event: PointerEvent) => {
+      if (activePointerId === null || event.pointerId !== activePointerId)
+        return;
+      stopPointerHold();
+    };
+    const onVisibility = () => {
+      if (document.hidden) stopPointerHold();
+    };
+    panelNode.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onCancel, true);
+    window.addEventListener('lostpointercapture', onCancel, true);
+    window.addEventListener('blur', stopPointerHold);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      panelNode.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      window.removeEventListener('lostpointercapture', onCancel, true);
+      window.removeEventListener('blur', stopPointerHold);
+      document.removeEventListener('visibilitychange', onVisibility);
+      stopPointerHold();
+    };
+  };
+
+  const captureScrollAnchor = (container: HTMLElement): ScrollAnchor | null => {
+    const main = container.closest('main');
+    if (!main || main.scrollTop <= 0) return null;
+    const bounds = main.getBoundingClientRect();
+    const rows = container.querySelectorAll<HTMLElement>('li');
+    if (rows.length === 0) return null;
+    let focusedCandidate: ScrollCandidate | null = null;
+    const activeRow = document.activeElement?.closest('li');
+    const focused =
+      activeRow instanceof HTMLElement && container.contains(activeRow)
+        ? activeRow
+        : null;
+    if (focused) {
+      const rect = focused.getBoundingClientRect();
+      if (
+        rect.height > 0 &&
+        rect.bottom > bounds.top &&
+        rect.top < bounds.bottom
+      ) {
+        focusedCandidate = { el: focused, top: rect.top };
+      }
+    }
+    const candidates: ScrollCandidate[] = [];
+    const partial: ScrollCandidate[] = [];
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (rect.top > bounds.bottom) break;
+      if (rect.top >= bounds.top - 0.5 && rect.bottom <= bounds.bottom + 0.5) {
+        candidates.push({ el: row, top: rect.top });
+      } else if (rect.bottom > bounds.top && rect.top < bounds.bottom) {
+        partial.push({ el: row, top: rect.top });
+      }
+    }
+    candidates.push(...partial);
+    return focusedCandidate !== null || candidates.length > 0
+      ? { main, focused: focusedCandidate, candidates }
+      : null;
+  };
+
+  let scrollAnchor: ScrollAnchor | null = null;
+
+  const watchScrollAnchor: Attachment<HTMLElement> = (panelNode) => {
+    const main = panelNode.closest('main');
+    const refresh = () => {
+      scrollAnchor = captureScrollAnchor(panelNode);
+    };
+    const onScroll = () => {
+      if (scrollAnchorFrame) return;
+      scrollAnchorFrame = requestAnimationFrame(() => {
+        scrollAnchorFrame = 0;
+        refresh();
+      });
+    };
+    refresh();
+    main?.addEventListener('scroll', onScroll, { passive: true });
+    panelNode.addEventListener('focusin', refresh, true);
+    return () => {
+      cancelAnimationFrame(scrollAnchorFrame);
+      scrollAnchorFrame = 0;
+      main?.removeEventListener('scroll', onScroll);
+      panelNode.removeEventListener('focusin', refresh, true);
+      scrollAnchor = null;
+    };
+  };
+
+  $effect.pre(() => {
+    const nextActive = active;
+    const trackedGear = liveGear;
+    const trackedBoard = liveBoard;
+    if (!nextActive || (trackedGear === null && !trackedBoard.configured)) {
+      cancelAnimationFrame(scrollAnchorFrame);
+      scrollAnchorFrame = 0;
+      scrollAnchor = null;
+      return;
+    }
+    untrack(() => {
+      if (panel && (scrollAnchor === null || scrollAnchorFrame !== 0)) {
+        cancelAnimationFrame(scrollAnchorFrame);
+        scrollAnchorFrame = 0;
+        scrollAnchor = captureScrollAnchor(panel);
+      }
+    });
+  });
+
+  const consensusDelta = (deltas: readonly number[]): number | null => {
+    if (deltas.length === 0) return null;
+    let best = deltas[0];
+    let bestCount = 0;
+    for (const candidate of deltas) {
+      let count = 0;
+      for (const other of deltas) {
+        if (Math.abs(other - candidate) <= 1) count += 1;
+      }
+      if (
+        count > bestCount ||
+        (count === bestCount && Math.abs(candidate) < Math.abs(best))
+      ) {
+        bestCount = count;
+        best = candidate;
+      }
+    }
+    return best;
+  };
+
+  const applyScrollAnchor = (pending: ScrollAnchor) => {
+    if (pending.main.scrollTop <= 0) return;
+    if (pending.focused?.el.isConnected) {
+      const rect = pending.focused.el.getBoundingClientRect();
+      if (rect.height > 0) {
+        const delta = rect.top - pending.focused.top;
+        if (Math.abs(delta) >= 0.25) pending.main.scrollTop += delta;
+        return;
+      }
+    }
+    const deltas: number[] = [];
+    for (const candidate of pending.candidates) {
+      if (!candidate.el.isConnected) continue;
+      const rect = candidate.el.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      deltas.push(rect.top - candidate.top);
+    }
+    const delta = consensusDelta(deltas);
+    if (delta !== null && Math.abs(delta) >= 0.25) {
+      pending.main.scrollTop += delta;
+    }
+  };
+
+  $effect(() => {
+    const isActive = active;
+    const trackedGear = liveGear;
+    const trackedBoard = liveBoard;
+    if (!isActive || (trackedGear === null && !trackedBoard.configured)) return;
+    untrack(() => {
+      if (scrollAnchor) applyScrollAnchor(scrollAnchor);
+      scrollAnchor = panel ? captureScrollAnchor(panel) : null;
+    });
+  });
+
+  $effect(() => {
+    const uiKey = `${filter}|${search ?? ''}|${String(adding)}|${String(collectedExpanded)}`;
+    if (!uiKey) return;
+    untrack(() => {
+      scrollAnchor = panel ? captureScrollAnchor(panel) : null;
+    });
+  });
 
   const crewIcon = $derived(
     crewStatus === 'offline' || crewStatus === 'error'
@@ -199,19 +367,16 @@
     return `${base}, offline`;
   });
 
-  const collected = $derived(viewGear?.collected ?? []);
+  const collected = $derived(liveGear?.collected ?? []);
   const ready = $derived(
-    viewBoard.available.filter((slot) => slot.state === 'ready').length
+    liveBoard.available.filter((slot) => slot.state === 'ready').length
   );
-  const available = $derived(viewBoard.available.length - ready);
-  const empty = $derived(!viewBoard.configured && !viewGear);
+  const available = $derived(liveBoard.available.length - ready);
+  const empty = $derived(!liveBoard.configured && !liveGear);
   let adding = $state(false);
   let names = $state('');
   let multiple = $state(false);
   let kind = $state<Kind>('pot');
-  type Edit = { code: string; name: string; kind: Kind };
-  const drafts = new SvelteMap<string, Edit>();
-  let editing = $state<Edit | null>(null);
   let removing = $state.raw<BoardSlot | null>(null);
   let removeFailed = $state(false);
   let opener: HTMLElement | null = null;
@@ -222,32 +387,36 @@
     {
       value: 'all',
       label: 'All',
-      count: viewBoard.slots.length + viewBoard.extraInWater.length
+      count: liveBoard.slots.length + liveBoard.extraInWater.length
     },
     { value: 'available', label: 'Available', count: available },
     { value: 'ready', label: 'Ready', count: ready },
     {
       value: 'in-water',
       label: 'In water',
-      count: viewGear?.inWater.length ?? 0
+      count: liveGear?.inWater.length ?? 0
     }
   ] as const);
   const matches = (name: string) =>
     !search || gearCodeKey(name).includes(gearCodeKey(search));
   const aboard = $derived(
     filter === 'all'
-      ? (viewGear?.aboard.filter((row) => matches(row.name)) ?? [])
+      ? (liveGear?.aboard
+          .filter((row) => matches(row.name))
+          .toSorted(compareGearRows) ?? [])
       : []
   );
-  const slots = $derived(
-    viewBoard.slots.filter(
+  const matchingSlots = (source: GearBoard) =>
+    source.slots.filter(
       (slot) =>
         (filter === 'all' || slot.state === filter) && matches(slot.item.code)
-    )
-  );
+    );
+  const slots = $derived(matchingSlots(liveBoard));
   const extras = $derived(
     filter === 'all' || filter === 'in-water'
-      ? viewBoard.extraInWater.filter((row) => matches(row.name))
+      ? liveBoard.extraInWater
+          .filter((row) => matches(row.name))
+          .toSorted(compareGearRows)
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
@@ -266,15 +435,15 @@
   );
   const collectedByDay = $derived(dayGroups(shownCollected));
   const searchable = $derived(
-    viewBoard.configured
-      ? viewBoard.slots.length >= 8
-      : viewBoard.extraInWater.length +
-          (viewGear?.aboard.length ?? 0) +
+    liveBoard.configured
+      ? liveBoard.slots.length >= 8
+      : liveBoard.extraInWater.length +
+          (liveGear?.aboard.length ?? 0) +
           collected.length >=
           10
   );
   const nothingMatches = $derived(
-    (viewBoard.configured || Boolean(search)) &&
+    (liveBoard.configured || Boolean(search)) &&
       slots.length === 0 &&
       extras.length === 0 &&
       aboard.length === 0 &&
@@ -330,11 +499,13 @@
       filter = 'all';
     }
     await tick();
-    if (code)
-      document
-        .querySelector<HTMLElement>(`[data-roster-code="${CSS.escape(code)}"]`)
-        ?.focus();
-    else document.getElementById('add-gear')?.focus();
+    if (code) {
+      const target = document.querySelector<HTMLElement>(
+        `[data-roster-code="${CSS.escape(code)}"]`
+      );
+      target?.closest('li')?.scrollIntoView({ block: 'nearest' });
+      target?.focus();
+    } else document.getElementById('add-gear')?.focus();
   };
 
   const showMoreCollected = async () => {
@@ -353,29 +524,91 @@
     document.getElementById('gear-search-toggle')?.focus();
   };
 
-  const pauseEdit = () => {
-    if (!editing) return;
-    const original = roster.items.find((item) => item.code === editing?.code);
-    if (editing.name !== editing.code || editing.kind !== original?.kind)
-      drafts.set(editing.code, editing);
-    editing = null;
-  };
-
-  const startEdit = (item: RosterGear) => {
-    adding = false;
-    pauseEdit();
-    editing = drafts.get(item.code) ?? { ...item, name: item.code };
-    drafts.delete(item.code);
-    void focusField('gear-name');
-  };
-
-  const finishEdit = async (code: string) => {
-    editing = null;
+  export const revealRenamed = (code: string) => {
     if (!matches(code)) search = null;
-    await tick();
-    document
-      .querySelector<HTMLElement>(`[data-edit="${CSS.escape(code)}"]`)
-      ?.focus();
+  };
+
+  const sameGear = (a: RosterGear, b: RosterGear) =>
+    a === b || (a.gearId !== undefined && a.gearId === b.gearId);
+
+  export const neighborAfterRemove = (target: RosterGear): BoardSlot | null => {
+    const index = slots.findIndex((slot) => sameGear(slot.item, target));
+    if (index === -1) return null;
+    const liveCurrent = matchingSlots(board);
+    const remaining = slots.filter(
+      (slot) =>
+        !sameGear(slot.item, target) &&
+        liveCurrent.some((live) => sameGear(live.item, slot.item))
+    );
+    const offset = slots
+      .slice(0, index)
+      .filter((slot) =>
+        remaining.some((entry) => sameGear(entry.item, slot.item))
+      ).length;
+    return remaining.at(offset) ?? remaining.at(offset - 1) ?? null;
+  };
+
+  export const clearEmptyFilters = () => {
+    if (!board.configured) {
+      search = null;
+      filter = 'all';
+    }
+  };
+
+  const rowTarget = (slot: BoardSlot) =>
+    slot.state === 'in-water'
+      ? document.querySelector<HTMLElement>(
+          `[data-drop="${CSS.escape(slot.row.drop.id)}"]`
+        )
+      : document.querySelector<HTMLElement>(
+          `[data-roster-code="${CSS.escape(slot.item.code)}"]`
+        );
+
+  export const liveFocusTarget = (
+    code: string | null,
+    openerEl: HTMLElement | null
+  ): HTMLElement | null => {
+    const current = matchingSlots(board);
+    if (code) {
+      const codeKey = gearCodeKey(code);
+      const liveMatch = current.find(
+        (slot) => gearCodeKey(slot.item.code) === codeKey
+      );
+      if (liveMatch) {
+        return (
+          rowTarget(liveMatch) ?? (openerEl?.isConnected ? openerEl : null)
+        );
+      }
+    }
+    const openerCode = openerEl?.dataset.rosterCode ?? code;
+    if (openerCode) {
+      const openerKey = gearCodeKey(openerCode);
+      const index = slots.findIndex(
+        (slot) => gearCodeKey(slot.item.code) === openerKey
+      );
+      if (index !== -1) {
+        const surviving = slots.filter((slot) =>
+          current.some((live) => sameGear(live.item, slot.item))
+        );
+        const offset = slots
+          .slice(0, index)
+          .filter((slot) =>
+            surviving.some((entry) => sameGear(entry.item, slot.item))
+          ).length;
+        const neighbor = surviving.at(offset) ?? surviving.at(offset - 1);
+        const neighborEl = neighbor ? rowTarget(neighbor) : null;
+        if (neighborEl) return neighborEl;
+      }
+    }
+    for (const slot of current) {
+      const target = rowTarget(slot);
+      if (target) return target;
+    }
+    return (
+      panel?.querySelector<HTMLElement>(
+        '[aria-label="Gear status"] [aria-pressed="true"]'
+      ) ?? null
+    );
   };
 
   const askRemove = (slot: BoardSlot, button: HTMLElement) => {
@@ -387,27 +620,17 @@
   const remove = async () => {
     const target = removing;
     if (!target) return;
-    const index = slots.findIndex((slot) => slot.item === target.item);
+    const neighbor = neighborAfterRemove(target.item);
     const removed = roster.shared
-      ? await roster.removeShared(target.item.code)
+      ? await roster.removeShared(target.item.code, target.item.gearId)
       : roster.remove(target.item.code);
     if (!removed) {
       removeFailed = true;
       return;
     }
-    if (editing?.code === target.item.code) editing = null;
-    drafts.delete(target.item.code);
     removing = null;
-    if (!viewBoard.configured) {
-      search = null;
-      filter = 'all';
-    }
-    const neighbor = slots.at(index) ?? slots.at(index - 1);
-    opener = neighbor
-      ? document.querySelector<HTMLElement>(
-          `[data-edit="${CSS.escape(neighbor.item.code)}"]`
-        )
-      : null;
+    clearEmptyFilters();
+    opener = neighbor ? rowTarget(neighbor) : null;
   };
 
   const listClass =
@@ -489,26 +712,12 @@
 {#snippet boardRow(slot: BoardSlot)}
   {#if slot.state === 'in-water'}
     {@render gearRow(slot.row, slot)}
-  {:else if editing?.code === slot.item.code}
-    <li class="rounded-panel ring-2 ring-primary-ink ring-inset">
-      <GearForm
-        {roster}
-        gear={viewGear}
-        {slot}
-        bind:name={editing.name}
-        bind:kind={editing.kind}
-        ondone={(code) => void finishEdit(code ?? slot.item.code)}
-        onremove={(button) => {
-          askRemove(slot, button);
-        }}
-      />
-    </li>
   {:else}
     <GearListRow
       kind={slot.item.kind}
       name={slot.item.code}
       state={slot.state}
-      next={viewBoard.selected === slot.item}
+      next={liveBoard.selected === slot.item}
       onopen={(opener) => {
         onprepare(slot.item, opener);
       }}
@@ -523,30 +732,9 @@
       {:else}
         Available
       {/if}
-      {#if drafts.has(slot.item.code)}
-        <span
-          aria-hidden="true"
-          class="pl-1 text-xs font-semibold text-primary-ink">Draft</span
-        >
-      {/if}
-      {#snippet action()}
-        <Button
-          class={actionClass}
-          data-edit={slot.item.code}
-          aria-label="Edit gear {slot.item.code}"
-          aria-description={drafts.has(slot.item.code)
-            ? 'Resume draft'
-            : undefined}
-          onclick={() => {
-            startEdit(slot.item);
-          }}
-        >
-          <Icon name="edit" size={18} />
-        </Button>
-      {/snippet}
       {#snippet trailing()}
         {#if slot.state === 'ready'}
-          <span class="font-semibold text-primary-ink">Edit prep</span>
+          <span class="font-semibold text-primary-ink">Edit</span>
         {:else}
           <span class="font-semibold text-primary-ink">Prepare</span>
         {/if}
@@ -584,7 +772,10 @@
 
 {#if active}
   <div
+    bind:this={panel}
     {@attach fitKeyboard}
+    {@attach watchPointerHold}
+    {@attach watchScrollAnchor}
     class="@container mx-auto w-full max-w-2xl px-3 pt-3 pb-8 sm:px-5 sm:pt-6"
   >
     <header class="flex flex-wrap items-center justify-between gap-2">
@@ -616,7 +807,6 @@
             onclick={() => {
               adding = !adding;
               if (adding) {
-                pauseEdit();
                 if (!names) multiple = false;
                 void focusField('gear-names', false);
               }
@@ -653,14 +843,6 @@
               ></span>
             {/if}
           </UiButton>
-          {#if hasBuffered}
-            <UiButton
-              size="compact"
-              variant="accent-outline"
-              class="ml-auto shrink-0"
-              onclick={flushUpdates}>Show updates</UiButton
-            >
-          {/if}
         {:else}
           <UiButton
             attach={attachShareButton}
@@ -722,7 +904,7 @@
       >
         <GearForm
           {roster}
-          gear={viewGear}
+          gear={liveGear}
           bind:name={names}
           bind:multiple
           bind:kind
@@ -731,18 +913,18 @@
       </div>
     {/if}
     {#if !empty}
-      {#if viewGear}
+      {#if liveGear}
         <div class="my-2 flex flex-wrap items-center gap-2">
-          {#if !viewBoard.configured}
+          {#if !liveBoard.configured}
             <ListTotal
-              count={viewGear.inWater.length}
+              count={liveGear.inWater.length}
               label="in the water"
-              spoken={viewGear.counts.inWater}
+              spoken={liveGear.counts.inWater}
             />
             <ListTotal
-              count={viewGear.collectedCount}
+              count={liveGear.collectedCount}
               label="collected"
-              spoken={viewGear.counts.collected}
+              spoken={liveGear.counts.collected}
             />
           {/if}
           {#if !sharedActive || isHost}
@@ -770,7 +952,7 @@
           autocomplete="off"
         />
       {/if}
-      {#if viewBoard.configured}
+      {#if liveBoard.configured}
         <div
           role="group"
           aria-label="Gear status"
@@ -804,32 +986,32 @@
       {/if}
       {#if slots.length}
         <ul aria-label="My gear" class={listClass}>
-          {#each slots as slot (slot.item.code)}
+          {#each slots as slot (slot.item.gearId ?? gearCodeKey(slot.item.code))}
             {@render boardRow(slot)}
           {/each}
         </ul>
       {/if}
       {#if extras.length > 0}
         <div
-          role={viewBoard.configured ? 'region' : undefined}
-          aria-labelledby={viewBoard.configured
+          role={liveBoard.configured ? 'region' : undefined}
+          aria-labelledby={liveBoard.configured
             ? 'other-in-water-title'
             : undefined}
         >
-          {#if viewBoard.configured}
+          {#if liveBoard.configured}
             <h2 id="other-in-water-title" class="mt-6 {groupClass}">
               Other in water
             </h2>
           {/if}
           {#each inWaterByDay as group (group.day.number)}
-            {@const id = `${viewBoard.configured ? 'extra-' : ''}day-${String(group.day.number)}-title`}
+            {@const id = `${liveBoard.configured ? 'extra-' : ''}day-${String(group.day.number)}-title`}
             <section
-              aria-labelledby={viewBoard.configured
+              aria-labelledby={liveBoard.configured
                 ? `other-in-water-title ${id}`
                 : id}
               class="mt-4"
             >
-              {#if viewBoard.configured}
+              {#if liveBoard.configured}
                 <h3
                   {id}
                   class="mb-2 text-sm font-semibold text-muted-foreground"
@@ -883,7 +1065,7 @@
         <section aria-labelledby="collected-title" class="mt-6">
           <h2 id="collected-title" class={groupClass}>
             Collected
-            {#if viewBoard.configured}<span
+            {#if liveBoard.configured}<span
                 class="text-muted-foreground tabular-nums"
                 aria-hidden="true">{collected.length}</span
               >{/if}
