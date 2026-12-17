@@ -290,15 +290,17 @@
         </div>
       {/if}
       <div
-        class="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-4"
+        class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border pt-4"
       >
         <dt class="text-base text-muted-foreground">Trip backup</dt>
         <dd class="text-base font-semibold" role="status">{syncText}</dd>
+        <dd class="basis-full text-sm text-muted-foreground">
+          {status.pending > 0
+            ? 'Saved locally · Backup pending'
+            : 'Saved locally · Backed up'}
+        </dd>
       </div>
     </dl>
-    <p class={['mt-2 text-base', status.pending === 0 && 'invisible']}>
-      Saved locally · Backup pending
-    </p>
     {#if cloud.configured}
       <div class="mt-4 grid gap-3 border-t border-border pt-4">
         <p class="text-base font-semibold">Shared trip</p>

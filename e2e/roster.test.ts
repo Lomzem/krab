@@ -26,8 +26,9 @@ const dropRegion = (page: Page) =>
 
 const addRosterGear = async (page: Page, name: string, kind: 'Pot' | 'Net') => {
   const field = page.getByLabel('Gear name', { exact: true });
-  if (!(await field.isVisible()))
-    await page.getByRole('button', { name: 'Add gear' }).click();
+  const open = page.getByRole('button', { name: 'Add gear' });
+  await expect(field.or(open)).toBeVisible();
+  if (!(await field.isVisible())) await open.click();
   await page.getByRole('radio', { name: kind, exact: true }).click();
   await field.fill(name);
   await page

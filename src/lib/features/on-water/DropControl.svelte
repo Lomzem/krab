@@ -2,6 +2,13 @@
   import { Button } from '@ui-sdk/svelte/button';
   import type { Attachment } from 'svelte/attachments';
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
+  import {
+    ScrollArea,
+    ScrollAreaContent,
+    ScrollAreaScrollbar,
+    ScrollAreaThumb,
+    ScrollAreaViewport
+  } from '@ui-sdk/svelte/scroll-area';
   import { FOCUS, FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
@@ -63,17 +70,20 @@
   });
 
   const revealSelection = (node: HTMLElement) => {
-    const strip = node.parentElement;
-    if (!strip) return;
+    const strip = node.closest<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]'
+    );
+    const group = node.parentElement;
+    if (!strip || !group) return;
     const layout = new ResizeObserver(() => {
-      const left = node.offsetLeft;
-      const right = left + node.offsetWidth;
-      if (left < strip.scrollLeft) strip.scrollLeft = left;
-      else if (right > strip.scrollLeft + strip.clientWidth)
-        strip.scrollLeft = right - strip.clientWidth;
+      const box = strip.getBoundingClientRect();
+      const item = node.getBoundingClientRect();
+      if (item.left < box.left) strip.scrollLeft += item.left - box.left;
+      else if (item.right > box.right)
+        strip.scrollLeft += item.right - box.right;
     });
     layout.observe(strip);
-    for (const option of strip.children) layout.observe(option);
+    for (const option of group.children) layout.observe(option);
     return () => {
       layout.disconnect();
     };
@@ -111,49 +121,63 @@
       <div
         class="flex w-full min-w-0 items-center gap-1.5 @max-[13rem]:flex-1 @max-[13rem]:gap-0 compact:flex-1"
       >
-        <RadioGroup
-          aria-label="Gear to drop"
-          name="drop-gear"
-          class="relative flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5 compact:pb-0"
-          value={selected.code}
-          onValueChange={(next: string | null) => {
-            if (next) select(next);
-          }}
-        >
-          {#each board.available as { item, state } (item.code)}
-            {@const itemReady = state === 'ready'}
-            <Radio
-              {@attach selected.code === item.code
-                ? revealSelection
-                : undefined}
-              value={item.code}
-              class={[
-                'relative flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]:px-0.5 @max-[13rem]:text-sm',
-                FOCUS_INSET,
-                itemReady
-                  ? 'border-primary-ink bg-accent text-accent-foreground'
-                  : 'border-border bg-secondary text-foreground'
-              ]}
-            >
-              <span class="contents @max-[13rem]:hidden"
-                ><GearIcon kind={item.kind} size={16} /></span
+        <ScrollArea type="auto" class="-mb-1.5 min-w-0 flex-1 pb-1.5">
+          <ScrollAreaViewport class="gear-strip-viewport w-full">
+            <ScrollAreaContent>
+              <RadioGroup
+                aria-label="Gear to drop"
+                name="drop-gear"
+                class="flex w-max min-w-full items-center gap-1.5"
+                value={selected.code}
+                onValueChange={(next: string | null) => {
+                  if (next) select(next);
+                }}
               >
-              <bdi
-                aria-hidden="true"
-                class="truncate @max-[13rem]:[overflow-wrap:anywhere] @max-[13rem]:whitespace-normal"
-                >{marks.get(item.code)}</bdi
-              ><span class="sr-only"
-                >{itemReady ? `${item.code}, ready` : item.code}</span
-              >
-              {#if itemReady}
-                <span
-                  class="size-2 flex-none rounded-full bg-action @max-[13rem]:absolute @max-[13rem]:top-0 @max-[13rem]:right-0"
-                  aria-hidden="true"
-                ></span>
-              {/if}
-            </Radio>
-          {/each}
-        </RadioGroup>
+                {#each board.available as { item, state } (item.code)}
+                  {@const itemReady = state === 'ready'}
+                  <Radio
+                    {@attach selected.code === item.code
+                      ? revealSelection
+                      : undefined}
+                    value={item.code}
+                    class={[
+                      'relative flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]:px-0.5 @max-[13rem]:text-sm',
+                      FOCUS_INSET,
+                      itemReady
+                        ? 'border-primary-ink bg-accent text-accent-foreground'
+                        : 'border-border bg-secondary text-foreground'
+                    ]}
+                  >
+                    <span class="contents @max-[13rem]:hidden"
+                      ><GearIcon kind={item.kind} size={16} /></span
+                    >
+                    <bdi
+                      aria-hidden="true"
+                      class="truncate @max-[13rem]:[overflow-wrap:anywhere] @max-[13rem]:whitespace-normal"
+                      >{marks.get(item.code)}</bdi
+                    ><span class="sr-only"
+                      >{itemReady ? `${item.code}, ready` : item.code}</span
+                    >
+                    {#if itemReady}
+                      <span
+                        class="size-2 flex-none rounded-full bg-action @max-[13rem]:absolute @max-[13rem]:top-0 @max-[13rem]:right-0"
+                        aria-hidden="true"
+                      ></span>
+                    {/if}
+                  </Radio>
+                {/each}
+              </RadioGroup>
+            </ScrollAreaContent>
+          </ScrollAreaViewport>
+          <ScrollAreaScrollbar
+            orientation="horizontal"
+            class="h-0.75 rounded-full bg-border/60 opacity-0 transition-opacity duration-80 data-visible:opacity-100 motion-reduce:transition-none"
+          >
+            <ScrollAreaThumb
+              class="h-full rounded-full bg-input data-dragging:bg-foreground"
+            />
+          </ScrollAreaScrollbar>
+        </ScrollArea>
         {#if board.available.length > 4}
           <DropChoices {board} onselect={select} />
         {/if}
@@ -269,3 +293,30 @@
     </div>
   </div>
 {/if}
+
+<style>
+  :global(.gear-strip-viewport) {
+    --scroll-area-overflow-x-start: inherit;
+    --scroll-area-overflow-x-end: inherit;
+    --fade-start: min(1rem, var(--scroll-area-overflow-x-start, 0px));
+    --fade-end: min(1rem, var(--scroll-area-overflow-x-end, 0px));
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      var(--color-foreground) var(--fade-start),
+      var(--color-foreground) calc(100% - var(--fade-end)),
+      transparent
+    );
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent,
+      var(--color-foreground) var(--fade-start),
+      var(--color-foreground) calc(100% - var(--fade-end)),
+      transparent
+    );
+  }
+
+  :global(.gear-strip-viewport)::-webkit-scrollbar {
+    display: none;
+  }
+</style>

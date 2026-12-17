@@ -146,8 +146,8 @@ test('shortened gear names on the drop bar keep their full names for assistive t
   await expect(first).toBeVisible();
   await expect(first).toContainText('Nort…01');
   await expect(
-    bar.getByRole('button', { name: 'All gear, 6 to drop' })
-  ).toContainText('All');
+    bar.getByRole('button', { name: 'Choose gear, 6 available' })
+  ).toContainText('Choose');
   await expectAccessibleInBothThemes(page);
 });
 

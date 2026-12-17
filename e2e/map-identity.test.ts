@@ -33,7 +33,14 @@ test('releasing Drop after the target changes cancels the press', async ({
   page
 }) => {
   const dock = await addGear(page, ['East', 'West']);
-  await expect(dock.getByRole('button', { name: 'All gear' })).toHaveCount(0);
+  await expect(dock.getByRole('button', { name: 'Choose gear' })).toHaveCount(
+    0
+  );
+  await expect(
+    dock.locator(
+      '[data-slot="scroll-area-scrollbar"][data-orientation="horizontal"]'
+    )
+  ).toBeHidden();
   await dock.getByRole('button', { name: 'Drop East' }).hover();
   await page.mouse.down();
   await dock.getByRole('radio', { name: 'West' }).press('Space');
@@ -99,7 +106,16 @@ test('long gear names stay distinct on the strip and the full list selects witho
     return null;
   });
   expect(clipped).toBeNull();
-  const all = dock.getByRole('button', { name: 'All gear' });
+  const scrollbar = dock.locator(
+    '[data-slot="scroll-area-scrollbar"][data-orientation="horizontal"]'
+  );
+  await expect(scrollbar).toBeVisible();
+  await expect(scrollbar).toHaveAttribute('data-visible', '');
+  const thumb = scrollbar.locator('[data-slot="scroll-area-thumb"]');
+  await expect(thumb).toBeVisible();
+  const thumbBox = await thumb.boundingBox();
+  expect(thumbBox?.width ?? 0).toBeGreaterThan(0);
+  const all = dock.getByRole('button', { name: 'Choose gear' });
   await all.tap();
   await expect(
     sheet.getByRole('button', { name: /TrapAEastRedZZ/ })
