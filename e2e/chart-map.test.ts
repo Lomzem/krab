@@ -1,3 +1,4 @@
+import { Result } from 'effect';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import {
   expect,
@@ -42,6 +43,17 @@ const potOnMap = (page: Page) =>
 const myPosition = (page: Page) =>
   mapArea(page).getByRole('img', { name: /^Current position/ });
 
+type FictionalFix = { latitude: number; longitude: number };
+
+const MOVED_DROP_SEA: FictionalFix = {
+  latitude: -47.246813,
+  longitude: -128.531975
+};
+const PHONE_ELSEWHERE_SEA: FictionalFix = {
+  latitude: -47.357924,
+  longitude: -128.419753
+};
+
 const writtenForms = (degrees: number) => {
   const size = Math.abs(degrees);
   const whole = Math.trunc(size);
@@ -54,35 +66,136 @@ const writtenForms = (degrees: number) => {
     .flatMap((written) => [written, written.replace('.', ',')]);
 };
 
-const MADE_UP_SEA_FORMS = [
-  ...writtenForms(MADE_UP_SEA.latitude),
-  ...writtenForms(MADE_UP_SEA.longitude)
+const coordinateForms = (fixes: readonly FictionalFix[]) => [
+  ...new Set(
+    fixes.flatMap((fix) => [
+      ...writtenForms(fix.latitude),
+      ...writtenForms(fix.longitude)
+    ])
+  )
 ];
 
-const expectNoPositionIn = (requested: string[]) => {
-  for (const url of requested.map((url) => decodeURIComponent(url))) {
-    expect(url.toLowerCase()).not.toContain('bbox');
-    for (const written of MADE_UP_SEA_FORMS) {
-      expect(url).not.toContain(written);
+const decodeFully = (raw: string) => {
+  let current = raw;
+  for (let step = 0; step < 3; step += 1) {
+    const decoded = Result.try(() => decodeURIComponent(current));
+    if (Result.isFailure(decoded) || decoded.success === current) break;
+    current = decoded.success;
+  }
+  return current;
+};
+
+const payloadsOf = (raw: string) => {
+  const decoded = decodeFully(raw);
+  const plusSpace = decodeFully(raw.replaceAll('+', ' '));
+  return [...new Set([raw, decoded, plusSpace])];
+};
+
+type CapturedTraffic = {
+  requests: { url: string; body: string | null }[];
+  socketFrames: { url: string; payload: string }[];
+};
+
+const captureTraffic = (
+  context: BrowserContext,
+  page: Page
+): CapturedTraffic => {
+  const traffic: CapturedTraffic = { requests: [], socketFrames: [] };
+  context.on('request', (request) => {
+    traffic.requests.push({
+      url: request.url(),
+      body: request.postData()
+    });
+  });
+  page.on('websocket', (socket) => {
+    socket.on('framesent', (frame) => {
+      traffic.socketFrames.push({
+        url: socket.url(),
+        payload:
+          typeof frame.payload === 'string'
+            ? frame.payload
+            : frame.payload.toString('utf8')
+      });
+    });
+  });
+  return traffic;
+};
+
+const expectNoPositionInText = (
+  source: string,
+  text: string,
+  forms: readonly string[]
+) => {
+  for (const variant of payloadsOf(text)) {
+    expect(variant.toLowerCase(), source).not.toContain('bbox');
+    for (const written of forms) {
+      expect(variant, source).not.toContain(written);
     }
   }
 };
 
-test('the Map tab shows gear and my position from the phone, and panning, every map control, Show on map and reload send no position to OpenFreeMap', async ({
+const expectNoPositionIn = (
+  traffic: CapturedTraffic,
+  fixes: readonly FictionalFix[] = [MADE_UP_SEA]
+) => {
+  const forms = coordinateForms(fixes);
+  for (const entry of traffic.requests) {
+    expectNoPositionInText(`request URL ${entry.url}`, entry.url, forms);
+    const parsed = Result.try(() => new URL(entry.url));
+    if (Result.isSuccess(parsed) && parsed.success.search !== '') {
+      expectNoPositionInText(
+        `request query ${entry.url}`,
+        parsed.success.search,
+        forms
+      );
+      for (const [key, value] of parsed.success.searchParams.entries()) {
+        expectNoPositionInText(`query key ${key}`, key, forms);
+        expectNoPositionInText(`query value ${key}`, value, forms);
+      }
+    }
+    if (entry.body !== null) {
+      expectNoPositionInText(`request body ${entry.url}`, entry.body, forms);
+    }
+  }
+  for (const frame of traffic.socketFrames) {
+    expectNoPositionInText(`websocket URL ${frame.url}`, frame.url, forms);
+    expectNoPositionInText(
+      `websocket frame ${frame.url}`,
+      frame.payload,
+      forms
+    );
+  }
+};
+
+test('the Map tab shows gear and my position from the phone, and moving a drop, panning, every map control, Show on map and reload send neither phone nor drop coordinates to OpenFreeMap', async ({
   context,
   page
 }) => {
-  const requested: string[] = [];
-  context.on('request', (request) => requested.push(request.url()));
-  const streetTiles = () => requested.filter((url) => STREET_TILE.test(url));
+  const traffic = captureTraffic(context, page);
+  const streetTiles = () =>
+    traffic.requests
+      .map((entry) => entry.url)
+      .filter((url) => STREET_TILE.test(url));
   const streetStyles = () =>
-    requested.filter(
-      (url) => url.startsWith(OPEN_FREE_MAP) && !STREET_TILE.test(url)
-    );
+    traffic.requests
+      .map((entry) => entry.url)
+      .filter((url) => url.startsWith(OPEN_FREE_MAP) && !STREET_TILE.test(url));
   await dropPotAndOpenMap(page);
   await expect(potOnMap(page)).toBeVisible();
   await expect(myPosition(page)).toBeVisible();
   await expect.poll(() => streetTiles().length).toBeGreaterThan(0);
+
+  const sheet = page.getByRole('dialog');
+  await context.setGeolocation({ ...MOVED_DROP_SEA, accuracy: 8 });
+  await expect(potOnMap(page)).toHaveAccessibleName(/miles/);
+  await potOnMap(page).click();
+  await expect(sheet.getByRole('heading', { name: 'Pot 1' })).toBeVisible();
+  await sheet.getByRole('button', { name: 'Move here' }).click();
+  await expect(sheet).toBeHidden();
+  await expect(toastOf(page)).toContainText('Pot 1 moved');
+
+  await context.setGeolocation({ ...PHONE_ELSEWHERE_SEA, accuracy: 8 });
+  await expect(potOnMap(page)).toHaveAccessibleName(/miles/);
 
   const mapView = mapArea(page).getByRole('region', { name: 'Map view' });
   for (const key of ['ArrowLeft', 'ArrowLeft', 'ArrowUp']) {
@@ -93,17 +206,12 @@ test('the Map tab shows gear and my position from the phone, and panning, every 
   await mapArea(page)
     .getByRole('button', { name: 'Centre on my position' })
     .click();
-  const sheet = page.getByRole('dialog');
   await mapArea(page)
     .getByRole('button', { name: /^Filter/ })
     .click();
   await expect(
     sheet.getByRole('heading', { name: 'Map filter' })
   ).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(sheet).toBeHidden();
-  await potOnMap(page).click();
-  await expect(sheet.getByRole('heading', { name: 'Pot 1' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
 
@@ -115,6 +223,10 @@ test('the Map tab shows gear and my position from the phone, and panning, every 
     .click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
   await expect(potOnMap(page)).toBeFocused();
+  await potOnMap(page).click();
+  await expect(sheet.getByRole('heading', { name: 'Pot 1' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
 
   const tilesBefore = streetTiles().length;
   await page.reload();
@@ -123,7 +235,11 @@ test('the Map tab shows gear and my position from the phone, and panning, every 
   await expect.poll(() => streetTiles().length).toBeGreaterThan(tilesBefore);
 
   expect(streetStyles().length).toBeGreaterThanOrEqual(2);
-  expectNoPositionIn(requested);
+  expectNoPositionIn(traffic, [
+    MADE_UP_SEA,
+    MOVED_DROP_SEA,
+    PHONE_ELSEWHERE_SEA
+  ]);
 });
 
 const CORS = { 'access-control-allow-origin': '*' };
@@ -259,8 +375,7 @@ test('when OpenFreeMap answers map tiles busy or failing, the Map tab reports th
   page,
   providers
 }) => {
-  const requested: string[] = [];
-  context.on('request', (request) => requested.push(request.url()));
+  const traffic = captureTraffic(context, page);
   let failure: number | null = null;
   await context.route(STREET_TILE, (route) =>
     failure === null
@@ -281,16 +396,17 @@ test('when OpenFreeMap answers map tiles busy or failing, the Map tab reports th
     await expect(myPosition(page)).toBeVisible();
     failure = null;
     providers.hold();
-    const before = requested.length;
+    const before = traffic.requests.length;
     await retryMap.click();
     await expectNoticeUntilTile(providers, notAnswering(page));
     await expect(retryMap).toHaveCount(0);
-    const retried = requested
+    const retried = traffic.requests
       .slice(before)
+      .map((entry) => entry.url)
       .filter((url) => STREET_TILE.test(url));
     expect(retried.length).toBeGreaterThan(0);
   }
-  expectNoPositionIn(requested);
+  expectNoPositionIn(traffic);
 });
 
 test('a Street style the map service refuses or the map cannot use falls back to the plain map saying the service is not answering, gear still shown and no page error', async ({

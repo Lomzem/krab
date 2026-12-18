@@ -160,15 +160,40 @@ type ScenarioRunResult = {
   readonly violationLines: readonly string[];
 };
 
-const parseArgs = (argv: readonly string[]) => {
+export type BombadilCliArgs = {
+  readonly scenarios: readonly ScenarioName[];
+  readonly duration: string;
+  readonly traceDir: string;
+  readonly forceBuild: boolean;
+  readonly reproduce: string | null;
+};
+
+export const parseArgs = (argv: readonly string[]): BombadilCliArgs => {
   const readFlag = (flag: string): string | null => {
     const idx = argv.indexOf(flag);
     return idx === -1 ? null : (argv[idx + 1] ?? null);
   };
+  const hasReproduce = argv.includes('--reproduce');
+  const reproduceRaw = readFlag('--reproduce');
+  if (hasReproduce) {
+    assert.ok(
+      reproduceRaw !== null &&
+        reproduceRaw.trim() !== '' &&
+        !reproduceRaw.startsWith('--'),
+      '--reproduce requires a path to a trace file'
+    );
+  }
+  const reproduce = reproduceRaw !== null ? resolve(reproduceRaw) : null;
   const scenarioArg = readFlag('--scenario') ?? 'all';
   const duration = readFlag('--duration') ?? '30s';
   const traceDir = readFlag('--trace-dir') ?? '/tmp/krab-formal/bombadil';
   const forceBuild = argv.includes('--build');
+  if (reproduce !== null) {
+    assert.ok(
+      scenarioArg !== 'all',
+      '--reproduce requires an explicit single --scenario (solo-320, solo-393, shared-393, or guest-393)'
+    );
+  }
   const scenarios: readonly ScenarioName[] =
     scenarioArg === 'all' ? SCENARIOS : [scenarioArg as ScenarioName];
   for (const name of scenarios) {
@@ -177,8 +202,57 @@ const parseArgs = (argv: readonly string[]) => {
       `Unknown --scenario "${name}". Expected solo-320, solo-393, shared-393, guest-393, or all`
     );
   }
-  return { scenarios, duration, traceDir, forceBuild };
+  return { scenarios, duration, traceDir, forceBuild, reproduce };
 };
+
+export type BombadilCommandSpec = {
+  readonly cdpUrl: string;
+  readonly width: number;
+  readonly height: number;
+  readonly duration: string;
+  readonly tracePath: string;
+  readonly origin: string;
+  readonly specPath: string;
+  readonly reproduce: string | null;
+};
+
+export const buildBombadilArgs = (spec: BombadilCommandSpec): string[] => {
+  const base = [
+    'browser',
+    'test-external',
+    '--remote-debugger',
+    spec.cdpUrl,
+    '--chrome-grant-permissions',
+    'geolocation,local-network-access,local-network,loopback-network',
+    '--width',
+    String(spec.width),
+    '--height',
+    String(spec.height)
+  ];
+  const modeArgs =
+    spec.reproduce !== null
+      ? ['--reproduce', spec.reproduce]
+      : ['--time-limit', spec.duration, '--exit-on-violation'];
+  return [
+    ...base,
+    ...modeArgs,
+    '--output-path',
+    spec.tracePath,
+    '--output-path-overwrite',
+    spec.origin,
+    spec.specPath
+  ];
+};
+
+const quoteShellArg = (value: string): string =>
+  /^[A-Za-z0-9_./:=,-]+$/.test(value)
+    ? value
+    : `'${value.replaceAll("'", "'\\''")}'`;
+
+export const formatReplayCommand = (
+  bin: string,
+  cliArgs: readonly string[]
+): string => [bin, ...cliArgs].map(quoteShellArg).join(' ');
 
 const detectChromium = (): string => {
   const envChrome = process.env.CHROME?.trim();
@@ -1025,11 +1099,15 @@ const runScenario = async (
   chromePath: string,
   bombadilBin: string,
   duration: string,
-  traceDir: string
+  traceDir: string,
+  reproduce: string | null
 ): Promise<ScenarioRunResult> => {
   const startMs = Date.now();
   const buildDir = join(repoRoot, 'build');
-  const tracePath = join(traceDir, `${config.name}.bin`);
+  const tracePath = join(
+    traceDir,
+    reproduce !== null ? `${config.name}.reproduce.bin` : `${config.name}.bin`
+  );
   const profileDir = await mkdtemp(
     join(tmpdir(), `krab-bombadil-${config.name}-`)
   );
@@ -1400,32 +1478,24 @@ const runScenario = async (
         .waitFor({ state: 'visible', timeout: 10_000 });
     }
 
-    const cliResult = await runBombadilCli(
-      bombadilBin,
-      [
-        'browser',
-        'test-external',
-        '--remote-debugger',
-        cdpUrl,
-        '--chrome-grant-permissions',
-        'geolocation,local-network-access,local-network,loopback-network',
-        '--width',
-        String(config.width),
-        '--height',
-        String(config.height),
-        '--time-limit',
-        duration,
-        '--exit-on-violation',
-        '--output-path',
-        tracePath,
-        '--output-path-overwrite',
-        server.origin,
-        resolve(repoRoot, config.specPath)
-      ],
-      (proc) => {
-        bombadilProc = proc;
-      }
-    );
+    const cliArgs = buildBombadilArgs({
+      cdpUrl,
+      width: config.width,
+      height: config.height,
+      duration,
+      tracePath,
+      origin: server.origin,
+      specPath: resolve(repoRoot, config.specPath),
+      reproduce
+    });
+    if (reproduce !== null) {
+      console.log(
+        `Replay command [${config.name}]: ${formatReplayCommand(bombadilBin, cliArgs)}`
+      );
+    }
+    const cliResult = await runBombadilCli(bombadilBin, cliArgs, (proc) => {
+      bombadilProc = proc;
+    });
 
     const steps = existsSync(tracePath)
       ? await readTraceSteps(bombadilBin, tracePath, (proc) => {
@@ -1478,72 +1548,95 @@ const runScenario = async (
   return outcome.value;
 };
 
-const repoRoot = resolve('.');
-const args = parseArgs(process.argv.slice(2));
-const chromePath = detectChromium();
-const bombadilBin = resolveBombadilBin(repoRoot);
-assert.ok(
-  existsSync(bombadilBin),
-  'Missing local @antithesishq/bombadil binary'
-);
-
-await mkdir(args.traceDir, { recursive: true });
-const needsShared =
-  args.scenarios.includes('shared-393') || args.scenarios.includes('guest-393');
-ensureAppBuilt(repoRoot, needsShared, args.forceBuild);
-
-console.log(
-  `Bombadil: ${readVersionLine(bombadilBin, ['--version'])} | Browser: ${readVersionLine(chromePath, ['--version'])} (${chromePath})`
-);
-
-let failed = false;
-for (const scenarioName of args.scenarios) {
-  const result = await runScenario(
-    SCENARIO_CONFIGS[scenarioName],
-    repoRoot,
-    chromePath,
-    bombadilBin,
-    args.duration,
-    args.traceDir
+const main = async () => {
+  const repoRoot = resolve('.');
+  const args = parseArgs(process.argv.slice(2));
+  if (args.reproduce !== null) {
+    assert.ok(
+      existsSync(args.reproduce),
+      `Trace file not found: ${args.reproduce}`
+    );
+  }
+  const chromePath = detectChromium();
+  const bombadilBin = resolveBombadilBin(repoRoot);
+  assert.ok(
+    existsSync(bombadilBin),
+    'Missing local @antithesishq/bombadil binary'
   );
-  const hitCount = Object.values(result.coverage.checks).filter(Boolean).length;
-  const totalChecks = Object.keys(result.coverage.checks).length;
-  const ok =
-    result.exitCode === 0 &&
-    result.coverage.missing.length === 0 &&
-    result.leakedNetworkUrls.length === 0 &&
-    result.leakedClerkUrls.length === 0 &&
-    result.partnerErrors.length === 0;
-  const status = ok ? 'PASS' : 'FAIL';
+
+  await mkdir(args.traceDir, { recursive: true });
+  const needsShared =
+    args.scenarios.includes('shared-393') ||
+    args.scenarios.includes('guest-393');
+  ensureAppBuilt(repoRoot, needsShared, args.forceBuild);
+
   console.log(
-    `${status} [${result.name}] exit=${String(result.exitCode)} steps=${String(result.coverage.steps)} actions=${String(result.coverage.nonWaitActions)} coverage=${String(hitCount)}/${String(totalChecks)} time=${(result.elapsedMs / 1000).toFixed(1)}s trace=${result.tracePath}`
+    `Bombadil: ${readVersionLine(bombadilBin, ['--version'])} | Browser: ${readVersionLine(chromePath, ['--version'])} (${chromePath})`
   );
-  if (result.coverage.missing.length > 0) {
-    console.error(
-      `  Missing coverage [${result.name}]: ${result.coverage.missing.join(', ')}`
-    );
-  }
-  if (result.leakedNetworkUrls.length > 0) {
-    console.error(
-      `  Coordinate leakage [${result.name}]: ${result.leakedNetworkUrls.join(', ')}`
-    );
-  }
-  if (result.leakedClerkUrls.length > 0) {
-    console.error(
-      `  Clerk leakage [${result.name}]: ${result.leakedClerkUrls.join(', ')}`
-    );
-  }
-  if (result.partnerErrors.length > 0) {
-    console.error(
-      `  Partner control errors [${result.name}]:\n    ${result.partnerErrors.join('\n    ')}`
-    );
-  }
-  if (result.exitCode !== 0 && result.violationLines.length > 0) {
-    console.error(
-      `  Violations [${result.name}]:\n    ${result.violationLines.join('\n    ')}`
-    );
-  }
-  if (!ok) failed = true;
-}
 
-if (failed) process.exitCode = 1;
+  let failed = false;
+  for (const scenarioName of args.scenarios) {
+    const result = await runScenario(
+      SCENARIO_CONFIGS[scenarioName],
+      repoRoot,
+      chromePath,
+      bombadilBin,
+      args.duration,
+      args.traceDir,
+      args.reproduce
+    );
+    const hitCount = Object.values(result.coverage.checks).filter(
+      Boolean
+    ).length;
+    const totalChecks = Object.keys(result.coverage.checks).length;
+    const coverageOk =
+      args.reproduce !== null || result.coverage.missing.length === 0;
+    const ok =
+      result.exitCode === 0 &&
+      coverageOk &&
+      result.leakedNetworkUrls.length === 0 &&
+      result.leakedClerkUrls.length === 0 &&
+      result.partnerErrors.length === 0;
+    const status = ok ? 'PASS' : 'FAIL';
+    console.log(
+      `${status} [${result.name}] exit=${String(result.exitCode)} steps=${String(result.coverage.steps)} actions=${String(result.coverage.nonWaitActions)} coverage=${String(hitCount)}/${String(totalChecks)} time=${(result.elapsedMs / 1000).toFixed(1)}s trace=${result.tracePath}`
+    );
+    if (args.reproduce === null && result.coverage.missing.length > 0) {
+      console.error(
+        `  Missing coverage [${result.name}]: ${result.coverage.missing.join(', ')}`
+      );
+    }
+    if (result.leakedNetworkUrls.length > 0) {
+      console.error(
+        `  Coordinate leakage [${result.name}]: ${result.leakedNetworkUrls.join(', ')}`
+      );
+    }
+    if (result.leakedClerkUrls.length > 0) {
+      console.error(
+        `  Clerk leakage [${result.name}]: ${result.leakedClerkUrls.join(', ')}`
+      );
+    }
+    if (result.partnerErrors.length > 0) {
+      console.error(
+        `  Partner control errors [${result.name}]:\n    ${result.partnerErrors.join('\n    ')}`
+      );
+    }
+    if (result.exitCode !== 0 && result.violationLines.length > 0) {
+      console.error(
+        `  Violations [${result.name}]:\n    ${result.violationLines.join('\n    ')}`
+      );
+    }
+    if (!ok) {
+      if (args.reproduce === null && existsSync(result.tracePath)) {
+        console.error(
+          `  Reproduce [${result.name}]: bun run test:properties -- --scenario ${result.name} --reproduce ${result.tracePath}`
+        );
+      }
+      failed = true;
+    }
+  }
+
+  if (failed) process.exitCode = 1;
+};
+
+if (import.meta.main) await main();

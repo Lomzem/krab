@@ -5,7 +5,7 @@ import {
   type ActionTemplate
 } from '@antithesishq/bombadil/browser';
 import { fillDialogField } from './dom-actions.ts';
-import { clickOf, ui, type UiSnapshot } from './snapshot.ts';
+import { clickOf, ui, type FormValues, type UiSnapshot } from './snapshot.ts';
 
 type SoloProgress = {
   visitedMap: boolean;
@@ -234,42 +234,35 @@ const dirtyCloseRequiresDecision = always(() => {
         after.lastActionSummary === 'Click:Close' ||
         after.lastActionSummary === 'PressKey:27';
       if (!attemptedClose) return true;
-      return after.unsavedConfirmOpen || after.gearSheetOpen;
+      return after.unsavedConfirmOpen;
     })
   );
 });
 
-const waitForRestoredDraft = (
-  frozenTitle: string,
-  frozenLabel: string,
-  frozenNotes: string
-) =>
+const waitForRestoredDraft = (frozenTitle: string, frozenValues: FormValues) =>
   eventually(
     () =>
       ui.current.gearSheetOpen &&
       !ui.current.unsavedConfirmOpen &&
       ui.current.gearSheetTitle === frozenTitle &&
-      ui.current.gearSheetValues.label === frozenLabel &&
-      ui.current.gearSheetValues.notes === frozenNotes
+      ui.current.gearSheetValues.label === frozenValues.label &&
+      ui.current.gearSheetValues.bait === frozenValues.bait &&
+      ui.current.gearSheetValues.depth === frozenValues.depth &&
+      ui.current.gearSheetValues.notes === frozenValues.notes
   ).within(2, 'seconds');
 
-const checkKeepEditingNext = (
-  frozenTitle: string,
-  frozenLabel: string,
-  frozenNotes: string
-) =>
+const checkKeepEditingNext = (frozenTitle: string, frozenValues: FormValues) =>
   now(() => ui.current.lastActionSummary === 'Click:Keep editing').implies(
-    waitForRestoredDraft(frozenTitle, frozenLabel, frozenNotes)
+    waitForRestoredDraft(frozenTitle, frozenValues)
   );
 
 const keepEditingRestoresDraft = always(() => {
   const before = ui.current;
   const confirmingGear = before.unsavedConfirmOpen && before.gearSheetOpen;
   const frozenTitle = before.gearSheetTitle;
-  const frozenLabel = before.gearSheetValues.label;
-  const frozenNotes = before.gearSheetValues.notes;
+  const frozenValues: FormValues = { ...before.gearSheetValues };
   return now(() => confirmingGear).implies(
-    next(() => checkKeepEditingNext(frozenTitle, frozenLabel, frozenNotes))
+    next(() => checkKeepEditingNext(frozenTitle, frozenValues))
   );
 });
 

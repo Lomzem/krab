@@ -1,11 +1,23 @@
 import type { Rule, Scope } from 'eslint';
 import type * as ESTree from 'estree';
-import { basename } from 'node:path';
-import { getStaticYAMLValue, type AST } from 'yaml-eslint-parser';
+import { basename, relative } from 'node:path';
+import type { AST as SvelteAST } from 'svelte-eslint-parser';
+import { getStaticYAMLValue, type AST as YamlAST } from 'yaml-eslint-parser';
 import { bareSpecifier, packageImportTargets } from './package-imports.ts';
 
 const BITS_UI = /^bits-ui(?:\/|$)/;
 const SHADCN = /^shadcn-svelte(?:\/|$)/;
+const UI_SDK = /^@ui-sdk\/svelte(?:\/|$)/;
+const RAW_CONTROL_REPLACEMENT = new Map<string, string>([
+  ['button', 'UiButton or @ui-sdk/svelte/button'],
+  [
+    'dialog',
+    '@ui-sdk/svelte/dialog, @ui-sdk/svelte/drawer, or @ui-sdk/svelte/alert-dialog'
+  ],
+  ['input', 'UiInput or @ui-sdk/svelte/input'],
+  ['textarea', 'UiTextarea or @ui-sdk/svelte/textarea'],
+  ['select', '@ui-sdk/svelte primitives']
+]);
 const DEPENDENCY_FIELDS = [
   'dependencies',
   'devDependencies',
@@ -151,12 +163,53 @@ const dependencyProblems = (manifest: unknown) =>
     });
   });
 
-const checkManifest = (context: Rule.RuleContext, program: AST.YAMLProgram) => {
+const checkManifest = (
+  context: Rule.RuleContext,
+  program: YamlAST.YAMLProgram
+) => {
   for (const document of program.body)
     for (const problem of dependencyProblems(
       document.content ? getStaticYAMLValue(document.content) : null
     ))
       context.report({ loc: document.loc, ...problem });
+};
+
+const rootIdentifier = (node: unknown): string | null => {
+  if (!node || typeof node !== 'object') return null;
+  const typed = node as { type?: string; name?: string; object?: unknown };
+  if (typed.type === 'Identifier' && typeof typed.name === 'string')
+    return typed.name;
+  if (typed.type === 'MemberExpression') return rootIdentifier(typed.object);
+  return null;
+};
+
+const isUiSdkRenderDelegate = (
+  element: SvelteAST.SvelteHTMLElement,
+  uiSdkBindings: ReadonlySet<string>
+): boolean => {
+  const spreadsProps = element.startTag.attributes.some(
+    (attr) => attr.type === 'SvelteSpreadAttribute'
+  );
+  if (!spreadsProps) return false;
+  let cursor = (element as unknown as { parent?: unknown }).parent;
+  while (cursor && typeof cursor === 'object') {
+    const node = cursor as {
+      type?: string;
+      id?: { name?: string };
+      parent?: unknown;
+    };
+    if (node.type === 'SvelteSnippetBlock' && node.id?.name === 'render') {
+      const host = node.parent as
+        | { type?: string; kind?: string; name?: unknown }
+        | undefined;
+      if (host?.type !== 'SvelteElement' || host.kind !== 'component')
+        return false;
+      const componentName = rootIdentifier(host.name);
+      return componentName !== null && uiSdkBindings.has(componentName);
+    }
+    cursor = node.parent;
+  }
+  return false;
 };
 
 export const uiSdkPriority: Rule.RuleModule = {
@@ -175,11 +228,24 @@ export const uiSdkPriority: Rule.RuleModule = {
       shadcnImport:
         'Importing {{specifier}} brings shadcn-svelte back. Build controls with UI SDK primitives instead.',
       bitsUi:
-        'Importing {{specifier}} brings bits-ui back. Build controls with UI SDK primitives instead.'
+        'Importing {{specifier}} brings bits-ui back. Build controls with UI SDK primitives instead.',
+      nativeControl: 'Use {{replacement}} instead of a raw <{{tag}}>.'
     }
   },
   create: (context) => {
     const name = basename(context.filename);
+    const file = relative(context.cwd, context.filename).replaceAll('\\', '/');
+    const enforceNativeControls =
+      file.startsWith('src/') &&
+      file.endsWith('.svelte') &&
+      !file.startsWith('src/lib/shared/ui/');
+    const uiSdkBindings = new Set<string>();
+    const rawControls: {
+      node: Rule.Node;
+      element: SvelteAST.SvelteHTMLElement;
+      tag: string;
+      replacement: string;
+    }[] = [];
 
     const check = (
       node: ESTree.Node,
@@ -204,13 +270,19 @@ export const uiSdkPriority: Rule.RuleModule = {
         Program(node) {
           if (name === 'components.json')
             context.report({ node, messageId: 'registry' });
-          else checkManifest(context, node as unknown as AST.YAMLProgram);
+          else checkManifest(context, node as unknown as YamlAST.YAMLProgram);
         }
       };
 
     return {
       ImportDeclaration(node) {
         check(node, node.source);
+        if (!enforceNativeControls) return;
+        const specifier = specifierOf(node.source);
+        if (specifier !== null && UI_SDK.test(bareSpecifier(specifier))) {
+          for (const imported of node.specifiers)
+            uiSdkBindings.add(imported.local.name);
+        }
       },
       ExportNamedDeclaration(node) {
         check(node, node.source);
@@ -231,6 +303,25 @@ export const uiSdkPriority: Rule.RuleModule = {
           expression?: ESTree.Node;
         };
         check(node, typed.source ?? typed.expression);
+      },
+      SvelteElement(node: Rule.Node) {
+        if (!enforceNativeControls) return;
+        const element = node as unknown as SvelteAST.SvelteElement;
+        if (element.kind !== 'html') return;
+        const tag = element.name.name;
+        const replacement = RAW_CONTROL_REPLACEMENT.get(tag);
+        if (replacement !== undefined)
+          rawControls.push({ node, element, tag, replacement });
+      },
+      'Program:exit'() {
+        for (const entry of rawControls) {
+          if (!isUiSdkRenderDelegate(entry.element, uiSdkBindings))
+            context.report({
+              node: entry.node,
+              messageId: 'nativeControl',
+              data: { tag: entry.tag, replacement: entry.replacement }
+            });
+        }
       }
     };
   }

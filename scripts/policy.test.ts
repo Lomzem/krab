@@ -356,7 +356,7 @@ const cases: Record<string, PolicyCase> = {
   ),
 
   'word limit in markup': markupWordLimit(
-    '<script lang="ts">const count = 1;</script><p class="px-4 text-muted-foreground max-[22rem]:text-base">{count} in the <strong>water</strong></p><button aria-label="One more kept">+</button>',
+    '<script lang="ts">import { Button } from "@ui-sdk/svelte/button"; const count = 1;</script><p class="px-4 text-muted-foreground max-[22rem]:text-base">{count} in the <strong>water</strong></p><Button aria-label="One more kept">+</Button>',
     '<p>Leave both empty if nothing counted</p>'
   ),
   'word limit in feature scripts': onWaterCode(
@@ -369,8 +369,8 @@ const cases: Record<string, PolicyCase> = {
     '<p>day-one trip is ready for the water today</p>'
   ),
   'word limit in attribute expressions': markupWordLimit(
-    "<script lang=\"ts\">let { mode, labels, pick }: { mode: string; labels: Record<string, string>; pick: (query: string) => string } = $props();</script><button aria-label={mode === 'day-one trip is ready for the water today' ? 'Drop' : 'Wait'} title={labels['day-one trip is ready for the water today']} class={mode ? 'min-h-12 w-full rounded-control border px-3' : 'px-3'}>{pick('[data-pot=\"saving gives it the next number\"]')}</button>",
-    `${readyProp}<button aria-label={ready ? 'day-one trip is ready for the water today' : 'Drop'}>Drop</button>`
+    "<script lang=\"ts\">import { Button } from '@ui-sdk/svelte/button'; let { mode, labels, pick }: { mode: string; labels: Record<string, string>; pick: (query: string) => string } = $props();</script><Button aria-label={mode === 'day-one trip is ready for the water today' ? 'Drop' : 'Wait'} title={labels['day-one trip is ready for the water today']} class={mode ? 'min-h-12 w-full rounded-control border px-3' : 'px-3'}>{pick('[data-pot=\"saving gives it the next number\"]')}</Button>",
+    `${readyProp}<p aria-label={ready ? 'day-one trip is ready for the water today' : 'Drop'}>Drop</p>`
   ),
   'second person in expressions with symbols': onWaterMarkup(
     'you or your',
@@ -386,8 +386,8 @@ const cases: Record<string, PolicyCase> = {
     `${readyProp}<div style:grid-template-columns={ready ? '[a] 1fr [b] 1fr [c] 1fr [d]' : '1fr'}>{ready ? 'day-one trip is ready for the water today' : 'Wait'}</div>`
   ),
   'word limit in mixed attributes': markupWordLimit(
-    `${countProps}<button aria-label="Delete {ready ? 'trip' : 'day'} and all drops" title="Pot {count}{ready ? 'a' : 'b'} kept here today">Delete</button>`,
-    `${readyProp}<button aria-label="Delete {ready ? 'this trip' : 'trip'} and all drops">Delete</button>`
+    `<script lang="ts">import { Button } from '@ui-sdk/svelte/button'; let { ready, count }: { ready: boolean; count: number } = $props();</script><Button aria-label="Delete {ready ? 'trip' : 'day'} and all drops" title="Pot {count}{ready ? 'a' : 'b'} kept here today">Delete</Button>`,
+    `${readyProp}<p aria-label="Delete {ready ? 'this trip' : 'trip'} and all drops">Delete</p>`
   ),
   'word limit in mixed text': markupWordLimit(
     `${countProps}<p>Delete {ready ? 'trip' : 'day'} and all drops</p><p>Pot {count}{ready ? 'a' : 'b'} kept here today</p>`,
@@ -395,8 +395,8 @@ const cases: Record<string, PolicyCase> = {
   ),
   'word limit across choices': onWaterMarkup(
     'has 6 words',
-    `${choiceProps}<button aria-label="one two three{a ? 'A' : ' A'}{b ? 'B' : ' B'}">Drop</button>`,
-    `${choiceProps}<button aria-label="one two three four{a ? 'A' : ' A'}{b ? 'B' : ' B'}">Drop</button>`
+    `<script lang="ts">import { Button } from '@ui-sdk/svelte/button'; let { a, b }: { a: boolean; b: boolean } = $props();</script><Button aria-label="one two three{a ? 'A' : ' A'}{b ? 'B' : ' B'}">Drop</Button>`,
+    `${choiceProps}<p aria-label="one two three four{a ? 'A' : ' A'}{b ? 'B' : ' B'}">Drop</p>`
   ),
   'punctuation across choices': onWaterMarkup(
     'sentence punctuation',
@@ -812,7 +812,7 @@ const cases: Record<string, PolicyCase> = {
   ),
   'class props and element identifiers': onWaterMarkup(
     'Raw color in bg-[tomato]',
-    '<label for="text-depth">Depth</label>\n<input id="text-depth" name="gap-row" data-part="text-depth" />\n',
+    '<script lang="ts">import { Input } from "@ui-sdk/svelte/input";</script><label for="text-depth">Depth</label>\n<Input id="text-depth" name="gap-row" data-part="text-depth" />\n',
     '<p panelClass="bg-[tomato]">Pot</p>\n'
   ),
   'class values in object properties': onWaterCode(
@@ -900,6 +900,26 @@ const cases: Record<string, PolicyCase> = {
     invalid: '{\n  "dependencies": { "controls": "npm:bits-ui@2.21.0" }\n}\n',
     diagnostic: 'controls in dependencies aliases bits-ui'
   },
+  'raw native button in feature': onWaterMarkup(
+    'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>',
+    '<script lang="ts">import { Button } from \'@ui-sdk/svelte/button\';</script>\n<Button>Drop</Button>\n',
+    '<button type="button">Drop</button>\n'
+  ),
+  'raw native dialog in feature': onWaterMarkup(
+    'Use @ui-sdk/svelte/dialog, @ui-sdk/svelte/drawer, or @ui-sdk/svelte/alert-dialog instead of a raw <dialog>',
+    '<script lang="ts">import { Dialog } from \'@ui-sdk/svelte/dialog\';</script>\n<Dialog open={false} />\n',
+    '<dialog open><p>Drop</p></dialog>\n'
+  ),
+  'data-testid in Svelte markup': onWaterMarkup(
+    'Remove data-testid',
+    '<p data-drop="1">Pot</p>\n',
+    '<p data-testid="pot">Pot</p>\n'
+  ),
+  'global test hook in production code': sharedCode(
+    'Remove global test hook window.__krab',
+    'export const href = () => window.location.href;\n',
+    '(window as unknown as Record<string, unknown>).__krab = 1;\n'
+  ),
   'shadcn-svelte registry': {
     file: 'probe-registry/package.json',
     invalidFile: 'probe-registry/components.json',
