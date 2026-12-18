@@ -193,4 +193,26 @@ assert.deepEqual(
   [fontFile],
   'Shell must preload only the core Inter font as a CORS font'
 );
+for (const notice of ['licenses/inter-OFL.txt', 'privacy.txt', 'terms.txt']) {
+  const expected = readFileSync(resolve('static', notice));
+  const { path } = emittedFile(`/${notice}`, origin);
+  assert(
+    readFileSync(path).equals(expected),
+    `Built ${notice} must match static/${notice}`
+  );
+}
+const fontLicense = readFileSync(
+  resolve('node_modules/@fontsource-variable/inter/LICENSE')
+);
+const builtFontLicense = readFileSync(
+  resolve(output, 'licenses/inter-OFL.txt')
+);
+assert(
+  builtFontLicense.equals(fontLicense),
+  'Built licenses/inter-OFL.txt must match @fontsource-variable/inter/LICENSE'
+);
+assert(
+  builtFontLicense.toString('utf8').includes('SIL OPEN FONT LICENSE'),
+  'Built licenses/inter-OFL.txt must contain SIL OPEN FONT LICENSE'
+);
 console.log('Built installation assets resolve correctly.');

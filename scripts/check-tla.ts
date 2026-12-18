@@ -5,6 +5,12 @@ import { existsSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import {
+  TLA_MUTANTS,
+  TLA_WITNESSES,
+  replaceExact,
+  type GuestLane
+} from './tla-mutants.ts';
 
 const TLA_VERSION = 'v1.7.4';
 const TLA_JAR_URL = `https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar`;
@@ -33,13 +39,87 @@ const GUEST_LANES: ReadonlySet<Lane> = new Set([
   'guest-identity'
 ]);
 
-const LEGACY_EXACT_COUNTS: Partial<
-  Record<Lane, { readonly generated: number; readonly distinct: number }>
+const CORE_INVARIANTS = [
+  'TypeOK',
+  'ConfirmedMonotonic',
+  'NoCrossAccountLeak',
+  'NoSilentDataLoss',
+  'RemovedCannotWriteOrRejoin',
+  'ExactFieldCASNoStaleOverwrite',
+  'SingleActivePhysicalGearDeployment',
+  'OutboxGenerationFenced',
+  'AtomicSwitchNoDualMembership',
+  'NoIncompleteArchiveBeforeFinalSync',
+  'NoAckFlicker'
+] as const;
+
+const GUEST_INVARIANTS = [
+  ...CORE_INVARIANTS,
+  'GuestTokenScopedAndRevoked',
+  'GuestNoCrossAccountLeak',
+  'GuestSwitchLineageUnique'
+] as const;
+
+const EXPECTED_INVARIANTS: Record<Lane, readonly string[]> = {
+  protocol: CORE_INVARIANTS,
+  rebase: CORE_INVARIANTS,
+  'accounts-switch': CORE_INVARIANTS,
+  ending: CORE_INVARIANTS,
+  'guest-auth': GUEST_INVARIANTS,
+  'guest-identity': GUEST_INVARIANTS
+};
+
+const EXPECTED_PROPERTIES = ['EventualConvergence'] as const;
+const EXPECTED_SPECIFICATIONS = ['Spec'] as const;
+
+const CFG_DIRECTIVES: ReadonlySet<string> = new Set([
+  'SPECIFICATION',
+  'INIT',
+  'NEXT',
+  'CONSTANT',
+  'CONSTANTS',
+  'INVARIANT',
+  'INVARIANTS',
+  'PROPERTY',
+  'PROPERTIES',
+  'SYMMETRY',
+  'CONSTRAINT',
+  'CONSTRAINTS',
+  'ACTION_CONSTRAINT',
+  'ACTION_CONSTRAINTS',
+  'VIEW',
+  'ALIAS',
+  'CHECK_DEADLOCK',
+  'POSTCONDITION',
+  'TERMINAL'
+]);
+
+const INVARIANT_DIRECTIVES: ReadonlySet<string> = new Set([
+  'INVARIANT',
+  'INVARIANTS'
+]);
+const PROPERTY_DIRECTIVES: ReadonlySet<string> = new Set([
+  'PROPERTY',
+  'PROPERTIES'
+]);
+const SPECIFICATION_DIRECTIVES: ReadonlySet<string> = new Set([
+  'SPECIFICATION'
+]);
+
+const EXACT_COUNTS: Record<
+  Lane,
+  {
+    readonly generated: number;
+    readonly distinct: number;
+    readonly depth: number;
+  }
 > = {
-  protocol: { generated: 94_350, distinct: 21_796 },
-  rebase: { generated: 145_739, distinct: 32_638 },
-  'accounts-switch': { generated: 130_311, distinct: 32_342 },
-  ending: { generated: 168_959, distinct: 36_960 }
+  protocol: { generated: 94_350, distinct: 21_796, depth: 22 },
+  rebase: { generated: 145_739, distinct: 32_638, depth: 26 },
+  'accounts-switch': { generated: 130_311, distinct: 32_342, depth: 20 },
+  ending: { generated: 168_959, distinct: 36_960, depth: 23 },
+  'guest-auth': { generated: 155_484, distinct: 32_078, depth: 22 },
+  'guest-identity': { generated: 33_490, distinct: 7_227, depth: 14 }
 };
 
 type LaneResult = {
@@ -60,6 +140,54 @@ const isLane = (value: string): value is Lane =>
 const stripTlaComments = (source: string): string =>
   source.replaceAll(/\(\*[\s\S]*?\*\)/g, '').replaceAll(/\\\*[^\r\n]*/g, '');
 
+const collectDirectiveItems = (
+  cleaned: string,
+  targets: ReadonlySet<string>
+): readonly string[] => {
+  const items: string[] = [];
+  let active = false;
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed === '') continue;
+    const [first, ...rest] = trimmed.split(/\s+/);
+    if (CFG_DIRECTIVES.has(first)) {
+      active = targets.has(first);
+      if (active) items.push(...rest);
+      continue;
+    }
+    if (active) items.push(first, ...rest);
+  }
+  return items;
+};
+
+const assertExactDirectives = (
+  lane: Lane,
+  configRelPath: string,
+  kind: 'SPECIFICATION' | 'INVARIANT' | 'PROPERTY',
+  actual: readonly string[],
+  expected: readonly string[]
+): void => {
+  const actualSet = new Set(actual);
+  const expectedSet = new Set(expected);
+  const missing = expected.filter((name) => !actualSet.has(name));
+  const unexpected = actual.filter((name) => !expectedSet.has(name));
+  assert.equal(
+    missing.length,
+    0,
+    `[${lane}] ${configRelPath} missing required ${kind}(s): ${missing.join(', ')}`
+  );
+  assert.equal(
+    unexpected.length,
+    0,
+    `[${lane}] ${configRelPath} has unexpected ${kind}(s): ${unexpected.join(', ')}`
+  );
+  assert.equal(
+    actual.length,
+    expected.length,
+    `[${lane}] ${configRelPath} has duplicate ${kind} declarations`
+  );
+};
+
 const validateConfigFile = async (
   repoRoot: string,
   lane: Lane,
@@ -72,12 +200,33 @@ const validateConfigFile = async (
     `[${lane}] ${configRelPath} must not declare SYMMETRY`
   );
   assert.ok(
-    !/^\s*(?:ACTION_)?CONSTRAINT\b/im.test(cleaned),
+    !/^\s*(?:ACTION_)?CONSTRAINTS?\b/im.test(cleaned),
     `[${lane}] ${configRelPath} must not declare CONSTRAINT or ACTION_CONSTRAINT`
   );
   assert.ok(
-    /^\s*PROPERTY\s+\S+/m.test(cleaned),
-    `[${lane}] ${configRelPath} must declare a temporal PROPERTY`
+    !/^\s*CHECK_DEADLOCK\s+FALSE\b/im.test(cleaned),
+    `[${lane}] ${configRelPath} must not disable CHECK_DEADLOCK`
+  );
+  assertExactDirectives(
+    lane,
+    configRelPath,
+    'SPECIFICATION',
+    collectDirectiveItems(cleaned, SPECIFICATION_DIRECTIVES),
+    EXPECTED_SPECIFICATIONS
+  );
+  assertExactDirectives(
+    lane,
+    configRelPath,
+    'INVARIANT',
+    collectDirectiveItems(cleaned, INVARIANT_DIRECTIVES),
+    EXPECTED_INVARIANTS[lane]
+  );
+  assertExactDirectives(
+    lane,
+    configRelPath,
+    'PROPERTY',
+    collectDirectiveItems(cleaned, PROPERTY_DIRECTIVES),
+    EXPECTED_PROPERTIES
   );
 };
 
@@ -91,6 +240,7 @@ const parseArgs = (
 ): {
   readonly lanes: readonly Lane[];
   readonly reportDir: string | null;
+  readonly mutants: boolean;
 } => {
   const laneArg = readFlag(argv, '--lane');
   let lanes: readonly Lane[] = LANES;
@@ -110,7 +260,8 @@ const parseArgs = (
   }
   return {
     lanes,
-    reportDir: reportArg === null ? null : resolve(reportArg)
+    reportDir: reportArg === null ? null : resolve(reportArg),
+    mutants: argv.includes('--mutants')
   };
 };
 
@@ -169,9 +320,10 @@ const resolveLocalJava21 = (): string | null => {
 };
 
 const invokeTlc = (
-  repoRoot: string,
+  workDir: string,
   jarPath: string,
   configRelPath: string,
+  specRelPath: string,
   localJavaBin: string | null,
   metaDir: string,
   timeoutMs: number
@@ -198,10 +350,10 @@ const invokeTlc = (
         metaDir,
         '-config',
         configRelPath,
-        SPEC_PATH
+        specRelPath
       ],
       {
-        cwd: repoRoot,
+        cwd: workDir,
         encoding: 'utf8',
         timeout: timeoutMs,
         maxBuffer: 16 * 1024 * 1024
@@ -221,7 +373,9 @@ const invokeTlc = (
       'run',
       '--rm',
       '--mount',
-      `type=bind,src=${repoRoot},dst=/work,readonly`,
+      `type=bind,src=${workDir},dst=/work,readonly`,
+      '--mount',
+      `type=bind,src=${jarPath},dst=/tla2tools.jar,readonly`,
       '--tmpfs',
       '/tlc-work',
       '-w',
@@ -231,7 +385,7 @@ const invokeTlc = (
       '-XX:+UseParallelGC',
       '-Xmx1g',
       '-cp',
-      `/work/${JAR_RELATIVE_PATH}`,
+      '/tla2tools.jar',
       'tlc2.TLC',
       '-workers',
       '1',
@@ -239,10 +393,10 @@ const invokeTlc = (
       '/tlc-work',
       '-config',
       configRelPath,
-      SPEC_PATH
+      specRelPath
     ],
     {
-      cwd: repoRoot,
+      cwd: workDir,
       encoding: 'utf8',
       timeout: timeoutMs,
       maxBuffer: 16 * 1024 * 1024
@@ -297,7 +451,11 @@ const parseTlcOutput = (
   );
   const depthMatch =
     /The depth of the complete state graph search is (\d+)\./.exec(output);
-  const depth = depthMatch ? Number(depthMatch[1]) : 0;
+  assert.ok(
+    depthMatch !== null,
+    `[${lane}] Missing TLC search depth:\n${output}`
+  );
+  const depth = Number(depthMatch[1]);
   return {
     lane,
     version: versionMatch[1].trim(),
@@ -309,7 +467,11 @@ const parseTlcOutput = (
 };
 
 const repoRoot = resolve('.');
-const { lanes: selectedLanes, reportDir } = parseArgs(process.argv.slice(2));
+const {
+  lanes: selectedLanes,
+  reportDir,
+  mutants: runMutants
+} = parseArgs(process.argv.slice(2));
 const jarPath = await ensurePinnedJar(repoRoot);
 const localJavaBin = resolveLocalJava21();
 const scratchDir = await mkdtemp(join(tmpdir(), 'krab-tla-check-'));
@@ -327,16 +489,105 @@ const backend =
     : `Docker (${DOCKER_IMAGE})`;
 console.log(`TLC backend: ${backend}`);
 
+for (const lane of selectedLanes) {
+  await validateConfigFile(repoRoot, lane, `tla/KrabMultiplayer.${lane}.cfg`);
+}
+
+const violated = (error: string, invariant: string) =>
+  error === `Error: Invariant ${invariant} is violated.` ||
+  error === `Error: Invariant ${invariant} is violated by the initial state:`;
+
+const runGuestCase = async (
+  id: string,
+  lane: GuestLane,
+  spec: string,
+  cfg: string
+) => {
+  const workDir = join(scratchDir, id);
+  await mkdir(workDir, { recursive: true });
+  const cfgName = `KrabMultiplayer.${lane}.cfg`;
+  await writeFile(join(workDir, 'KrabMultiplayer.tla'), spec, 'utf8');
+  await writeFile(join(workDir, cfgName), cfg, 'utf8');
+  const run = invokeTlc(
+    workDir,
+    jarPath,
+    cfgName,
+    'KrabMultiplayer.tla',
+    localJavaBin,
+    join(workDir, 'meta'),
+    GUEST_THRESHOLD_MS
+  );
+  if (reportDir !== null)
+    await writeFile(join(reportDir, `${id}.log`), run.output, 'utf8');
+  assert.ok(!run.timedOut, `[${id}] TLC exceeded its hard timeout`);
+  const lines = run.output.split('\n');
+  const error = lines.find((line) => line.startsWith('Error: ')) ?? '';
+  return { status: run.status, error, tail: lines.slice(-30).join('\n') };
+};
+
+if (runMutants) {
+  const baseSpec = await readFile(join(repoRoot, SPEC_PATH), 'utf8');
+  const baseCfg = async (lane: GuestLane) =>
+    readFile(join(repoRoot, `tla/KrabMultiplayer.${lane}.cfg`), 'utf8');
+  const wanted = (lane: GuestLane) =>
+    (selectedLanes as readonly string[]).includes(lane);
+  let count = 0;
+  for (const witness of TLA_WITNESSES.filter(({ lane }) => wanted(lane))) {
+    const spec = replaceExact(
+      baseSpec,
+      'EventualConvergence == (<>[]Stable) => <>[]Converged',
+      `ReachWitness == ${witness.negatedInvariantBody}\n\nEventualConvergence == (<>[]Stable) => <>[]Converged`
+    );
+    const cfg = replaceExact(
+      await baseCfg(witness.lane),
+      'PROPERTY EventualConvergence',
+      'INVARIANT ReachWitness'
+    );
+    const run = await runGuestCase(witness.id, witness.lane, spec, cfg);
+    assert.ok(
+      run.status === 12 && violated(run.error, 'ReachWitness'),
+      `[${witness.id}] Expected the witness state to be reachable (exit 12, ReachWitness violated); got exit ${String(run.status)}: ${run.error}\n${run.tail}`
+    );
+    count += 1;
+    console.log(`REACHED [${witness.id}] ${witness.description}`);
+  }
+  for (const mutant of TLA_MUTANTS.filter(({ lane }) => wanted(lane))) {
+    const run = await runGuestCase(
+      mutant.id,
+      mutant.lane,
+      mutant.mutate(baseSpec),
+      await baseCfg(mutant.lane)
+    );
+    const failedAsExpected =
+      mutant.expect.exit === 13
+        ? run.error === 'Error: Temporal properties were violated.'
+        : violated(run.error, mutant.expect.failure);
+    assert.ok(
+      run.status === mutant.expect.exit && failedAsExpected,
+      `[${mutant.id}] Expected exit ${String(mutant.expect.exit)} violating ${mutant.expect.failure}; got exit ${String(run.status)}: ${run.error}\n${run.tail}`
+    );
+    count += 1;
+    console.log(
+      `KILLED [${mutant.id}] ${mutant.expect.failure} (exit ${String(mutant.expect.exit)})`
+    );
+  }
+  assert.ok(count > 0, 'No guest lane selected for --mutants');
+  console.log(
+    `All ${String(count)} TLA+ witnesses reached and mutants killed.`
+  );
+  process.exit(0);
+}
+
 const results: LaneResult[] = [];
 for (const lane of selectedLanes) {
   const configRelPath = `tla/KrabMultiplayer.${lane}.cfg`;
-  await validateConfigFile(repoRoot, lane, configRelPath);
   const isGuest = GUEST_LANES.has(lane);
   const timeoutMs = isGuest ? GUEST_THRESHOLD_MS : TIMEOUT_MS;
   const run = invokeTlc(
     repoRoot,
     jarPath,
     configRelPath,
+    SPEC_PATH,
     localJavaBin,
     join(scratchDir, lane),
     timeoutMs
@@ -359,19 +610,16 @@ for (const lane of selectedLanes) {
       `[${lane}] Guest lane took ${(parsed.elapsedMs / 1000).toFixed(2)}s, exceeding ${String(GUEST_THRESHOLD_MS / 1000)}s limit`
     );
   }
-  const exactLegacy = LEGACY_EXACT_COUNTS[lane];
-  if (exactLegacy !== undefined) {
-    assert.equal(
-      parsed.generated,
-      exactLegacy.generated,
-      `[${lane}] Legacy generated state count drifted (got ${String(parsed.generated)}, expected ${String(exactLegacy.generated)})`
-    );
-    assert.equal(
-      parsed.distinct,
-      exactLegacy.distinct,
-      `[${lane}] Legacy distinct state count drifted (got ${String(parsed.distinct)}, expected ${String(exactLegacy.distinct)})`
-    );
-  }
+  const pinned = EXACT_COUNTS[lane];
+  assert.deepEqual(
+    {
+      generated: parsed.generated,
+      distinct: parsed.distinct,
+      depth: parsed.depth
+    },
+    pinned,
+    `[${lane}] State space drifted from the pinned counts`
+  );
   results.push(parsed);
   console.log(
     `PASS [${parsed.lane}] ${String(parsed.generated)} generated, ${String(parsed.distinct)} distinct, depth ${String(parsed.depth)}, ${(parsed.elapsedMs / 1000).toFixed(2)}s (${parsed.version})`

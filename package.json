@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
+    "build:cloudflare": "bun run scripts/build-cloudflare.ts",
     "build:next": "bun run scripts/build-next.ts",
     "preview": "vite preview",
     "prepare": "svelte-kit sync && lefthook install",

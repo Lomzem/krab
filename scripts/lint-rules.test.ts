@@ -7,6 +7,7 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { chromeTokens } from './chrome-tokens.ts';
 import { featureBoundaries } from './feature-boundaries.ts';
 import { packageImportTargets } from './package-imports.ts';
+import { sourceRules } from './source-rules.ts';
 import { uiSdkPriority } from './ui-sdk-priority.ts';
 
 RuleTester.describe = describe;
@@ -256,4 +257,173 @@ it('a package import pattern with the longer suffix wins a prefix tie', () => {
   expect(
     packageImportTargets('#probe/x.private', join(root, 'file.ts'))
   ).toEqual([join(root, 'b/x.js')]);
+});
+
+tester.run('source-test-seams', sourceRules as unknown as TestedRule, {
+  valid: [
+    {
+      code: "export const attr = 'data-testid';\n(window as unknown as Record<string, unknown>).__krab = 1;\n",
+      filename: at('src/lib/shared/probe.test.ts')
+    },
+    {
+      code: 'export const href = () => window.location.href;\n',
+      filename: at('src/lib/shared/probe.ts')
+    }
+  ],
+  invalid: [
+    {
+      code: '(window as unknown as Record<string, unknown>).__krab = 1;\n',
+      filename: at('src/lib/shared/probe.ts'),
+      errors: [{ messageId: 'testHook', data: { name: 'window.__krab' } }]
+    },
+    {
+      code: '(globalThis as unknown as Record<string, unknown>).krab = 1;\n',
+      filename: at('src/lib/shared/probe.ts'),
+      errors: [{ messageId: 'testHook', data: { name: 'globalThis.krab' } }]
+    },
+    {
+      code: "Reflect.set(window, '__debug', true);\n",
+      filename: at('src/lib/shared/probe.ts'),
+      errors: [{ messageId: 'testHook', data: { name: 'window.__debug' } }]
+    },
+    {
+      code: 'export const load = () => ({});\n',
+      filename: at('src/routes/debug/+page.ts'),
+      errors: [{ messageId: 'debugRoute', data: { segment: 'debug' } }]
+    },
+    {
+      code: "export const GET = () => new Response('ok');\n",
+      filename: at('src/routes/api/mock-state/+server.ts'),
+      errors: [{ messageId: 'debugRoute', data: { segment: 'mock-state' } }]
+    },
+    {
+      code: "export const mark = (el: HTMLElement) => { el.setAttribute('data-testid', 'pot'); el.dataset.testid = 'pot'; };\n",
+      filename: at('src/lib/shared/probe.ts'),
+      errors: [{ messageId: 'testId' }, { messageId: 'testId' }]
+    }
+  ]
+});
+
+it.each([
+  {
+    name: 'UI SDK button component passes',
+    filename: at('src/lib/features/on-water/Probe.svelte'),
+    code: '<script lang="ts">import { Button } from \'@ui-sdk/svelte/button\';</script><Button>Save</Button>\n',
+    expected: []
+  },
+  {
+    name: 'UI SDK render snippet delegate passes',
+    filename: at('src/lib/features/on-water/Probe.svelte'),
+    code: '<script lang="ts">import { CommandItem } from \'@ui-sdk/svelte/command\';</script><CommandItem value="a">{#snippet render({ props })}<button {...props} type="button">A</button>{/snippet}</CommandItem>\n',
+    expected: []
+  },
+  {
+    name: 'shared UI wrapper rendering the matching UI SDK primitive may add a native control',
+    filename: at('src/lib/shared/ui/UiCustom.svelte'),
+    code: '<script lang="ts">import { Button as SdkButton } from \'@ui-sdk/svelte/button\';</script><SdkButton>Save</SdkButton><button type="button">Clear</button>\n',
+    expected: []
+  },
+  {
+    name: 'entirely native shared UI component fails',
+    filename: at('src/lib/shared/ui/UiCustom.svelte'),
+    code: '<button type="button">Save</button>\n',
+    expected: [
+      'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>.'
+    ]
+  },
+  {
+    name: 'shared UI wrapper of a different UI SDK primitive fails',
+    filename: at('src/lib/shared/ui/UiCustom.svelte'),
+    code: '<script lang="ts">import { Input } from \'@ui-sdk/svelte/input\';</script><Input /><button type="button">Save</button>\n',
+    expected: [
+      'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>.'
+    ]
+  },
+  {
+    name: 'shared UI wrapper that imports but never renders the primitive fails',
+    filename: at('src/lib/shared/ui/UiCustom.svelte'),
+    code: '<script lang="ts">import { Button } from \'@ui-sdk/svelte/button\';</script><button type="button">Save</button>\n',
+    expected: [
+      'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>.'
+    ]
+  },
+  {
+    name: 'raw native button in feature fails with UiButton guidance',
+    filename: at('src/lib/features/on-water/Probe.svelte'),
+    code: '<button onclick={() => {}}>x</button>\n',
+    expected: [
+      'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>.'
+    ]
+  },
+  {
+    name: 'raw native dialog in feature fails with UI SDK guidance',
+    filename: at('src/lib/features/on-water/Probe.svelte'),
+    code: '<dialog open><p>Notice</p></dialog>\n',
+    expected: [
+      'Use @ui-sdk/svelte/dialog, @ui-sdk/svelte/drawer, or @ui-sdk/svelte/alert-dialog instead of a raw <dialog>.'
+    ]
+  },
+  {
+    name: 'raw button inside non-UI-SDK render snippet fails',
+    filename: at('src/lib/features/on-water/Probe.svelte'),
+    code: '<script lang="ts">import Custom from \'./Custom.svelte\';</script><Custom>{#snippet render({ props })}<button {...props}>x</button>{/snippet}</Custom>\n',
+    expected: [
+      'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>.'
+    ]
+  }
+])('Svelte ui-sdk-priority: $name', ({ filename, code, expected }) => {
+  const found = lintSource(filename, code, [
+    { name: 'ui-sdk-priority', rule: uiSdkPriority }
+  ]);
+  expect(found.map((finding) => finding.message)).toEqual(expected);
+});
+
+it.each([
+  {
+    name: 'non-testid data attribute passes',
+    filename: at('src/lib/features/on-water/Probe.svelte'),
+    code: '<div data-drop="1">Pot</div>\n',
+    expected: []
+  },
+  {
+    name: 'data-testid in Svelte markup fails',
+    filename: at('src/lib/features/on-water/Probe.svelte'),
+    code: '<div data-testid="pot">Pot</div>\n',
+    expected: ['testId']
+  },
+  {
+    name: 'top-level route page passes',
+    filename: at('src/routes/+page.svelte'),
+    code: '<p>Trip</p>\n',
+    expected: []
+  },
+  {
+    name: 'route segment containing seam letters but no seam word passes',
+    filename: at('src/routes/(app)/latest-contest/+page.svelte'),
+    code: '<p>Trip</p>\n',
+    expected: []
+  },
+  ...[
+    'src/routes/debug/+page.svelte',
+    'src/routes/(app)/__test/+page.svelte',
+    'src/routes/test-only/state/+page.svelte',
+    'src/routes/trip/e2e-fixtures/+page.svelte',
+    'src/routes/(debug)/+layout.svelte'
+  ].map((route) => ({
+    name: `debug or test route ${route} fails`,
+    filename: at(route),
+    code: '<p>Trip</p>\n',
+    expected: ['debugRoute']
+  })),
+  {
+    name: 'window.__krab in Svelte script fails',
+    filename: at('src/lib/features/on-water/Probe.svelte'),
+    code: '<script lang="ts">(window as unknown as Record<string, unknown>).__krab = 1;</script><p>Pot</p>\n',
+    expected: ['testHook']
+  }
+])('Svelte source test-seam check: $name', ({ filename, code, expected }) => {
+  const found = lintSource(filename, code, [
+    { name: 'source', rule: sourceRules }
+  ]);
+  expect(found.map((finding) => finding.messageId)).toEqual(expected);
 });

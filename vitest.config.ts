@@ -8,7 +8,9 @@ export default defineConfig({
     include: [
       'src/**/*.test.ts',
       'scripts/verify-krab/**/*.test.ts',
-      'scripts/lint-rules.test.ts'
+      'scripts/lint-rules.test.ts',
+      'scripts/build-cloudflare.test.ts',
+      'scripts/test-bombadil.test.ts'
     ],
     env: { TZ: 'America/New_York' }
   }

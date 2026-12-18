@@ -9,6 +9,9 @@ import { clickOf, ui, type UiSnapshot } from './snapshot.ts';
 
 const LOCAL_DIRTY_NOTE = 'HOST_NOTE_MARKER';
 const OFFLINE_BAIT_DRAFT = 'OFFLINE_LOCAL_DRAFT';
+const UNHELD_UNDO_MS = 8000;
+const HEAL_AFTER_BURST_MS = 3000;
+const SETTLE_AFTER_HEAL_MS = 10_000;
 
 type SharedProgress = {
   startedAtMs: number;
@@ -60,10 +63,13 @@ const offlineDraftPreserved = (
   const convergedInDrop =
     (snap.crewButtonLabel?.includes('live') ?? false) &&
     (snap.inWaterRowBaitValues.some((bait) => bait === expected) ||
-      (snap.gearSheetOpen && snap.gearSheetValues.bait.trim() === expected));
+      (snap.gearSheetOpen &&
+        !snap.gearSheetDirty &&
+        snap.gearSheetValues.bait.trim() === expected));
   const preservedInConflict =
     snap.crewSheetOpen &&
-    snap.conflictBaitDrafts.some((draft) => draft === expected);
+    (snap.conflictBaitDrafts.some((draft) => draft === expected) ||
+      snap.recoveryItems.some((item) => item.includes(expected)));
   return convergedInDrop || preservedInConflict;
 };
 
@@ -205,46 +211,57 @@ export const dirtySheetSurvivesPartnerEdit = always(() => {
   );
 });
 
-export const localUndoNotStolenByRemote = always(() => {
-  const before = ui.current;
-  const liveUndo = before.hasUndoButton && before.toastText !== '';
-  const frozenToast = before.toastText;
-  const beforeMs = before.nowMs;
-  return now(() => liveUndo).implies(
-    next(() => {
-      const after = ui.current;
-      const remoteEvent =
-        after.lastActionSummary.includes('partnerEditPot1') ||
-        after.lastActionSummary.includes('partnerDrop');
-      if (!remoteEvent) return true;
-      if (after.nowMs - beforeMs >= 5000) return true;
-      return after.hasUndoButton && after.toastText === frozenToast;
-    })
-  );
-});
+const liveUndoText = (snap: UiSnapshot): string =>
+  snap.hasUndoButton ? snap.toastText : '';
 
-const waitForOfflineDraftAfterHeal = (savedDraft: string) => () =>
-  now(() => !isOfflineState(ui.current)).and(
-    eventually(() => offlineDraftPreserved(ui.current, savedDraft)).within(
-      10,
-      'seconds'
-    )
-  );
+const isRemoteEvent = (snap: UiSnapshot): boolean =>
+  snap.lastActionSummary.includes('partnerEditPot1') ||
+  snap.lastActionSummary.includes('partnerDrop');
 
-const afterOfflineSave = (savedDraft: string) => () =>
-  now(() => ui.current.lastActionSummary === 'Click:Save').implies(
-    eventually(waitForOfflineDraftAfterHeal(savedDraft)).within(10, 'seconds')
+const remoteEventKeepsUndo = () => {
+  const text = liveUndoText(ui.current);
+  return now(() => text !== '').implies(
+    next(() => !isRemoteEvent(ui.current) || liveUndoText(ui.current) === text)
   );
+};
 
-export const offlineBurstSettlesWithoutLoss = always(() => {
+export const localUndoNotStolenByRemote = always(() =>
+  now(() => liveUndoText(ui.current) === '').implies(
+    always(remoteEventKeepsUndo).within(UNHELD_UNDO_MS, 'milliseconds')
+  )
+);
+
+const offlineSaveSettlesBy = (deadlineMs: number) => () => {
   const before = ui.current;
   const editingOfflineDraft =
     isOfflineState(before) &&
     before.gearSheetOpen &&
     before.gearSheetValues.bait === OFFLINE_BAIT_DRAFT;
-  const savedDraft = before.gearSheetValues.bait;
   return now(() => editingOfflineDraft).implies(
-    next(afterOfflineSave(savedDraft))
+    next(() => {
+      const saved = ui.current;
+      if (
+        saved.lastActionSummary !== 'Click:Save' ||
+        saved.gearSheetValidationText !== ''
+      )
+        return true;
+      return eventually(() =>
+        offlineDraftPreserved(ui.current, OFFLINE_BAIT_DRAFT)
+      ).within(Math.max(deadlineMs - saved.nowMs, 1), 'milliseconds');
+    })
+  );
+};
+
+export const offlineBurstSettlesWithoutLoss = always(() => {
+  const burst = ui.current;
+  return now(() =>
+    burst.lastActionSummary.includes('startOfflineBurst')
+  ).implies(
+    always(
+      offlineSaveSettlesBy(
+        burst.nowMs + HEAL_AFTER_BURST_MS + SETTLE_AFTER_HEAL_MS
+      )
+    )
   );
 });
 

@@ -5,7 +5,7 @@ import {
   type ActionTemplate
 } from '@antithesishq/bombadil/browser';
 import { fillDialogField } from './dom-actions.ts';
-import { clickOf, ui, type UiSnapshot } from './snapshot.ts';
+import { clickOf, ui, type FormValues, type UiSnapshot } from './snapshot.ts';
 
 type SoloProgress = {
   visitedMap: boolean;
@@ -82,7 +82,11 @@ const updateProgress = (snap: UiSnapshot): void => {
     if (snap.pastTripDetailOpen) progress.pastDropOpened = true;
   }
   if (snap.unsavedConfirmOpen) progress.unsavedSeen = true;
-  if (snap.lastActionSummary === 'Click:Keep editing') {
+  if (
+    snap.lastActionSummary === 'Click:Keep editing' &&
+    snap.gearSheetOpen &&
+    snap.gearSheetValues.bait !== ''
+  ) {
     progress.keptEditing = true;
   }
   if (snap.lastActionSummary === 'Click:Discard changes') {
@@ -193,10 +197,21 @@ const draftNotSilentlyWiped = always(() => {
   const frozenBait = before.gearSheetValues.bait;
   const frozenDepth = before.gearSheetValues.depth;
   const frozenNotes = before.gearSheetValues.notes;
+  const wasInWater =
+    before.gearSheetHasCollect && !before.gearSheetHasDropAgain;
+  const wasCollected =
+    before.gearSheetHasDropAgain && !before.gearSheetHasCollect;
   return now(() => sheetStable).implies(
     next(() => {
       const after = ui.current;
       if (isExplicitDraftTransition(after.lastActionSummary)) return true;
+      const collectLanded =
+        wasInWater && after.gearSheetHasDropAgain && !after.gearSheetHasCollect;
+      const undoCollectLanded =
+        wasCollected &&
+        after.gearSheetHasCollect &&
+        !after.gearSheetHasDropAgain;
+      if (collectLanded || undoCollectLanded) return true;
       return (
         after.gearSheetOpen &&
         after.gearSheetTitle === frozenTitle &&
@@ -234,42 +249,35 @@ const dirtyCloseRequiresDecision = always(() => {
         after.lastActionSummary === 'Click:Close' ||
         after.lastActionSummary === 'PressKey:27';
       if (!attemptedClose) return true;
-      return after.unsavedConfirmOpen || after.gearSheetOpen;
+      return after.unsavedConfirmOpen;
     })
   );
 });
 
-const waitForRestoredDraft = (
-  frozenTitle: string,
-  frozenLabel: string,
-  frozenNotes: string
-) =>
+const waitForRestoredDraft = (frozenTitle: string, frozenValues: FormValues) =>
   eventually(
     () =>
       ui.current.gearSheetOpen &&
       !ui.current.unsavedConfirmOpen &&
       ui.current.gearSheetTitle === frozenTitle &&
-      ui.current.gearSheetValues.label === frozenLabel &&
-      ui.current.gearSheetValues.notes === frozenNotes
+      ui.current.gearSheetValues.label === frozenValues.label &&
+      ui.current.gearSheetValues.bait === frozenValues.bait &&
+      ui.current.gearSheetValues.depth === frozenValues.depth &&
+      ui.current.gearSheetValues.notes === frozenValues.notes
   ).within(2, 'seconds');
 
-const checkKeepEditingNext = (
-  frozenTitle: string,
-  frozenLabel: string,
-  frozenNotes: string
-) =>
+const checkKeepEditingNext = (frozenTitle: string, frozenValues: FormValues) =>
   now(() => ui.current.lastActionSummary === 'Click:Keep editing').implies(
-    waitForRestoredDraft(frozenTitle, frozenLabel, frozenNotes)
+    waitForRestoredDraft(frozenTitle, frozenValues)
   );
 
 const keepEditingRestoresDraft = always(() => {
   const before = ui.current;
   const confirmingGear = before.unsavedConfirmOpen && before.gearSheetOpen;
   const frozenTitle = before.gearSheetTitle;
-  const frozenLabel = before.gearSheetValues.label;
-  const frozenNotes = before.gearSheetValues.notes;
+  const frozenValues: FormValues = { ...before.gearSheetValues };
   return now(() => confirmingGear).implies(
-    next(() => checkKeepEditingNext(frozenTitle, frozenLabel, frozenNotes))
+    next(() => checkKeepEditingNext(frozenTitle, frozenValues))
   );
 });
 
@@ -424,8 +432,12 @@ const gearSheetActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
   if (snap.gearSheetHasCollect) {
     const needDirty = !progress.keptEditing || !progress.discarded;
     if (needDirty && !snap.gearSheetDirty) {
-      choices.push([14, fillDialogField('Label', 'Red marker', false)]);
-      choices.push([8, fillDialogField('Notes', 'Draft soak note', false)]);
+      if (snap.gearSheetValues.bait === '') {
+        choices.push([14, fillDialogField('Bait', 'Squid', false)]);
+      } else {
+        choices.push([8, fillDialogField('Label', 'Red marker', false)]);
+        choices.push([4, fillDialogField('Notes', 'Draft soak note', false)]);
+      }
     } else if (needDirty && snap.gearSheetDirty) {
       if (snap.targets.dialogClose) {
         choices.push([14, clickOf(snap.targets.dialogClose)]);

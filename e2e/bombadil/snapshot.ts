@@ -870,7 +870,8 @@ const collectDialogTargets = (
               l === 'Discard changes' ||
               l === 'Leave trip' ||
               l === 'Remove' ||
-              l === 'Share trip'
+              l === 'Share trip' ||
+              l === 'Undo collect'
           )
         : null,
     confirmKeep:
@@ -883,7 +884,8 @@ const collectDialogTargets = (
               l === 'Keep editing' ||
               l === 'Keep trip' ||
               l === 'Cancel' ||
-              l === 'Stay in trip'
+              l === 'Stay in trip' ||
+              l === 'Keep catch'
           )
         : null,
     crewReapply: crewDialog
