@@ -33,6 +33,73 @@ const GUEST_LANES: ReadonlySet<Lane> = new Set([
   'guest-identity'
 ]);
 
+const CORE_INVARIANTS = [
+  'TypeOK',
+  'ConfirmedMonotonic',
+  'NoCrossAccountLeak',
+  'NoSilentDataLoss',
+  'RemovedCannotWriteOrRejoin',
+  'ExactFieldCASNoStaleOverwrite',
+  'SingleActivePhysicalGearDeployment',
+  'OutboxGenerationFenced',
+  'AtomicSwitchNoDualMembership',
+  'NoIncompleteArchiveBeforeFinalSync',
+  'NoAckFlicker'
+] as const;
+
+const GUEST_INVARIANTS = [
+  ...CORE_INVARIANTS,
+  'GuestTokenScopedAndRevoked',
+  'GuestNoCrossAccountLeak',
+  'GuestSwitchLineageUnique'
+] as const;
+
+const EXPECTED_INVARIANTS: Record<Lane, readonly string[]> = {
+  protocol: CORE_INVARIANTS,
+  rebase: CORE_INVARIANTS,
+  'accounts-switch': CORE_INVARIANTS,
+  ending: CORE_INVARIANTS,
+  'guest-auth': GUEST_INVARIANTS,
+  'guest-identity': GUEST_INVARIANTS
+};
+
+const EXPECTED_PROPERTIES = ['EventualConvergence'] as const;
+const EXPECTED_SPECIFICATIONS = ['Spec'] as const;
+
+const CFG_DIRECTIVES: ReadonlySet<string> = new Set([
+  'SPECIFICATION',
+  'INIT',
+  'NEXT',
+  'CONSTANT',
+  'CONSTANTS',
+  'INVARIANT',
+  'INVARIANTS',
+  'PROPERTY',
+  'PROPERTIES',
+  'SYMMETRY',
+  'CONSTRAINT',
+  'CONSTRAINTS',
+  'ACTION_CONSTRAINT',
+  'ACTION_CONSTRAINTS',
+  'VIEW',
+  'ALIAS',
+  'CHECK_DEADLOCK',
+  'POSTCONDITION',
+  'TERMINAL'
+]);
+
+const INVARIANT_DIRECTIVES: ReadonlySet<string> = new Set([
+  'INVARIANT',
+  'INVARIANTS'
+]);
+const PROPERTY_DIRECTIVES: ReadonlySet<string> = new Set([
+  'PROPERTY',
+  'PROPERTIES'
+]);
+const SPECIFICATION_DIRECTIVES: ReadonlySet<string> = new Set([
+  'SPECIFICATION'
+]);
+
 const LEGACY_EXACT_COUNTS: Partial<
   Record<Lane, { readonly generated: number; readonly distinct: number }>
 > = {
@@ -60,6 +127,54 @@ const isLane = (value: string): value is Lane =>
 const stripTlaComments = (source: string): string =>
   source.replaceAll(/\(\*[\s\S]*?\*\)/g, '').replaceAll(/\\\*[^\r\n]*/g, '');
 
+const collectDirectiveItems = (
+  cleaned: string,
+  targets: ReadonlySet<string>
+): readonly string[] => {
+  const items: string[] = [];
+  let active = false;
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed === '') continue;
+    const [first, ...rest] = trimmed.split(/\s+/);
+    if (CFG_DIRECTIVES.has(first)) {
+      active = targets.has(first);
+      if (active) items.push(...rest);
+      continue;
+    }
+    if (active) items.push(first, ...rest);
+  }
+  return items;
+};
+
+const assertExactDirectives = (
+  lane: Lane,
+  configRelPath: string,
+  kind: 'SPECIFICATION' | 'INVARIANT' | 'PROPERTY',
+  actual: readonly string[],
+  expected: readonly string[]
+): void => {
+  const actualSet = new Set(actual);
+  const expectedSet = new Set(expected);
+  const missing = expected.filter((name) => !actualSet.has(name));
+  const unexpected = actual.filter((name) => !expectedSet.has(name));
+  assert.equal(
+    missing.length,
+    0,
+    `[${lane}] ${configRelPath} missing required ${kind}(s): ${missing.join(', ')}`
+  );
+  assert.equal(
+    unexpected.length,
+    0,
+    `[${lane}] ${configRelPath} has unexpected ${kind}(s): ${unexpected.join(', ')}`
+  );
+  assert.equal(
+    actual.length,
+    expected.length,
+    `[${lane}] ${configRelPath} has duplicate ${kind} declarations`
+  );
+};
+
 const validateConfigFile = async (
   repoRoot: string,
   lane: Lane,
@@ -72,12 +187,33 @@ const validateConfigFile = async (
     `[${lane}] ${configRelPath} must not declare SYMMETRY`
   );
   assert.ok(
-    !/^\s*(?:ACTION_)?CONSTRAINT\b/im.test(cleaned),
+    !/^\s*(?:ACTION_)?CONSTRAINTS?\b/im.test(cleaned),
     `[${lane}] ${configRelPath} must not declare CONSTRAINT or ACTION_CONSTRAINT`
   );
   assert.ok(
-    /^\s*PROPERTY\s+\S+/m.test(cleaned),
-    `[${lane}] ${configRelPath} must declare a temporal PROPERTY`
+    !/^\s*CHECK_DEADLOCK\s+FALSE\b/im.test(cleaned),
+    `[${lane}] ${configRelPath} must not disable CHECK_DEADLOCK`
+  );
+  assertExactDirectives(
+    lane,
+    configRelPath,
+    'SPECIFICATION',
+    collectDirectiveItems(cleaned, SPECIFICATION_DIRECTIVES),
+    EXPECTED_SPECIFICATIONS
+  );
+  assertExactDirectives(
+    lane,
+    configRelPath,
+    'INVARIANT',
+    collectDirectiveItems(cleaned, INVARIANT_DIRECTIVES),
+    EXPECTED_INVARIANTS[lane]
+  );
+  assertExactDirectives(
+    lane,
+    configRelPath,
+    'PROPERTY',
+    collectDirectiveItems(cleaned, PROPERTY_DIRECTIVES),
+    EXPECTED_PROPERTIES
   );
 };
 
@@ -327,10 +463,13 @@ const backend =
     : `Docker (${DOCKER_IMAGE})`;
 console.log(`TLC backend: ${backend}`);
 
+for (const lane of selectedLanes) {
+  await validateConfigFile(repoRoot, lane, `tla/KrabMultiplayer.${lane}.cfg`);
+}
+
 const results: LaneResult[] = [];
 for (const lane of selectedLanes) {
   const configRelPath = `tla/KrabMultiplayer.${lane}.cfg`;
-  await validateConfigFile(repoRoot, lane, configRelPath);
   const isGuest = GUEST_LANES.has(lane);
   const timeoutMs = isGuest ? GUEST_THRESHOLD_MS : TIMEOUT_MS;
   const run = invokeTlc(
