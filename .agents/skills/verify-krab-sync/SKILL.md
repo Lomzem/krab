@@ -37,6 +37,8 @@ bun run test:tla
 bun run test:tla -- --lane <lane>
 ```
 
+For guest protocol changes, also run `bun scripts/check-tla.ts --mutants`: it checks that the W-series witnesses are reachable and that G1–G14 are killed. It is opt-in and stays out of CI.
+
 **Done when:** every affected lane (and all 6 lanes before finishing) exits 0 with `Model checking completed. No error has been found.` and `0 states left on queue`.
 
 ### 3. Read every TLC result with `/statechart`
@@ -49,7 +51,7 @@ Read every TLC pass or failure with `/statechart` (invoke `/statechart` by name 
 
 - **Real protocol bug:** keep the finding, report the counterexample in code terms, and fix the protocol or product code. Keep every safety invariant, `EventualConvergence`, and the config bans intact instead of weakening checks.
 - **Intended change / modeling mismatch:**
-  1. Update the mapped actions in `tla/KrabMultiplayer.tla` (one TLA+ step = one Convex mutation or one IndexedDB `readModifyWrite`). Update `scripts/check-tla.ts` only when expected invariants or pinned legacy state counts genuinely change.
+  1. Update the mapped actions in `tla/KrabMultiplayer.tla` (one TLA+ step = one Convex mutation or one IndexedDB `readModifyWrite`). Update `scripts/check-tla.ts` only when expected invariants or pinned state counts genuinely change; update `scripts/tla-mutants.ts` when a mutated or witnessed definition moves.
   2. Prove the check still goes red: introduce a temporary broken mutant of the changed guard or transition, run `bun run test:tla -- --lane <lane>`, observe the expected violation, then drop the mutant.
   3. Re-run `bun run test:tla` across all 6 lanes until green.
   4. Advance **Sync commit** above only after confirming full code-to-model correspondence at the new commit (use `/maintain-formal-verification-skill` for multi-commit drift).
