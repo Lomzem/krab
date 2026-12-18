@@ -1030,7 +1030,7 @@ const bootstrapSharedSession = async (
     .waitFor({ state: 'visible', timeout: 10_000 });
   await primaryPage
     .getByRole('banner')
-    .getByRole('button', { name: 'Account, synced' })
+    .getByRole('button', { name: 'Account, backed up' })
     .waitFor({ state: 'visible', timeout: 10_000 });
   await primaryPage.getByRole('button', { name: 'Drop pot' }).click();
   await primaryPage

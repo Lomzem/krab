@@ -184,7 +184,7 @@ const setupSharedPair = async (
   await expect(
     hostPage
       .getByRole('banner')
-      .getByRole('button', { name: 'Account, synced' })
+      .getByRole('button', { name: 'Account, backed up' })
   ).toBeVisible();
   if (options.dropInitialPot) {
     await hostPage.getByRole('button', { name: 'Drop pot' }).click();
@@ -1119,7 +1119,7 @@ test('shared partial failure updates preparation baseline and reveals Clear prep
   await expect(
     hostPage
       .getByRole('banner')
-      .getByRole('button', { name: 'Account, synced' })
+      .getByRole('button', { name: 'Account, backed up' })
   ).toBeVisible();
 
   await tabOf(hostPage, 'Gear').click();
