@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-export type CloudflareWranglerConfig = {
+type CloudflareWranglerConfig = {
   readonly name: string;
   readonly compatibility_date: string;
   readonly assets: {
@@ -11,12 +11,12 @@ export type CloudflareWranglerConfig = {
   };
 };
 
-export type CloudflareHeaderRule = {
+type CloudflareHeaderRule = {
   readonly path: string;
   readonly cacheControl: string;
 };
 
-export const CLOUDFLARE_WRANGLER_CONFIG: CloudflareWranglerConfig = {
+const CLOUDFLARE_WRANGLER_CONFIG: CloudflareWranglerConfig = {
   name: 'krab',
   compatibility_date: '2026-11-02',
   assets: {
@@ -25,7 +25,7 @@ export const CLOUDFLARE_WRANGLER_CONFIG: CloudflareWranglerConfig = {
   }
 };
 
-export const CLOUDFLARE_HEADER_RULES: readonly CloudflareHeaderRule[] = [
+const CLOUDFLARE_HEADER_RULES: readonly CloudflareHeaderRule[] = [
   {
     path: '/service-worker.js',
     cacheControl: 'no-cache'
@@ -36,14 +36,14 @@ export const CLOUDFLARE_HEADER_RULES: readonly CloudflareHeaderRule[] = [
   }
 ];
 
-export const formatCloudflareHeaders = (
+const formatCloudflareHeaders = (
   rules: readonly CloudflareHeaderRule[] = CLOUDFLARE_HEADER_RULES
 ): string =>
   rules
     .map((rule) => `${rule.path}\n  Cache-Control: ${rule.cacheControl}\n`)
     .join('');
 
-export const writeCloudflareDeployFiles = (rootDir = resolve('.')) => {
+const writeCloudflareDeployFiles = (rootDir = resolve('.')) => {
   const wranglerPath = join(rootDir, 'wrangler.json');
   const buildDir = join(rootDir, 'build');
   const headersPath = join(buildDir, '_headers');
