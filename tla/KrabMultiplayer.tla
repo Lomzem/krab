@@ -227,7 +227,9 @@ EmptyGuestDisk == [
   preparedJoin |-> NoPreparedJoin,
   guestOwners |-> {},
   mappedOwners |-> {},
-  displacedGuests |-> {}
+  displacedGuests |-> {},
+  joinRecovery |-> "none",
+  switchSourceEnded |-> FALSE
 ]
 
 NoInflightJoin == [
@@ -237,7 +239,8 @@ NoInflightJoin == [
   token |-> NONE,
   joinOpId |-> NONE,
   committed |-> FALSE,
-  result |-> "none"
+  result |-> "none",
+  responseLost |-> FALSE
 ]
 
 NoDelayedHead == [
@@ -660,7 +663,7 @@ ScenarioChoices ==
   IF Lane = "protocol" THEN {1, 2, 3}
   ELSE IF Lane = "accounts-switch" THEN {1, 2}
   ELSE IF Lane = "ending" THEN {1, 2, 3}
-  ELSE IF Lane = "guest-auth" THEN {1, 2, 3, 4}
+  ELSE IF Lane = "guest-auth" THEN {1, 2, 3, 4, 5}
   ELSE IF Lane = "guest-identity" THEN {1, 2, 3}
   ELSE {1}
 
@@ -679,8 +682,8 @@ InitSrvFor(sc) ==
   ELSE IF Lane = "guest-auth" THEN
     [s \in Sessions |->
       IF s = PrimarySession THEN [
-        exists |-> TRUE, host |-> HostUser, rev |-> 0, memberRev |-> 0,
-        ended |-> FALSE, retentionExpired |-> FALSE,
+        exists |-> TRUE, host |-> HostUser, rev |-> IF sc = 5 THEN 2 ELSE 0, memberRev |-> 0,
+        ended |-> (sc = 5), retentionExpired |-> FALSE,
         invite |-> Inv1, inviteValid |-> TRUE
       ] ELSE [
         exists |-> TRUE, host |-> MemberUser, rev |-> 0, memberRev |-> 0,
@@ -747,10 +750,56 @@ InitMembersFor(sc) ==
 
 InitDrops(sc) ==
   [s \in Sessions |-> [dr \in Drops |->
-    IF dr = PrimaryDrop
+    IF Lane = "guest-auth" /\ sc = 5 /\ s = PrimarySession /\ dr = PrimaryDrop
+      THEN [SeededDrop(HostUser) EXCEPT
+             !.vals = [InitFieldVals EXCEPT !["bait"] = "v2"],
+             !.fieldRevs = [ZeroFieldRevs EXCEPT !["bait"] = 1],
+             !.rev = 1
+           ]
+    ELSE IF dr = PrimaryDrop
       THEN SeededDrop(InitSrvFor(sc)[s].host)
       ELSE EmptyDrop
   ]]
+
+InitOpLog(sc) ==
+  IF Lane = "guest-auth" /\ sc = 5 THEN
+    [s \in Sessions |->
+      IF s = PrimarySession THEN <<
+        [
+          rev |-> 1, opId |-> "o2", actor |-> HostUser,
+          op |-> [
+            type |-> "editDrop", drop |-> PrimaryDrop,
+            gear |-> NONE, code |-> NONE,
+            fields |-> {"bait"},
+            vals |-> [InitFieldVals EXCEPT !["bait"] = "v2"],
+            baseRevs |-> ZeroFieldRevs, origOp |-> NONE
+          ]
+        ],
+        [
+          rev |-> 2, opId |-> NONE, actor |-> HostUser,
+          op |-> [
+            type |-> "endSession", drop |-> PrimaryDrop,
+            gear |-> NONE, code |-> NONE,
+            fields |-> {}, vals |-> InitFieldVals,
+            baseRevs |-> ZeroFieldRevs, origOp |-> NONE
+          ]
+        ]
+      >> ELSE <<>>]
+  ELSE
+    [s \in Sessions |-> <<>>]
+
+InitOpReceipts(sc) ==
+  IF Lane = "guest-auth" /\ sc = 5 THEN
+    [s \in Sessions |-> [oid \in OpIds |->
+      IF s = PrimarySession /\ oid = "o2" THEN [
+        present |-> TRUE, actor |-> HostUser, gen |-> 1,
+        opType |-> "editDrop", drop |-> PrimaryDrop,
+        fields |-> {"bait"},
+        vals |-> [InitFieldVals EXCEPT !["bait"] = "v2"],
+        rev |-> 1
+      ] ELSE EmptyReceipt]]
+  ELSE
+    [s \in Sessions |-> [oid \in OpIds |-> EmptyReceipt]]
 
 InitAuth ==
   IF Lane = "accounts-switch" THEN
@@ -837,7 +886,9 @@ InitGuestDisk(sc) ==
         preparedJoin |-> NoPreparedJoin,
         guestOwners |-> {Guest1},
         mappedOwners |-> {Guest1},
-        displacedGuests |-> {}
+        displacedGuests |-> {},
+        joinRecovery |-> "none",
+        switchSourceEnded |-> FALSE
       ] ELSE EmptyGuestDisk]
   ELSE
     [d \in Devices |->
@@ -851,7 +902,9 @@ InitGuestDisk(sc) ==
           preparedJoin |-> NoPreparedJoin,
           guestOwners |-> {Guest1},
           mappedOwners |-> {Guest1, HostUser},
-          displacedGuests |-> {}
+          displacedGuests |-> {},
+          joinRecovery |-> "none",
+          switchSourceEnded |-> FALSE
         ]
         ELSE IF sc = 2 THEN [
           activeGuest |-> NONE,
@@ -862,7 +915,9 @@ InitGuestDisk(sc) ==
           ],
           guestOwners |-> {},
           mappedOwners |-> {},
-          displacedGuests |-> {}
+          displacedGuests |-> {},
+          joinRecovery |-> "none",
+          switchSourceEnded |-> FALSE
         ]
         ELSE [
           activeGuest |-> NONE,
@@ -870,7 +925,9 @@ InitGuestDisk(sc) ==
           preparedJoin |-> NoPreparedJoin,
           guestOwners |-> {Guest1},
           mappedOwners |-> {Guest1, HostUser},
-          displacedGuests |-> {}
+          displacedGuests |-> {},
+          joinRecovery |-> "none",
+          switchSourceEnded |-> FALSE
         ]
       ELSE EmptyGuestDisk]
 
@@ -883,7 +940,8 @@ InitInflightJoin(sc) ==
       token |-> "tok1",
       joinOpId |-> "jop1",
       committed |-> FALSE,
-      result |-> "none"
+      result |-> "none",
+      responseLost |-> FALSE
     ] ELSE NoInflightJoin]
 
 InitDisk(sc) ==
@@ -903,20 +961,52 @@ InitDisk(sc) ==
       archivedSessions |-> [u \in PrincipalIds |-> {}]
     ]]
   ELSE IF Lane = "guest-auth" THEN
-    [d \in Devices |-> [
-      owner |-> IF d = Device1 THEN HostUser ELSE Guest1,
-      session |-> PrimarySession,
-      membershipGen |-> 1,
-      metaRev |-> 0,
-      endedKnown |-> FALSE,
-      confirmedRev |-> 0,
-      confirmedDrops |-> InitDrops(sc)[PrimarySession],
-      outbox |-> <<>>,
-      conflicts |-> {},
-      recovery |-> {},
-      archives |-> {},
-      archivedSessions |-> [u \in PrincipalIds |-> {}]
-    ]]
+    [d \in Devices |->
+      IF sc = 5 THEN
+        IF d = Device1 THEN [
+          owner |-> HostUser,
+          session |-> NONE,
+          membershipGen |-> 1,
+          metaRev |-> 2,
+          endedKnown |-> FALSE,
+          confirmedRev |-> 2,
+          confirmedDrops |-> InitDrops(sc)[PrimarySession],
+          outbox |-> <<>>,
+          conflicts |-> {},
+          recovery |-> {},
+          archives |-> {[
+            owner |-> HostUser, session |-> PrimarySession,
+            reason |-> "ended", rev |-> 2, finalSynced |-> TRUE
+          ]},
+          archivedSessions |-> [u \in PrincipalIds |-> IF u = HostUser THEN {PrimarySession} ELSE {}]
+        ] ELSE [
+          owner |-> Guest1,
+          session |-> PrimarySession,
+          membershipGen |-> 1,
+          metaRev |-> 0,
+          endedKnown |-> FALSE,
+          confirmedRev |-> 0,
+          confirmedDrops |-> [dr \in Drops |-> IF dr = PrimaryDrop THEN SeededDrop(HostUser) ELSE EmptyDrop],
+          outbox |-> <<>>,
+          conflicts |-> {},
+          recovery |-> {},
+          archives |-> {},
+          archivedSessions |-> [u \in PrincipalIds |-> {}]
+        ]
+      ELSE [
+        owner |-> IF d = Device1 THEN HostUser ELSE Guest1,
+        session |-> PrimarySession,
+        membershipGen |-> 1,
+        metaRev |-> 0,
+        endedKnown |-> FALSE,
+        confirmedRev |-> 0,
+        confirmedDrops |-> InitDrops(sc)[PrimarySession],
+        outbox |-> <<>>,
+        conflicts |-> {},
+        recovery |-> {},
+        archives |-> {},
+        archivedSessions |-> [u \in PrincipalIds |-> {}]
+      ]]
   ELSE
     [d \in Devices |->
       IF d = Device1 THEN [
@@ -988,8 +1078,8 @@ Init ==
   /\ srv = InitSrvFor(scenario)
   /\ members = InitMembersFor(scenario)
   /\ drops = InitDrops(scenario)
-  /\ opLog = [s \in Sessions |-> <<>>]
-  /\ opReceipts = [s \in Sessions |-> [oid \in OpIds |-> EmptyReceipt]]
+  /\ opLog = InitOpLog(scenario)
+  /\ opReceipts = InitOpReceipts(scenario)
   /\ auth = InitAuth
   /\ disk = InitDisk(scenario)
   /\ inflight = [d \in Devices |-> NoInflight]
@@ -2637,18 +2727,43 @@ GuestRejoinFresh(d) ==
                guestAuthViolated, signInMethod
              >>
 
+SourceEndedNeedsFinalSync(d) ==
+  /\ srv[PrimarySession].ended
+  /\ ~srv[PrimarySession].retentionExpired
+  /\ members[PrimarySession][Guest1].status = "active"
+  /\ ~guestCreds[Guest1].revoked
+  /\ disk[d].confirmedRev < srv[PrimarySession].rev
+
 GuestAtomicSwitch(d) ==
   /\ Lane = "guest-auth"
-  /\ scenario \in {3, 4}
+  /\ scenario \in {3, 4, 5}
   /\ d = Device2
   /\ auth[d].online
   /\ auth[d].user = NONE
   /\ guestDisk[d].activeGuest = Guest1
   /\ guestDisk[d].cred.present
+  /\ ~endingResumable[d].active
+  /\ ~disk[d].endedKnown
+  /\ ~guestDisk[d].switchSourceEnded
   /\ ~guestCreds[Guest2].present
   /\ srv[SecondarySession].exists /\ ~srv[SecondarySession].ended
   /\ ServerAcceptsGuestCred(guestDisk[d].cred.token, Guest1, PrimarySession, 1, TRUE)
-  /\ IF srv[SecondarySession].inviteValid THEN
+  /\ IF SourceEndedNeedsFinalSync(d) THEN
+       /\ endingResumable' = [endingResumable EXCEPT ![d] = [
+            active |-> TRUE, user |-> Guest1, session |-> PrimarySession,
+            targetRev |-> srv[PrimarySession].rev
+          ]]
+       /\ guestDisk' = [guestDisk EXCEPT ![d].switchSourceEnded = TRUE]
+       /\ UNCHANGED <<
+            scenario, srv, members, drops, opLog, opReceipts, auth, disk, inflight, delayedHead, uploads,
+            healed, pullFailArmed,
+            submitted, dismissed, supersededBy, submittedGen,
+            highConfirmed, casViolated, removedEver, removedAtRev,
+            badGenAdmitted,
+            guestCreds, revokedHashes, pendingRevocations, inflightJoin,
+            guestAuthViolated, guestIdReuseViolated, signInMethod
+          >>
+     ELSE IF srv[SecondarySession].inviteValid THEN
        /\ CanAdmitFreshGuest(Guest2, "tok2")
        /\ members' = [members EXCEPT
             ![PrimarySession][Guest1].status = IF @ = "active" THEN "left" ELSE @,
@@ -2702,6 +2817,59 @@ GuestAtomicSwitch(d) ==
             badGenAdmitted,
             guestVars
           >>
+
+GuestJoinAfterEndedSwitch(d) ==
+  /\ Lane = "guest-auth"
+  /\ scenario = 5
+  /\ d = Device2
+  /\ auth[d].online
+  /\ auth[d].user = NONE
+  /\ guestDisk[d].switchSourceEnded
+  /\ guestDisk[d].activeGuest = NONE
+  /\ ~guestDisk[d].cred.present
+  /\ disk[d].session = NONE
+  /\ inflight[d].kind = "none"
+  /\ ~endingResumable[d].active
+  /\ ~guestCreds[Guest2].present
+  /\ srv[SecondarySession].exists /\ ~srv[SecondarySession].ended /\ srv[SecondarySession].inviteValid
+  /\ \E a \in disk[d].archives :
+       a.owner = Guest1 /\ a.session = PrimarySession /\
+       a.reason = "ended" /\ a.finalSynced /\ a.rev >= srv[PrimarySession].rev
+  /\ CanAdmitFreshGuest(Guest2, "tok2")
+  /\ members' = [members EXCEPT
+       ![SecondarySession][Guest2] = [role |-> "member", status |-> "active", gen |-> 1]
+     ]
+  /\ guestCreds' = [guestCreds EXCEPT
+       ![Guest2] = [
+         present |-> TRUE, guestId |-> Guest2, session |-> SecondarySession,
+         gen |-> 1, tokenHash |-> TokenHash("tok2"), joinOpId |-> "jop2",
+         replacedGuest |-> NONE, revoked |-> FALSE, revokedReason |-> "none",
+         preRevoked |-> FALSE
+       ]
+     ]
+  /\ srv' = [srv EXCEPT ![SecondarySession].memberRev = IF @ < MaxRev THEN @ + 1 ELSE @]
+  /\ LET nextDisk == InstallSnapshotState(disk[d], Guest2, SecondarySession, srv[SecondarySession].rev, 1, drops[SecondarySession])
+     IN /\ disk' = [disk EXCEPT ![d] = nextDisk]
+        /\ highConfirmed' = [highConfirmed EXCEPT ![d][Guest2][SecondarySession] = Max2(@, nextDisk.confirmedRev)]
+  /\ guestDisk' = [guestDisk EXCEPT ![d] = [
+       @ EXCEPT
+         !.activeGuest = Guest2,
+         !.cred = [
+           present |-> TRUE, guestId |-> Guest2, session |-> SecondarySession,
+           gen |-> 1, token |-> "tok2", joinOpId |-> "jop2"
+         ],
+         !.guestOwners = @ \cup {Guest2},
+         !.mappedOwners = @ \cup {Guest2}
+     ]]
+  /\ UNCHANGED <<
+       scenario, drops, opLog, opReceipts, auth, inflight, delayedHead, endingResumable, uploads,
+       healed, pullFailArmed,
+       submitted, dismissed, supersededBy, submittedGen,
+       casViolated, removedEver, removedAtRev,
+       badGenAdmitted,
+       revokedHashes, pendingRevocations, inflightJoin,
+       guestAuthViolated, guestIdReuseViolated, signInMethod
+     >>
 
 GuestGoOffline(d) ==
   /\ ((Lane = "guest-auth" /\ scenario = 1) \/ (Lane = "guest-identity" /\ scenario \in {1, 2}))
@@ -2757,12 +2925,13 @@ DisplaceGuestOnSignIn(d, newUser, method) ==
         ]]
      /\ disk' = [disk EXCEPT ![d] = nextDisk]
      /\ guestDisk' = [guestDisk EXCEPT ![d] = [
-          activeGuest |-> NONE,
-          cred |-> NoGuestCred,
-          preparedJoin |-> NoPreparedJoin,
-          guestOwners |-> @.guestOwners \cup addedOwners,
-          mappedOwners |-> @.mappedOwners \cup addedOwners,
-          displacedGuests |-> @.displacedGuests \cup addedDisplaced
+          @ EXCEPT
+            !.activeGuest = NONE,
+            !.cred = NoGuestCred,
+            !.preparedJoin = NoPreparedJoin,
+            !.guestOwners = @ \cup addedOwners,
+            !.mappedOwners = @ \cup addedOwners,
+            !.displacedGuests = @ \cup addedDisplaced
         ]]
      /\ pendingRevocations' = [pendingRevocations EXCEPT ![d] = @ \cup activeRev \cup prepRev]
      /\ endingResumable' = [endingResumable EXCEPT ![d] =
@@ -2899,7 +3068,7 @@ CompleteGuestJoin(d) ==
   /\ inflightJoin[d].pending
   /\ inflightJoin[d].committed
   /\ LET req == inflightJoin[d] IN
-     IF auth[d].user # NONE \/ ~guestDisk[d].preparedJoin.present \/
+     IF req.responseLost \/ auth[d].user # NONE \/ ~guestDisk[d].preparedJoin.present \/
         guestDisk[d].preparedJoin.joinOpId # req.joinOpId THEN
        /\ inflightJoin' = [inflightJoin EXCEPT ![d] = NoInflightJoin]
        /\ UNCHANGED <<
@@ -2951,6 +3120,137 @@ CompleteGuestJoin(d) ==
             guestCreds, revokedHashes, pendingRevocations,
             guestAuthViolated, guestIdReuseViolated, signInMethod
           >>
+
+GuestJoinCrash(d) ==
+  /\ Lane = "guest-identity"
+  /\ scenario = 2
+  /\ ~healed
+  /\ d = Device2
+  /\ auth[d].user = NONE
+  /\ guestDisk[d].activeGuest = NONE
+  /\ guestDisk[d].preparedJoin.present
+  /\ inflightJoin[d].pending
+  /\ ~inflightJoin[d].responseLost
+  /\ inflightJoin' = [inflightJoin EXCEPT ![d] =
+       IF @.committed THEN NoInflightJoin ELSE [@ EXCEPT !.responseLost = TRUE]]
+  /\ UNCHANGED <<
+       scenario, srv, members, drops, opLog, opReceipts,
+       auth, disk, inflight, delayedHead, endingResumable, uploads,
+       healed, pullFailArmed,
+       submitted, dismissed, supersededBy, submittedGen,
+       highConfirmed, casViolated, removedEver, removedAtRev,
+       badGenAdmitted,
+       guestCreds, revokedHashes, guestDisk, pendingRevocations,
+       guestAuthViolated, guestIdReuseViolated, signInMethod
+     >>
+
+BootReconcilePreparedJoin(d) ==
+  /\ Lane = "guest-identity"
+  /\ scenario = 2
+  /\ d = Device2
+  /\ auth[d].online
+  /\ auth[d].user = NONE
+  /\ guestDisk[d].activeGuest = NONE
+  /\ ~guestDisk[d].cred.present
+  /\ guestDisk[d].preparedJoin.present
+  /\ (~inflightJoin[d].pending \/ inflightJoin[d].responseLost)
+  /\ LET prep == guestDisk[d].preparedJoin
+         g == prep.guestId
+         s == prep.session
+         c == guestCreds[g]
+         mem == members[s][g]
+         admitted == ServerAcceptsGuestCred(prep.token, g, s, 1, TRUE)
+         badAuth == ~OracleGuestAuthorized(prep.token, g, s, 1, TRUE)
+     IN IF srv[s].retentionExpired \/ (c.present /\ c.revoked) \/ mem.status \in {"left", "removed"} THEN
+          /\ guestDisk' = [guestDisk EXCEPT
+               ![d].preparedJoin = NoPreparedJoin,
+               ![d].joinRecovery = "cancelled"
+             ]
+          /\ UNCHANGED <<
+               scenario, srv, members, drops, opLog, opReceipts,
+               auth, disk, inflight, delayedHead, endingResumable, uploads,
+               healed, pullFailArmed,
+               submitted, dismissed, supersededBy, submittedGen,
+               highConfirmed, casViolated, removedEver, removedAtRev,
+               badGenAdmitted,
+               guestCreds, revokedHashes, pendingRevocations, inflightJoin,
+               guestAuthViolated, guestIdReuseViolated, signInMethod
+             >>
+        ELSE IF admitted THEN
+          IF srv[s].ended THEN
+            /\ disk' = [disk EXCEPT ![d] =
+                 LET synced == InstallSnapshotState(@, g, s, srv[s].rev, 1, drops[s])
+                 IN FinalizeState(synced, g, s, "ended", TRUE)]
+            /\ highConfirmed' = [highConfirmed EXCEPT ![d][g][s] = Max2(@, srv[s].rev)]
+            /\ guestDisk' = [guestDisk EXCEPT ![d] = [
+                 @ EXCEPT
+                   !.preparedJoin = NoPreparedJoin,
+                   !.guestOwners = @ \cup {g},
+                   !.mappedOwners = @ \cup {g},
+                   !.joinRecovery = "recovered"
+               ]]
+            /\ guestAuthViolated' = (guestAuthViolated \/ badAuth)
+            /\ UNCHANGED <<
+                 scenario, srv, members, drops, opLog, opReceipts,
+                 auth, inflight, delayedHead, endingResumable, uploads,
+                 healed, pullFailArmed,
+                 submitted, dismissed, supersededBy, submittedGen,
+                 casViolated, removedEver, removedAtRev,
+                 badGenAdmitted,
+                 guestCreds, revokedHashes, pendingRevocations, inflightJoin,
+                 guestIdReuseViolated, signInMethod
+               >>
+          ELSE
+            LET nextDisk == InstallSnapshotState(disk[d], g, s, srv[s].rev, 1, drops[s])
+            IN /\ disk' = [disk EXCEPT ![d] = nextDisk]
+               /\ highConfirmed' = [highConfirmed EXCEPT ![d][g][s] = Max2(@, nextDisk.confirmedRev)]
+               /\ guestDisk' = [guestDisk EXCEPT ![d] = [
+                    @ EXCEPT
+                      !.activeGuest = g,
+                      !.cred = [
+                        present |-> TRUE, guestId |-> g, session |-> s,
+                        gen |-> 1, token |-> prep.token, joinOpId |-> prep.joinOpId
+                      ],
+                      !.preparedJoin = NoPreparedJoin,
+                      !.guestOwners = @ \cup {g},
+                      !.mappedOwners = @ \cup {g},
+                      !.joinRecovery = "recovered"
+                  ]]
+               /\ guestAuthViolated' = (guestAuthViolated \/ badAuth)
+               /\ UNCHANGED <<
+                    scenario, srv, members, drops, opLog, opReceipts,
+                    auth, inflight, delayedHead, endingResumable, uploads,
+                    healed, pullFailArmed,
+                    submitted, dismissed, supersededBy, submittedGen,
+                    casViolated, removedEver, removedAtRev,
+                    badGenAdmitted,
+                    guestCreds, revokedHashes, pendingRevocations, inflightJoin,
+                    guestIdReuseViolated, signInMethod
+                  >>
+        ELSE
+          LET prepRev == [
+                guestId |-> prep.guestId,
+                session |-> prep.session,
+                gen |-> 1,
+                token |-> prep.token,
+                joinOpId |-> prep.joinOpId,
+                admitted |-> FALSE
+              ]
+          IN /\ guestDisk' = [guestDisk EXCEPT
+                  ![d].preparedJoin = NoPreparedJoin,
+                  ![d].joinRecovery = "cancelled"
+                ]
+             /\ pendingRevocations' = [pendingRevocations EXCEPT ![d] = @ \cup {prepRev}]
+             /\ UNCHANGED <<
+                  scenario, srv, members, drops, opLog, opReceipts,
+                  auth, disk, inflight, delayedHead, endingResumable, uploads,
+                  healed, pullFailArmed,
+                  submitted, dismissed, supersededBy, submittedGen,
+                  highConfirmed, casViolated, removedEver, removedAtRev,
+                  badGenAdmitted,
+                  guestCreds, revokedHashes, inflightJoin,
+                  guestAuthViolated, guestIdReuseViolated, signInMethod
+                >>
 
 RevocationSettled(pr, res) ==
   \/ res \in {"ok", "left", "removed", "not-found", "ended", "expired"}
@@ -3079,6 +3379,8 @@ DeviceConverged(d) ==
        /\ pendingRevocations[d] = {}
        /\ ~inflightJoin[d].pending
        /\ ~guestDisk[d].preparedJoin.present
+       /\ (guestDisk[d].switchSourceEnded =>
+            guestDisk[d].activeGuest = Guest2 /\ disk[d].session = SecondarySession)
       ELSE TRUE)
   /\ IF auth[d].user # NONE /\ auth[d].verified THEN
        LET u == auth[d].user
@@ -3175,12 +3477,15 @@ Next ==
        \/ GuestVoluntaryLeave(d)
        \/ GuestRejoinFresh(d)
        \/ GuestAtomicSwitch(d)
+       \/ GuestJoinAfterEndedSwitch(d)
        \/ GuestGoOffline(d)
        \/ AccountSignInInteractive(d)
        \/ AccountSignInViaRestore(d)
        \/ AccountSignOut(d)
        \/ ServerCommitGuestJoin(d)
        \/ CompleteGuestJoin(d)
+       \/ GuestJoinCrash(d)
+       \/ BootReconcilePreparedJoin(d)
        \/ DrainPendingRevocation(d)
 
 Spec ==
@@ -3198,8 +3503,10 @@ Spec ==
        /\ WF_vars(AdoptServerSession(d))
        /\ WF_vars(FinishEnded(d))
        /\ WF_vars(GuestAtomicSwitch(d))
+       /\ WF_vars(GuestJoinAfterEndedSwitch(d))
        /\ WF_vars(ServerCommitGuestJoin(d))
        /\ WF_vars(CompleteGuestJoin(d))
+       /\ WF_vars(BootReconcilePreparedJoin(d))
        /\ WF_vars(DrainPendingRevocation(d))
 
 -----------------------------------------------------------------------------
@@ -3260,8 +3567,11 @@ TypeOK ==
        /\ guestDisk[d].guestOwners \subseteq GuestIds
        /\ guestDisk[d].mappedOwners \subseteq PrincipalIds
        /\ guestDisk[d].displacedGuests \subseteq GuestIds
+       /\ guestDisk[d].joinRecovery \in {"none", "recovered", "cancelled"}
+       /\ guestDisk[d].switchSourceEnded \in BOOLEAN
        /\ inflightJoin[d].pending \in BOOLEAN
        /\ inflightJoin[d].committed \in BOOLEAN
+       /\ inflightJoin[d].responseLost \in BOOLEAN
 
 ConfirmedMonotonic ==
   \A d \in Devices :
@@ -3339,6 +3649,15 @@ NoIncompleteArchiveBeforeFinalSync ==
            a.owner = endingResumable[d].user /\
            a.session = endingResumable[d].session /\
            a.reason = "ended"
+  /\ (IsGuestLane =>
+       \A g \in GuestIds :
+         LET c == guestCreds[g] IN
+         (c.present /\ c.revoked /\ c.revokedReason = "switched" /\
+          srv[c.session].ended /\ ~srv[c.session].retentionExpired) =>
+           \E d \in Devices : \E a \in disk[d].archives :
+             a.owner = g /\ a.session = c.session /\
+             a.reason = "ended" /\ a.finalSynced /\
+             a.rev >= srv[c.session].rev)
 
 NoAckFlicker ==
   \A d \in Devices, s \in Sessions, oid \in OpIds :
