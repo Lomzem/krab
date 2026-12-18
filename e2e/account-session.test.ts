@@ -343,7 +343,7 @@ test('an empty session check offers a retry and leaves a new phone signed out on
     await expect(check).toBeVisible();
     expect(requests).toEqual([]);
     await check.click();
-    await expect(status).toHaveText('No existing session found');
+    await expect(status).toHaveText('No session found');
     await expect(check).toBeFocused();
     expect(requests).toContain('/v1/client');
     requests.length = 0;

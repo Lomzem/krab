@@ -6,12 +6,19 @@ const SLOT = '\uE000';
 const SHORTEN = 'Shorten the text or delete it.';
 const MESSAGES = {
   explanation: 'Remove explanatory text. Keep the action or status.',
+  status:
+    'Status "{{text}}" has explanatory text. Keep one short state of at most 3 words.',
   words: `UI copy has {{count}} words; the limit is 5. ${SHORTEN}`,
   punctuation: `UI copy uses sentence punctuation: no period or ! between phrases or at the end, and ? only at the end. ${SHORTEN}`,
   secondPerson: `UI copy addresses the reader as you or your. ${SHORTEN}`,
   dash: `UI copy uses an em or en dash. ${SHORTEN}`
 };
-type Problem = { messageId: keyof typeof MESSAGES; count?: number };
+type Problem = {
+  messageId: keyof typeof MESSAGES;
+  count?: number;
+  text?: string;
+};
+type Kind = 'copy' | 'description' | 'status';
 
 const COPY_ATTRIBUTES = new Set([
   'alt',
@@ -115,6 +122,20 @@ const secondPerson: Check<string> = {
     return ['yourself'.startsWith(next) ? next : '-', 0];
   }
 };
+const separator: Check<string> = {
+  start: ' ',
+  step: (state, character) => {
+    const [mark, ...tail] = state;
+    const last = tail.join('');
+    const space = /\s/.test(character);
+    const joins =
+      /[·;]/.test(character) ||
+      (space && (last.endsWith(':') || last === ' -'));
+    const waiting = joins || (mark === '>' && space);
+    const next = `${waiting ? '>' : ' '}${(last + character).slice(-2)}`;
+    return [next, mark === '>' && /\p{L}/u.test(character) ? 1 : 0];
+  }
+};
 const dash: Check<null> = {
   start: null,
   step: (state, character) => [state, /[\u2013\u2014]/.test(character) ? 1 : 0]
@@ -158,34 +179,55 @@ const read = <S>(check: Check<S>, from: S, option: string) => {
   return [state, gained] as const;
 };
 
-const most = <S>(choices: Choices, check: Check<S>) => {
-  let best = new Map([[check.start, 0]]);
+type Best = { score: number; text: string };
+const keep = <S>(best: Map<S, Best>, state: S, found: Best) => {
+  if ((best.get(state)?.score ?? -1) < found.score) best.set(state, found);
+};
+const most = <S>(choices: Choices, check: Check<S>): Best => {
+  let best = new Map<S, Best>([[check.start, { score: 0, text: '' }]]);
   for (const options of [...choices, [' ']]) {
-    const next = new Map<S, number>();
-    for (const [from, score] of best)
+    const next = new Map<S, Best>();
+    for (const [from, { score, text }] of best)
       for (const option of options) {
         const [to, gained] = read(check, from, option);
-        next.set(to, Math.max(next.get(to) ?? 0, score + gained));
+        keep(next, to, { score: score + gained, text: text + option });
       }
     best = next;
   }
-  return Math.max(...best.values());
+  return [...best.values()].reduce((a, b) => (b.score > a.score ? b : a));
+};
+
+const shown = (text: string) =>
+  text.replaceAll(SLOT, '…').replace(/\s+/g, ' ').trim();
+const statusExplanation = (choices: Choices) => {
+  const count = most(choices, wordCount);
+  if (count.score > 3) return count.text;
+  return [separator, explanation]
+    .map((check) => most(choices, check as Check<unknown>))
+    .find(({ score }) => score > 0)?.text;
 };
 
 export const copyProblems = (
   choices: Choices,
-  staticDescription = false
+  kind: Kind = 'copy'
 ): Problem[] => {
   const problems: Problem[] = [];
-  const count = most(choices, wordCount);
-  if ((staticDescription && count > 2) || most(choices, explanation) > 0)
+  const count = most(choices, wordCount).score;
+  if (kind === 'status') {
+    const text = statusExplanation(choices);
+    if (text !== undefined)
+      problems.push({ messageId: 'status', text: shown(text) });
+  } else if (
+    (kind === 'description' && count > 2) ||
+    most(choices, explanation).score > 0
+  )
     problems.push({ messageId: 'explanation' });
   if (count > 5) problems.push({ messageId: 'words', count });
-  if (most(choices, punctuation) > 0)
+  if (most(choices, punctuation).score > 0)
     problems.push({ messageId: 'punctuation' });
-  if (most(choices, secondPerson) > 0)
+  if (most(choices, secondPerson).score > 0)
     problems.push({ messageId: 'secondPerson' });
-  if (most(choices, dash) > 0) problems.push({ messageId: 'dash' });
+  if (most(choices, dash).score > 0) problems.push({ messageId: 'dash' });
   return problems;
 };
 
@@ -274,10 +316,20 @@ const isRendered = (literal: Parented) => {
 };
 
 type Expression = Parented & Record<string, unknown>;
+type Resolve = (node: Expression) => string[] | null;
 
-const renderings = (start: Expression): string[] => {
+const bare = (start: Expression) => {
   let node = start;
   while (RUNTIME_WRAPPERS.has(node.type)) node = node.expression as Expression;
+  return node;
+};
+
+const renderings = (
+  start: Expression,
+  resolve: Resolve = () => null
+): string[] => {
+  const node = bare(start);
+  const branch = (key: string) => renderings(node[key] as Expression, resolve);
   switch (node.type) {
     case 'Literal':
       return typeof node.value === 'string' ? [node.value] : [SLOT];
@@ -288,27 +340,117 @@ const renderings = (start: Expression): string[] => {
           .join(SLOT)
       ];
     case 'ConditionalExpression':
-      return [
-        ...renderings(node.consequent as Expression),
-        ...renderings(node.alternate as Expression)
-      ];
+      return [...branch('consequent'), ...branch('alternate')];
     case 'LogicalExpression':
       return [
-        ...(node.operator === '&&'
-          ? [SLOT]
-          : renderings(node.left as Expression)),
-        ...renderings(node.right as Expression)
+        ...(node.operator === '&&' ? [SLOT] : branch('left')),
+        ...branch('right')
       ];
     default:
-      return [SLOT];
+      return resolve(node) ?? [SLOT];
   }
 };
 
+const BRANCHES = [
+  'body',
+  'consequent',
+  'alternate',
+  'cases',
+  'block',
+  'handler',
+  'finalizer'
+];
+const returned = (node: unknown): Expression[] => {
+  if (Array.isArray(node)) return node.flatMap(returned);
+  if (typeof node !== 'object' || node === null) return [];
+  const statement = node as Expression;
+  if (/Function|Class/.test(statement.type)) return [];
+  if (statement.type === 'ReturnStatement')
+    return statement.argument ? [statement.argument as Expression] : [];
+  return BRANCHES.flatMap((key) => returned(statement[key]));
+};
+
+const derivedValues = (init: Expression): Expression[] | null => {
+  if (init.type !== 'CallExpression') return [init];
+  const callee = init.callee as Expression;
+  const [argument] = init.arguments as Expression[];
+  if (callee.type === 'Identifier' && callee.name === '$derived')
+    return [argument];
+  const by =
+    callee.type === 'MemberExpression' &&
+    (callee.object as Expression).name === '$derived' &&
+    (callee.property as Expression).name === 'by';
+  if (!by || !/Function/.test(argument.type)) return null;
+  const body = argument.body as Expression;
+  return body.type === 'BlockStatement' ? returned(body) : [body];
+};
+
+const tableValues = (table: Expression, key: Expression) => {
+  if (table.type === 'ArrayExpression')
+    return (table.elements as Expression[]).filter(Boolean);
+  if (table.type !== 'ObjectExpression') return null;
+  const entries = (table.properties as Expression[]).filter(
+    (property) => property.type === 'Property'
+  );
+  const named = entries.filter(
+    (property) =>
+      !key.computed &&
+      (property.key as Expression).name === (key.property as Expression).name
+  );
+  return (named.length ? named : entries).map(
+    (property) => property.value as Expression
+  );
+};
+
+const declarators = (statement: Expression): Expression[] => {
+  const declaration =
+    statement.type === 'ExportNamedDeclaration'
+      ? (statement.declaration as Expression | null)
+      : statement;
+  return declaration?.type === 'VariableDeclaration' &&
+    declaration.kind === 'const'
+    ? (declaration.declarations as Expression[])
+    : [];
+};
+
+const constants = (program: { body: unknown[] }) => {
+  const found = new Map<string, Expression>();
+  const statements = (program.body as Expression[])
+    .filter((element) => element.type === 'SvelteScriptElement')
+    .flatMap((element) => element.body as Expression[]);
+  for (const declarator of statements.flatMap(declarators)) {
+    const id = declarator.id as Expression;
+    if (id.type === 'Identifier' && declarator.init)
+      found.set(id.name as string, bare(declarator.init as Expression));
+  }
+  return found;
+};
+
+const componentValues = (program: { body: unknown[] }): Resolve => {
+  const values = constants(program);
+  const resolving = new Set<string>();
+  const resolve: Resolve = (node) => {
+    const target =
+      node.type === 'MemberExpression' ? bare(node.object as Expression) : node;
+    const name = target.type === 'Identifier' ? (target.name as string) : '';
+    const init = values.get(name);
+    if (!init || resolving.has(name)) return null;
+    const shown =
+      node === target ? derivedValues(init) : tableValues(init, node);
+    if (!shown) return null;
+    resolving.add(name);
+    const options = shown.flatMap((value) => renderings(value, resolve));
+    resolving.delete(name);
+    return options;
+  };
+  return resolve;
+};
+
 type Part = AST.SvelteLiteral | AST.SvelteMustacheTag | AST.SvelteText;
-const partRenderings = (part: Part) => {
+const partRenderings = (part: Part, resolve?: Resolve) => {
   if (part.type !== 'SvelteMustacheTag') return [part.value];
   if (part.kind !== 'text') return [SLOT];
-  return renderings(part.expression as unknown as Expression);
+  return renderings(part.expression as unknown as Expression, resolve);
 };
 
 const isCode = (literal: Parented) => {
@@ -370,12 +512,12 @@ const isInline = (node: Child): node is AST.SvelteHTMLElement =>
   INLINE.has(node.name.name) &&
   !node.startTag.attributes.some(isAlternative);
 
-const phrases = (children: readonly Child[]): Run[] => {
+const phrases = (children: readonly Child[], resolve?: Resolve): Run[] => {
   const runs: Run[] = [];
   const open: { run: Run | null } = { run: null };
   const extend = (part: Part) => {
     open.run ??= { parts: [], node: part };
-    open.run.parts.push(partRenderings(part));
+    open.run.parts.push(partRenderings(part, resolve));
   };
   const walk = (list: readonly Child[]) => {
     for (const child of list) {
@@ -411,15 +553,24 @@ const isStaticDescription = (node: Child) =>
   node.type === 'SvelteElement' &&
   node.kind === 'html' &&
   node.name.name === 'dd' &&
-  !node.startTag.attributes.some(
+  node.children.every(isStaticText);
+
+const hasStatusRole = (node: Parented) =>
+  node.type === 'SvelteElement' &&
+  (node as unknown as AST.SvelteElement).startTag.attributes.some(
     (attribute) =>
       attribute.type === 'SvelteAttribute' &&
       attribute.key.name === 'role' &&
       attribute.value.some(
         (part) => part.type === 'SvelteLiteral' && part.value === 'status'
       )
-  ) &&
-  node.children.every(isStaticText);
+  );
+
+const isStatus = (node: Parented) => {
+  for (let at: Parented | null | undefined = node; at; at = at.parent)
+    if (hasStatusRole(at)) return true;
+  return false;
+};
 
 const rule: Rule.RuleModule = {
   meta: {
@@ -433,22 +584,26 @@ const rule: Rule.RuleModule = {
   },
   create(context) {
     const report = (node: Parented, problems: readonly Problem[]) => {
-      for (const { messageId, count } of problems)
+      for (const { messageId, count, text } of problems)
         context.report({
           node: node as unknown as Rule.Node,
           messageId,
-          data: { count: String(count) }
+          data: { count: String(count), text: text ?? '' }
         });
     };
-    const container = (
-      children: readonly Child[],
-      staticDescription = false
-    ) => {
-      for (const run of phrases(children))
-        report(run.node, copyProblems(run.parts, staticDescription));
+    let values: Resolve | undefined;
+    const container = (children: readonly Child[], kind: Kind = 'copy') => {
+      if (kind === 'status') values ??= componentValues(context.sourceCode.ast);
+      const resolve = kind === 'status' ? values : undefined;
+      for (const run of phrases(children, resolve))
+        report(run.node, copyProblems(run.parts, kind));
+    };
+    const kindOf = (node: Child): Kind => {
+      if (isStatus(node)) return 'status';
+      return isStaticDescription(node) ? 'description' : 'copy';
     };
     const containerNode = (node: Child & { children: readonly Child[] }) => {
-      if (!isInline(node)) container(node.children, isStaticDescription(node));
+      if (!isInline(node)) container(node.children, kindOf(node));
     };
     const literal = (node: Rule.Node, text: string) => {
       if (!isRendered(node) && !isCode(node))
@@ -468,7 +623,10 @@ const rule: Rule.RuleModule = {
     const markup = {
       SvelteAttribute(node: AST.SvelteAttribute) {
         if (!COPY_ATTRIBUTES.has(node.key.name)) return;
-        report(node, copyProblems(node.value.map(partRenderings)));
+        report(
+          node,
+          copyProblems(node.value.map((part) => partRenderings(part)))
+        );
       },
       Program(node: { body: unknown[] }) {
         container(node.body as Child[]);

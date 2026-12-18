@@ -363,7 +363,7 @@
       {#if !destination}
         {#if cloud.expired}
           <p class="text-control font-semibold" role="status">
-            Sign in again to reconnect
+            Session expired
           </p>
         {/if}
         {#if cloud.providers.length > 0}
@@ -492,7 +492,7 @@
       {/if}
       {#if sessionConflict || (!destination && !cloud.expired)}
         {#if problem === 'no-session'}
-          <p role="status" class="text-center">No existing session found</p>
+          <p role="status" class="text-center">No session found</p>
         {/if}
         <Button
           id={CHECK_ID}
