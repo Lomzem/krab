@@ -127,6 +127,19 @@ const countProps =
   '<script lang="ts">let { ready, count }: { ready: boolean; count: number } = $props();</script>';
 const choiceProps =
   '<script lang="ts">let { a, b }: { a: boolean; b: boolean } = $props();</script>';
+const backupStatus = (idle: string) =>
+  `<script lang="ts">
+  let { phase, n }: { phase: 'idle' | 'checking' | 'unknown' | 'syncing' | 'offline' | 'error'; n: number } = $props();
+  const SYNC_TEXT = { syncing: 'Backing up', offline: 'Offline', error: 'Backup failed' } as const;
+  const text = $derived.by(() => {
+    if (phase === 'checking') return 'Checking account';
+    if (phase === 'unknown') return "Couldn't check account";
+    if (phase !== 'idle') return SYNC_TEXT[phase];
+    return ${idle};
+  });
+</script>
+<dl><dt>Trip backup</dt><dd role="status">{text}</dd></dl>
+`;
 const unicodeInput = `<script lang="ts">let input = $state('{"name":"°"}');</script>\n`;
 const importTrip = (path: string) =>
   `import type { Trip } from '${path}';\nexport type Probe = Trip;\n`;
@@ -200,6 +213,46 @@ const cases: Record<string, PolicyCase> = {
     'explanatory',
     '<dl><dt>Backup</dt><dd>Pending changes</dd><dd role="status">Waiting for connection</dd></dl>',
     '<dl><dt>Backup</dt><dd>Includes <span>trip history</span></dd></dl>'
+  ),
+  'status words from a derived value and a lookup table': sharedMarkup(
+    'Status "On this phone only"',
+    backupStatus("n === 0 ? 'Backed up' : 'Not backed up'"),
+    backupStatus("n === 0 ? 'Backed up' : 'On this phone only'")
+  ),
+  'status lookup value with a second phrase': sharedMarkup(
+    'Status "Offline · phone only"',
+    `<script lang="ts">let { count }: { count: number } = $props(); const TEXT = ['Backed up', 'Not backed up'];</script><p role="status">{TEXT[count]}</p>`,
+    `<script lang="ts">let { count }: { count: number } = $props(); const TEXT = ['Backed up', 'Offline · phone only'];</script><p role="status">{TEXT[count]}</p>`
+  ),
+  'status derived value with two phrases': sharedMarkup(
+    'Status "Saved locally · Backup pending"',
+    `<script lang="ts">let { ready }: { ready: boolean } = $props(); const text = $derived(ready ? 'Backing up' : 'Backup failed');</script><dl><dt>Trip backup</dt><dd role="status">{text}</dd></dl>`,
+    `<script lang="ts">let { ready }: { ready: boolean } = $props(); const text = $derived(ready ? 'Saved locally · Backup pending' : 'Backup failed');</script><dl><dt>Trip backup</dt><dd role="status">{text}</dd></dl>`
+  ),
+  'status instruction': sharedMarkup(
+    'Status "tap Back up now to retry"',
+    `${readyProp}<p role="status">{ready ? 'Checking account' : "Couldn't check account"}</p>`,
+    `${readyProp}<p role="status">{ready ? 'Offline' : 'tap Back up now to retry'}</p>`
+  ),
+  'status count after a separator': sharedMarkup(
+    'Status "Unsent edits · phone only"',
+    `${countProps}<div role="status"><p>Unsent edits · {count}</p></div>`,
+    '<div role="status"><p>Unsent edits · phone only</p></div>'
+  ),
+  'status hyphen separator': sharedMarkup(
+    'Status "Offline - phone only"',
+    '<p role="status">Sign-in failed</p>',
+    '<p role="status">Offline - phone only</p>'
+  ),
+  'status semicolon separator': sharedMarkup(
+    'Status "Offline; phone only"',
+    `${countProps}<p role="status">Backed up; {count}</p>`,
+    '<p role="status">Offline; phone only</p>'
+  ),
+  'status colon separator': sharedMarkup(
+    'Status "Offline: phone only"',
+    `${countProps}<p role="status">Pending: {count}</p>`,
+    '<p role="status">Offline: phone only</p>'
   ),
   'status badge component': sharedMarkup(
     'badge or pill',
