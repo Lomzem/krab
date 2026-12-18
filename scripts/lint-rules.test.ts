@@ -287,6 +287,16 @@ tester.run('source-test-seams', sourceRules as unknown as TestedRule, {
       errors: [{ messageId: 'testHook', data: { name: 'window.__debug' } }]
     },
     {
+      code: 'export const load = () => ({});\n',
+      filename: at('src/routes/debug/+page.ts'),
+      errors: [{ messageId: 'debugRoute', data: { segment: 'debug' } }]
+    },
+    {
+      code: "export const GET = () => new Response('ok');\n",
+      filename: at('src/routes/api/mock-state/+server.ts'),
+      errors: [{ messageId: 'debugRoute', data: { segment: 'mock-state' } }]
+    },
+    {
       code: "export const mark = (el: HTMLElement) => { el.setAttribute('data-testid', 'pot'); el.dataset.testid = 'pot'; };\n",
       filename: at('src/lib/shared/probe.ts'),
       errors: [{ messageId: 'testId' }, { messageId: 'testId' }]
@@ -308,10 +318,34 @@ it.each([
     expected: []
   },
   {
-    name: 'shared UI wrapper boundary allows native controls',
+    name: 'shared UI wrapper rendering the matching UI SDK primitive may add a native control',
+    filename: at('src/lib/shared/ui/UiCustom.svelte'),
+    code: '<script lang="ts">import { Button as SdkButton } from \'@ui-sdk/svelte/button\';</script><SdkButton>Save</SdkButton><button type="button">Clear</button>\n',
+    expected: []
+  },
+  {
+    name: 'entirely native shared UI component fails',
     filename: at('src/lib/shared/ui/UiCustom.svelte'),
     code: '<button type="button">Save</button>\n',
-    expected: []
+    expected: [
+      'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>.'
+    ]
+  },
+  {
+    name: 'shared UI wrapper of a different UI SDK primitive fails',
+    filename: at('src/lib/shared/ui/UiCustom.svelte'),
+    code: '<script lang="ts">import { Input } from \'@ui-sdk/svelte/input\';</script><Input /><button type="button">Save</button>\n',
+    expected: [
+      'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>.'
+    ]
+  },
+  {
+    name: 'shared UI wrapper that imports but never renders the primitive fails',
+    filename: at('src/lib/shared/ui/UiCustom.svelte'),
+    code: '<script lang="ts">import { Button } from \'@ui-sdk/svelte/button\';</script><button type="button">Save</button>\n',
+    expected: [
+      'Use UiButton or @ui-sdk/svelte/button instead of a raw <button>.'
+    ]
   },
   {
     name: 'raw native button in feature fails with UiButton guidance',
@@ -357,6 +391,30 @@ it.each([
     code: '<div data-testid="pot">Pot</div>\n',
     expected: ['testId']
   },
+  {
+    name: 'top-level route page passes',
+    filename: at('src/routes/+page.svelte'),
+    code: '<p>Trip</p>\n',
+    expected: []
+  },
+  {
+    name: 'route segment containing seam letters but no seam word passes',
+    filename: at('src/routes/(app)/latest-contest/+page.svelte'),
+    code: '<p>Trip</p>\n',
+    expected: []
+  },
+  ...[
+    'src/routes/debug/+page.svelte',
+    'src/routes/(app)/__test/+page.svelte',
+    'src/routes/test-only/state/+page.svelte',
+    'src/routes/trip/e2e-fixtures/+page.svelte',
+    'src/routes/(debug)/+layout.svelte'
+  ].map((route) => ({
+    name: `debug or test route ${route} fails`,
+    filename: at(route),
+    code: '<p>Trip</p>\n',
+    expected: ['debugRoute']
+  })),
   {
     name: 'window.__krab in Svelte script fails',
     filename: at('src/lib/features/on-water/Probe.svelte'),

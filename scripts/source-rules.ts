@@ -83,6 +83,22 @@ const isGlobalObject = (node: unknown): string | null => {
 const isTestHookKey = (key: string): boolean =>
   key === 'krab' || key.startsWith('__');
 
+const SEAM_WORD =
+  /^(?:debug|tests?|testing|test-only|e2e|fixtures?|mocks?|seams?)$/;
+const seamRouteSegment = (file: string): string | null => {
+  if (!file.startsWith('src/routes/')) return null;
+  for (const raw of file.split('/').slice(2, -1)) {
+    const segment = raw.replace(/^\((.*)\)$/, '$1').toLowerCase();
+    if (
+      segment.startsWith('__') ||
+      SEAM_WORD.test(segment) ||
+      segment.split(/[-_.]+/).some((word) => SEAM_WORD.test(word))
+    )
+      return raw;
+  }
+  return null;
+};
+
 export const sourceRules: Rule.RuleModule = {
   meta: {
     messages: {
@@ -97,7 +113,9 @@ export const sourceRules: Rule.RuleModule = {
       testId:
         'Remove data-testid. Query accessible roles and labels instead of test-only attributes.',
       testHook:
-        'Remove global test hook {{name}}. Observe public UI and storage instead of adding production seams.'
+        'Remove global test hook {{name}}. Observe public UI and storage instead of adding production seams.',
+      debugRoute:
+        'Remove route segment {{segment}}. Debug and test-only routes are production seams; drive the real UI instead.'
     }
   },
   create(context) {
@@ -125,7 +143,10 @@ export const sourceRules: Rule.RuleModule = {
         context.report({ node, messageId: 'comment' });
     };
     return {
-      Program() {
+      Program(node) {
+        const segment = seamRouteSegment(file);
+        if (segment !== null)
+          context.report({ node, messageId: 'debugRoute', data: { segment } });
         for (const entry of context.sourceCode.getAllComments())
           if (
             entry.range?.[0] !== 0 ||

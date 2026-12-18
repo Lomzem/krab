@@ -18,6 +18,14 @@ const RAW_CONTROL_REPLACEMENT = new Map<string, string>([
   ['textarea', 'UiTextarea or @ui-sdk/svelte/textarea'],
   ['select', '@ui-sdk/svelte primitives']
 ]);
+const WRAPPED_BY = new Map<string, readonly string[]>([
+  ['button', ['button']],
+  ['dialog', ['dialog', 'drawer', 'alert-dialog']],
+  ['input', ['input']],
+  ['textarea', ['textarea']],
+  ['select', ['select']]
+]);
+const UI_SDK_MODULE = /^@ui-sdk\/svelte\/([^/?#]+)/;
 const DEPENDENCY_FIELDS = [
   'dependencies',
   'devDependencies',
@@ -236,10 +244,16 @@ export const uiSdkPriority: Rule.RuleModule = {
     const name = basename(context.filename);
     const file = relative(context.cwd, context.filename).replaceAll('\\', '/');
     const enforceNativeControls =
-      file.startsWith('src/') &&
-      file.endsWith('.svelte') &&
-      !file.startsWith('src/lib/shared/ui/');
+      file.startsWith('src/') && file.endsWith('.svelte');
+    const sharedWrapper = file.startsWith('src/lib/shared/ui/');
     const uiSdkBindings = new Set<string>();
+    const uiSdkModuleOf = new Map<string, string>();
+    const rendered = new Set<string>();
+    const wraps = (tag: string) =>
+      [...uiSdkModuleOf].some(
+        ([binding, module]) =>
+          rendered.has(binding) && (WRAPPED_BY.get(tag) ?? []).includes(module)
+      );
     const rawControls: {
       node: Rule.Node;
       element: SvelteAST.SvelteHTMLElement;
@@ -280,8 +294,12 @@ export const uiSdkPriority: Rule.RuleModule = {
         if (!enforceNativeControls) return;
         const specifier = specifierOf(node.source);
         if (specifier !== null && UI_SDK.test(bareSpecifier(specifier))) {
-          for (const imported of node.specifiers)
+          const module = UI_SDK_MODULE.exec(bareSpecifier(specifier))?.[1];
+          for (const imported of node.specifiers) {
             uiSdkBindings.add(imported.local.name);
+            if (module !== undefined)
+              uiSdkModuleOf.set(imported.local.name, module);
+          }
         }
       },
       ExportNamedDeclaration(node) {
@@ -307,6 +325,10 @@ export const uiSdkPriority: Rule.RuleModule = {
       SvelteElement(node: Rule.Node) {
         if (!enforceNativeControls) return;
         const element = node as unknown as SvelteAST.SvelteElement;
+        if (element.kind === 'component') {
+          const component = rootIdentifier(element.name);
+          if (component !== null) rendered.add(component);
+        }
         if (element.kind !== 'html') return;
         const tag = element.name.name;
         const replacement = RAW_CONTROL_REPLACEMENT.get(tag);
@@ -315,7 +337,10 @@ export const uiSdkPriority: Rule.RuleModule = {
       },
       'Program:exit'() {
         for (const entry of rawControls) {
-          if (!isUiSdkRenderDelegate(entry.element, uiSdkBindings))
+          if (
+            !isUiSdkRenderDelegate(entry.element, uiSdkBindings) &&
+            !(sharedWrapper && wraps(entry.tag))
+          )
             context.report({
               node: entry.node,
               messageId: 'nativeControl',
