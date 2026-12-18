@@ -82,7 +82,11 @@ const updateProgress = (snap: UiSnapshot): void => {
     if (snap.pastTripDetailOpen) progress.pastDropOpened = true;
   }
   if (snap.unsavedConfirmOpen) progress.unsavedSeen = true;
-  if (snap.lastActionSummary === 'Click:Keep editing' && snap.gearSheetOpen) {
+  if (
+    snap.lastActionSummary === 'Click:Keep editing' &&
+    snap.gearSheetOpen &&
+    snap.gearSheetValues.bait !== ''
+  ) {
     progress.keptEditing = true;
   }
   if (snap.lastActionSummary === 'Click:Discard changes') {
@@ -419,9 +423,10 @@ const gearSheetActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
     if (needDirty && !snap.gearSheetDirty) {
       if (snap.gearSheetValues.bait === '') {
         choices.push([14, fillDialogField('Bait', 'Squid', false)]);
+      } else {
+        choices.push([8, fillDialogField('Label', 'Red marker', false)]);
+        choices.push([4, fillDialogField('Notes', 'Draft soak note', false)]);
       }
-      choices.push([8, fillDialogField('Label', 'Red marker', false)]);
-      choices.push([4, fillDialogField('Notes', 'Draft soak note', false)]);
     } else if (needDirty && snap.gearSheetDirty) {
       if (snap.targets.dialogClose) {
         choices.push([14, clickOf(snap.targets.dialogClose)]);
