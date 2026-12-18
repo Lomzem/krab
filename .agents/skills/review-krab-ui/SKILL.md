@@ -9,7 +9,7 @@ Coordinators follow the [handoff](handoff.md). Each reviewer must inspect the im
 
 ## Inspect
 
-Read the intent and scope. For each baseline and candidate run, check `manifest.json`, `index.md` and `artifacts/results.json`. Match the candidate revision and source hash before and after capture. Record dirty trees, changes, failures and missing states. The hash excludes ignored files and cannot detect an edit restored between samples.
+Read the intent and scope. For each baseline and candidate run, check `manifest.json`, `index.md` and `artifacts/results.json` to confirm the requested candidate revision. Record dirty trees, changes, failures and missing states. The hash excludes ignored files and cannot detect an edit restored between samples.
 
 Open the PNGs with an image tool, at native resolution for small text. Compare the same states, viewport sizes and themes. Account for differences in clock and map content. Judge the candidate on its own too. An old defect can still matter. Use action logs, ARIA and storage reads for context. A failed journey limits conclusions to evidence it retained.
 

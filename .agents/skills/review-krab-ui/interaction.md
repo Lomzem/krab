@@ -21,17 +21,17 @@ export default defineConfig({
 });
 ```
 
-Write your own `*.review.ts` files beside it. Import `test` and `expect` from [recipe.ts](../../../scripts/verify-krab/recipe.ts) to run the doctor before each scenario. Use [recorder and readTrips](../../../scripts/verify-krab/evidence.ts) and [MADE_UP_SEA](../../../playwright.config.ts). Preserve the inherited server, reports, failure screenshots and teardown.
+Write your own `*.review.ts` files beside it. Import `test` and `expect` from [recipe.ts](../../../scripts/verify-krab/recipe.ts), [recorder and readTrips](../../../scripts/verify-krab/evidence.ts), and [MADE_UP_SEA](../../../playwright.config.ts). Preserve the inherited server, reports, failure screenshots and teardown.
 
 ```sh
 KRAB_VERIFY_EVIDENCE_ROOT=/absolute/durable/round-NN/JUDGE-interaction bun scripts/verify-krab/run.ts --config .scratch/ui-review-sessions/round-NN/JUDGE/review.config.ts
 ```
 
-Freeze recipes during each run. Retain recipe and config copies with SHA-256 hashes for every attempt, including failures. The source manifest excludes these ignored files.
+Freeze recipes during each run. Retain recipe and config copies with SHA-256 hashes for every attempt, including failures.
 
 ## Explore independently
 
-Start each scenario in a fresh context. Choose your own tasks and expected outcomes for all these workflows. Investigate at least one question that arises during the pass.
+Choose your own tasks and expected outcomes for all these workflows. Investigate at least one question that arises during the pass.
 
 - Drop gear, find it, open it and collect it. Type catch counts, tap both steppers rapidly and correct an invalid value. Check cancellation or save and reopen. Observe the sheet layout and values.
 - Find grouped gear, choose a non-leading member, use Show on map, change a filter and deliberately pan/recenter. Check which gear, day and status the controls identify.
