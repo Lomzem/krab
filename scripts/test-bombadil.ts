@@ -701,6 +701,7 @@ const evaluateSoloCoverage = (steps: readonly TraceStep[]): CoverageSummary => {
     pastTripInspected: false
   };
   let nonWaitActions = 0;
+  let confirmingTypedBait = false;
   for (const step of steps) {
     if (
       step.action !== null &&
@@ -711,6 +712,15 @@ const evaluateSoloCoverage = (steps: readonly TraceStep[]): CoverageSummary => {
     }
     const snap = uiSnapOf(step);
     if (!snap) continue;
+    const typedBait =
+      typeof snap.gearSheetValues === 'object' &&
+      snap.gearSheetValues !== null &&
+      (snap.gearSheetValues as Record<string, unknown>).bait !== '';
+    const keptTypedBait = confirmingTypedBait;
+    confirmingTypedBait =
+      snap.unsavedConfirmOpen === true &&
+      snap.gearSheetOpen === true &&
+      typedBait;
     if (snap.appUsable === true) checks.appReady = true;
     if (snap.activeTab === 'Map') checks.visitedMap = true;
     if (snap.activeTab === 'Gear') checks.visitedGear = true;
@@ -723,7 +733,9 @@ const evaluateSoloCoverage = (steps: readonly TraceStep[]): CoverageSummary => {
     if (snap.unsavedConfirmOpen === true) checks.unsavedConfirmSeen = true;
     const last =
       typeof snap.lastActionSummary === 'string' ? snap.lastActionSummary : '';
-    if (last === 'Click:Keep editing') checks.keepEditingUsed = true;
+    if (last === 'Click:Keep editing' && keptTypedBait) {
+      checks.keepEditingUsed = true;
+    }
     if (last === 'Click:Discard changes') checks.discardChangesUsed = true;
     if (
       snap.gearSheetOpen === true &&
