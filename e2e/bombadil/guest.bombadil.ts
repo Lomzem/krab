@@ -89,9 +89,9 @@ const updateProgress = (snap: UiSnapshot): void => {
   ) {
     progress.leftTrip = true;
   }
-  if (progress.leftTrip && snap.pastTripDetailOpen) {
+  if (progress.leftTrip && snap.pastTripDetailOpen && snap.gearSheetOpen) {
     progress.pastArchiveInspected = true;
-    if (snap.gearSheetOpen) progress.pastDropOpened = true;
+    progress.pastDropOpened = true;
   }
 };
 

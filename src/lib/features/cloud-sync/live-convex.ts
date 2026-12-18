@@ -137,6 +137,7 @@ export const decodeJoinSession = (
     r.kind === 'removed' ||
     r.kind === 'left' ||
     r.kind === 'ended' ||
+    r.kind === 'source-ended' ||
     r.kind === 'expired' ||
     r.kind === 'full' ||
     r.kind === 'unauthenticated'

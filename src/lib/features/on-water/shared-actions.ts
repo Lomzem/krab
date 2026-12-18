@@ -61,7 +61,7 @@ export type SharedOnWaterHost = {
 export type SharedOnWaterBridge = {
   readonly active: () => boolean;
   readonly syncSharedRoster: () => void;
-  readonly isSharedDrop: (dropId: string) => boolean;
+  readonly isSharedDrop: (dropId: string, tripId?: string) => boolean;
   readonly sharedRevOf: (dropId: string) => {
     readonly rev: number;
     readonly fieldRevs: SharedFieldRevs;
@@ -321,13 +321,12 @@ export const createSharedOnWaterActions = (
       );
       host.next.setSharedSession(shared.session.sessionId, records);
     },
-    isSharedDrop: (dropId) => {
+    isSharedDrop: (dropId, tripId) => {
       if (!shared.active || !shared.session) return false;
       const trip = host.trip();
-      return (
-        trip?.id === shared.session.sessionId &&
-        trip.drops.some((drop) => drop.id === dropId)
-      );
+      if (!trip || trip.id !== shared.session.sessionId) return false;
+      if (tripId !== undefined && tripId !== trip.id) return false;
+      return trip.drops.some((drop) => drop.id === dropId);
     },
     sharedRevOf: (dropId) => {
       if (!shared.active) return null;

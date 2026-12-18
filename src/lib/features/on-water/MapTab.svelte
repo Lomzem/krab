@@ -34,6 +34,7 @@
 
   let {
     gear,
+    tripId = null,
     past,
     fix,
     lastFix,
@@ -53,6 +54,7 @@
     active = true
   }: {
     gear: ActiveGear | null;
+    tripId?: string | null;
     past: readonly Trip[];
     fix: Fix | null;
     lastFix: Fix | null;
@@ -65,7 +67,11 @@
     show: string | null;
     selected?: string | null;
     onshown: () => void;
-    onopen: (dropId: string, returnFocus: () => HTMLElement | null) => void;
+    onopen: (
+      dropId: string,
+      returnFocus: () => HTMLElement | null,
+      tripId?: string
+    ) => void;
     newest: string | null;
     ongear: () => void;
     crew?: {
@@ -97,19 +103,21 @@
   const collectedById = $derived(
     new Map(collected.map((row) => [row.drop.id, row]))
   );
-  type PastPin = PastDropRow & { dates: string };
+  type PastPin = PastDropRow & { tripId: string; pinId: string; dates: string };
   const pastPins = $derived(
     filter.past
       ? past.flatMap((ended) => {
           const dates = tripDates(ended);
           return pastGear(ended, 'all').rows.map((row): PastPin => ({
             ...row,
+            tripId: ended.id,
+            pinId: `past:${ended.id}:${row.drop.id}`,
             dates
           }));
         })
       : []
   );
-  const pastById = $derived(new Map(pastPins.map((row) => [row.drop.id, row])));
+  const pastById = $derived(new Map(pastPins.map((row) => [row.pinId, row])));
   const DAY_NAMES = {
     today: 'today only',
     earlier: 'earlier days only',
@@ -283,7 +291,9 @@
       ? itemOf(id).map((item) => ({ ...item, at, time: timeLabel(id) }))
       : [];
   const mapItems = $derived([
-    ...pastPins.flatMap(({ drop }) => mapItemOf(drop.id, drop.position, true)),
+    ...pastPins.flatMap(({ pinId, drop }) =>
+      mapItemOf(pinId, drop.position, true)
+    ),
     ...collected.flatMap(({ drop }) =>
       mapItemOf(drop.id, drop.position, inDays.has(drop.id))
     ),
@@ -404,7 +414,14 @@
   status={motionDenied ? 'Motion access off' : null}
   items={mapItems}
   {itemOf}
-  {onopen}
+  onopen={(id: string, returnFocus: () => HTMLElement | null) => {
+    const ended = pastById.get(id);
+    if (ended) {
+      onopen(ended.drop.id, returnFocus, ended.tripId);
+      return;
+    }
+    onopen(id, returnFocus, tripId ?? undefined);
+  }}
   bind:camera
   {me}
   headingDeg={fix ? headingDeg : null}

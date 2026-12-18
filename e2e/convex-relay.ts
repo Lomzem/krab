@@ -388,6 +388,7 @@ export type SoloUploadRecord = {
 export type HeldMutation = {
   readonly waitReached: Promise<{ readonly args: Record<string, unknown> }>;
   readonly release: () => void;
+  readonly waitSettled: Promise<void>;
 };
 
 const makeClerkSession = (user: RelayUser) => {
@@ -533,6 +534,17 @@ export const createConvexRelay = () => {
         readonly args: Record<string, unknown>;
       }) => void;
       readonly gate: Promise<undefined>;
+      readonly settled: () => void;
+    }[]
+  >();
+  const heldQueries = new Map<
+    string,
+    {
+      readonly reached: (info: {
+        readonly args: Record<string, unknown>;
+      }) => void;
+      readonly gate: Promise<undefined>;
+      readonly settled: () => void;
     }[]
   >();
   let globalTs = 1;
@@ -797,16 +809,32 @@ export const createConvexRelay = () => {
     const parsed = Result.try(() => JSON.parse(text) as WireClientMessage);
     if (Result.isFailure(parsed)) return;
     const msg = parsed.success;
+    let settleWaiter: (() => void) | null = null;
     if (msg.type === 'Mutation') {
       const path = canonicalPath(msg.udfPath);
       const queue = heldMutations.get(path);
       const waiter = queue?.shift();
       if (waiter) {
         waiter.reached({ args: decodeFirstArg(msg.args) });
+        settleWaiter = waiter.settled;
         await waiter.gate;
+      }
+    } else if (msg.type === 'ModifyQuerySet') {
+      for (const mod of msg.modifications) {
+        if (mod.type !== 'Add') continue;
+        const path = canonicalPath(mod.udfPath);
+        const queue = heldQueries.get(path);
+        const waiter = queue?.shift();
+        if (waiter) {
+          waiter.reached({ args: decodeFirstArg(mod.args) });
+          settleWaiter = waiter.settled;
+          await waiter.gate;
+          break;
+        }
       }
     }
     await enqueue(() => processMessage(conn, msg));
+    settleWaiter?.();
   };
 
   const bindSocket = (slot: ContextSlot, ws: RelaySocket) => {
@@ -1090,20 +1118,58 @@ export const createConvexRelay = () => {
       readonly args: Record<string, unknown>;
     }>();
     const gate = Promise.withResolvers<undefined>();
+    const settled = Promise.withResolvers<undefined>();
     const list = heldMutations.get(udfPath) ?? [];
-    list.push({ reached: reached.resolve, gate: gate.promise });
+    list.push({
+      reached: reached.resolve,
+      gate: gate.promise,
+      settled: () => {
+        settled.resolve(undefined);
+      }
+    });
     heldMutations.set(udfPath, list);
     return {
       waitReached: reached.promise,
       release: () => {
         gate.resolve(undefined);
+      },
+      waitSettled: settled.promise
+    };
+  };
+
+  const holdNextQuery = (udfPath: string): HeldMutation => {
+    const reached = Promise.withResolvers<{
+      readonly args: Record<string, unknown>;
+    }>();
+    const gate = Promise.withResolvers<undefined>();
+    const settled = Promise.withResolvers<undefined>();
+    const list = heldQueries.get(udfPath) ?? [];
+    list.push({
+      reached: reached.resolve,
+      gate: gate.promise,
+      settled: () => {
+        settled.resolve(undefined);
       }
+    });
+    heldQueries.set(udfPath, list);
+    return {
+      waitReached: reached.promise,
+      release: () => {
+        gate.resolve(undefined);
+      },
+      waitSettled: settled.promise
     };
   };
 
   const setCatchUpBlocked = (sessionId: string, blocked: boolean) => {
-    if (blocked) blockedCatchUpSessions.add(sessionId);
-    else blockedCatchUpSessions.delete(sessionId);
+    if (blocked) {
+      blockedCatchUpSessions.add(sessionId);
+    } else if (blockedCatchUpSessions.delete(sessionId)) {
+      void enqueue(async () => {
+        globalTs += 1;
+        await broadcastTransition(globalTs);
+      });
+    }
   };
 
   const runMutation = <T = unknown>(
@@ -1136,6 +1202,7 @@ export const createConvexRelay = () => {
     runMutation,
     runQuery,
     holdNextMutation,
+    holdNextQuery,
     setCatchUpBlocked,
     soloUploads: (): readonly SoloUploadRecord[] => [...capturedSoloUploads],
     wsAuthenticateCount: () => wsAuthCount,

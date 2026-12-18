@@ -81,8 +81,8 @@ const FICTIONAL_ENV = {
 } as const;
 
 const FICTIONAL_COORDS = {
-  latitude: 47.61,
-  longitude: -122.34,
+  latitude: -47.1234,
+  longitude: -128.6543,
   accuracy: 8
 } as const;
 
@@ -743,7 +743,11 @@ const evaluateGuestCoverage = (
       sawLeaveClick = true;
     }
     if (sawLeaveClick && crewLabel === '') checks.leftAsGuest = true;
-    if (checks.leftAsGuest && snap.pastTripDetailOpen === true) {
+    if (
+      checks.leftAsGuest &&
+      snap.pastTripDetailOpen === true &&
+      snap.gearSheetOpen === true
+    ) {
       checks.pastArchiveInspected = true;
     }
   }
@@ -1244,7 +1248,7 @@ const runScenario = async (
     });
     primaryContext.on('request', (request) => {
       const reqUrl = request.url();
-      if (reqUrl.includes('47.61') || reqUrl.includes('-122.34')) {
+      if (reqUrl.includes('-47.1234') || reqUrl.includes('-128.6543')) {
         leakedNetworkUrls.push(reqUrl);
       }
     });
@@ -1318,7 +1322,7 @@ const runScenario = async (
               gearId: 'gear_guest_seed_1',
               kind: 'pot',
               placedAt: Date.now() - 60_000,
-              position: { lat: 47.61, lon: -122.34, accuracyM: 8 },
+              position: { lat: -47.1234, lon: -128.6543, accuracyM: 8 },
               noPosition: null,
               label: 'North buoy',
               bait: 'Chicken',

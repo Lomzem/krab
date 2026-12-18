@@ -77,6 +77,7 @@ export type JoinSessionResponse =
   | { readonly kind: 'removed' }
   | { readonly kind: 'left' }
   | { readonly kind: 'ended' }
+  | { readonly kind: 'source-ended' }
   | { readonly kind: 'expired' }
   | { readonly kind: 'full' }
   | { readonly kind: 'invalid'; readonly reason: string }

@@ -3361,3 +3361,175 @@ it('enforces anon:prefix, anon:global, anon:session (reset on rotateInvite), ano
     await h.call(previewInvite, 'account-crew-2', { code: capCode })
   ).toMatchObject({ kind: 'ok' });
 });
+
+it('refuses replaceGuest switch when ended source has unsynced ops and preserves source read access', async () => {
+  const h = createHarness();
+  const sA = await createBasicSession(h, 'host-src', 'sess-src-end');
+  const sB = await createBasicSession(h, 'host-dst', 'sess-dst-end');
+  const codeA = sA.snapshot.session.inviteCode;
+  const codeB = sB.snapshot.session.inviteCode;
+
+  const g1 = makeGuestIdentity(1101);
+  const g2 = makeGuestIdentity(1102);
+  expect(
+    await h.call(joinSession, null, {
+      code: codeA,
+      guestJoin: {
+        guestId: g1.guestId,
+        token: g1.token,
+        joinOpId: g1.joinOpId,
+        targetSessionId: 'sess-src-end'
+      }
+    })
+  ).toMatchObject({ kind: 'ok', sessionId: 'sess-src-end', rev: 0 });
+  const g1Auth = guestCredOf(g1, 'sess-src-end');
+
+  await h.call(applyOps, 'host-src', {
+    sessionId: 'sess-src-end',
+    membershipGen: 1,
+    ops: [
+      {
+        opId: 'op-src-drop-1',
+        op: {
+          type: 'placeDrop',
+          dropId: 'd-src-1',
+          gearId: 'g-src-1',
+          kind: 'pot',
+          placedAt: T0 + 1000,
+          position: { lat: -47.1234, lon: -128.6543, accuracyM: 6 },
+          noPosition: null,
+          label: 'Pot 1',
+          bait: 'Chicken',
+          depthFt: 45,
+          notes: ''
+        }
+      }
+    ]
+  });
+
+  await h.call(endSession, 'host-src', {
+    sessionId: 'sess-src-end',
+    opId: 'op-src-end',
+    endedAt: T0 + 5000
+  });
+
+  const refused = await h.call(joinSession, null, {
+    code: codeB,
+    replaceSessionId: 'sess-src-end',
+    guestJoin: {
+      guestId: g2.guestId,
+      token: g2.token,
+      joinOpId: g2.joinOpId,
+      targetSessionId: 'sess-dst-end',
+      replaceGuest: g1Auth,
+      replaceConfirmedRev: 1
+    }
+  });
+  expect(refused).toEqual({ kind: 'source-ended' });
+
+  expect(
+    await h.call(watchHead, null, { sessionId: 'sess-src-end', guest: g1Auth })
+  ).toMatchObject({ kind: 'ok', sessionId: 'sess-src-end', rev: 2 });
+  const pulled = await h.call<{ kind: string; ops: { rev: number }[] }>(
+    pullOps,
+    null,
+    {
+      sessionId: 'sess-src-end',
+      afterRev: 0,
+      guest: g1Auth
+    }
+  );
+  expect(pulled.kind).toBe('ok');
+  expect(pulled.ops.map((item) => item.rev)).toEqual([1, 2]);
+  expect(
+    h.store
+      .rowsOf('sharedMembers')
+      .filter(
+        (row) => row.sessionId === 'sess-dst-end' && row.userId === g2.guestId
+      )
+  ).toHaveLength(0);
+});
+
+it('isolates pre-revoked cancellation tombstones from guest admission caps and bumps memberRev on late member revocation', async () => {
+  let now = T0;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const h = createHarness();
+  const created = await createBasicSession(h, 'host-tomb', 'sess-tomb');
+  const code = created.snapshot.session.inviteCode;
+
+  for (let i = 0; i < 20; i += 1) {
+    const cancelGuest = makeGuestIdentity(1200 + i);
+    expect(
+      await h.call(leaveSession, null, {
+        sessionId: 'sess-tomb',
+        guest: guestCredOf(cancelGuest, 'sess-tomb'),
+        cancelJoinOpId: cancelGuest.joinOpId
+      })
+    ).toEqual({ kind: 'left' });
+  }
+  const overWindow = makeGuestIdentity(1250);
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-tomb',
+      guest: guestCredOf(overWindow, 'sess-tomb'),
+      cancelJoinOpId: overWindow.joinOpId
+    })
+  ).toMatchObject({ kind: 'rate-limited' });
+
+  now += SHARED_LIMITS.rateLimitWindowMs + 1;
+  for (let i = 20; i < 32; i += 1) {
+    const cancelGuest = makeGuestIdentity(1200 + i);
+    expect(
+      await h.call(leaveSession, null, {
+        sessionId: 'sess-tomb',
+        guest: guestCredOf(cancelGuest, 'sess-tomb'),
+        cancelJoinOpId: cancelGuest.joinOpId
+      })
+    ).toEqual({ kind: 'left' });
+  }
+
+  expect(await h.call(previewInvite, null, { code })).toMatchObject({
+    kind: 'ok',
+    sessionId: 'sess-tomb'
+  });
+  const realGuest = makeGuestIdentity(1300);
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: realGuest.guestId,
+        token: realGuest.token,
+        joinOpId: realGuest.joinOpId,
+        targetSessionId: 'sess-tomb'
+      }
+    })
+  ).toMatchObject({ kind: 'ok', sessionId: 'sess-tomb', alreadyMember: false });
+
+  const credRow = h.store
+    .rowsOf('sharedGuestCredentials')
+    .find((row) => row.guestId === realGuest.guestId);
+  expect(credRow).toBeDefined();
+  if (credRow) {
+    await h.store.db.patch('sharedGuestCredentials', credRow._id, {
+      revokedAt: now,
+      revokedReason: 'left'
+    });
+  }
+  const beforeRev = Number(
+    h.store
+      .rowsOf('sharedSessions')
+      .find((row) => row.sessionId === 'sess-tomb')?.memberRev ?? 0
+  );
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-tomb',
+      guest: guestCredOf(realGuest, 'sess-tomb')
+    })
+  ).toEqual({ kind: 'ok' });
+  const afterRev = Number(
+    h.store
+      .rowsOf('sharedSessions')
+      .find((row) => row.sessionId === 'sess-tomb')?.memberRev ?? 0
+  );
+  expect(afterRev).toBe(beforeRev + 1);
+});

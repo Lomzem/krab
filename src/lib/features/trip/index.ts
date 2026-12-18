@@ -316,7 +316,8 @@ export type TripBook = {
   saveDrop: (
     dropId: string,
     edit: DropEdit,
-    kind: Kind | null
+    kind: Kind | null,
+    tripId?: string
   ) => Effect.Effect<Saved, SaveError | StorageFailed>;
   collect: (
     dropId: string
@@ -355,7 +356,8 @@ export type TripBook = {
     DropNotFound | MovedSince | SharedSessionActive | StorageFailed
   >;
   deleteDrop: (
-    dropId: string
+    dropId: string,
+    tripId?: string
   ) => Effect.Effect<
     DeletedDrop,
     DropNotFound | SharedSessionActive | StorageFailed
@@ -382,7 +384,8 @@ const sharedActiveError = (
   return sessionId === null ? null : new SharedSessionActive({ sessionId });
 };
 
-const holding = (dropId: string) => (trip: Trip) =>
+const holding = (dropId: string, tripId?: string) => (trip: Trip) =>
+  (tripId === undefined || trip.id === tripId) &&
   trip.drops.some((drop) => drop.id === dropId);
 
 const tripIn = (trips: readonly Trip[], tripId: string) =>
@@ -601,10 +604,10 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
       },
       isActive
     ),
-  saveDrop: (dropId, edit, kind) =>
+  saveDrop: (dropId, edit, kind, tripId) =>
     storage.readModifyWrite<Saved, SaveError>(
       (trips, _sync, shared, activeOwner, guest) => {
-        const found = findDrop(trips, dropId);
+        const found = findDrop(trips, dropId, tripId);
         if (found !== null && isGuestArchiveTripId(found.trip.id)) {
           return Result.fail(new DropNotFound({ dropId }));
         }
@@ -647,7 +650,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
           }
         }));
       },
-      holding(dropId)
+      holding(dropId, tripId)
     ),
   collect: retrieve(storage, deps.clock, 'collect'),
   lift: retrieve(storage, deps.clock, 'lift'),
@@ -679,10 +682,10 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
         result: { trip, name: gearName(found.gear) }
       }));
     }, isActive),
-  deleteDrop: (dropId) =>
+  deleteDrop: (dropId, tripId) =>
     storage.readModifyWrite<DeletedDrop, DropNotFound | SharedSessionActive>(
       (trips, _sync, shared, activeOwner, guest) => {
-        const found = findDrop(trips, dropId);
+        const found = findDrop(trips, dropId, tripId);
         if (found !== null && isGuestArchiveTripId(found.trip.id)) {
           return Result.fail(new DropNotFound({ dropId }));
         }
@@ -711,7 +714,7 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
             : { put: [], remove: [found.trip.id], result }
         );
       },
-      holding(dropId)
+      holding(dropId, tripId)
     ),
   restoreDrop: (deletion) =>
     storage.readModifyWrite<

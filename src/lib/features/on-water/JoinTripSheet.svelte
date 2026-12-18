@@ -100,6 +100,7 @@
     if (kind === 'not-found') return 'Code not found';
     if (kind === 'expired') return 'Invite expired';
     if (kind === 'ended') return 'Trip ended';
+    if (kind === 'source-ended') return 'Sync current trip first';
     if (kind === 'removed') return 'Removed from trip';
     if (kind === 'left') return 'Left trip';
     if (kind === 'full') return 'Crew is full';

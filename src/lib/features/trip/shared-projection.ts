@@ -33,6 +33,7 @@ export type GuestJoinArg = {
   readonly joinOpId: string;
   readonly targetSessionId?: string;
   readonly replaceGuest?: GuestAuthArg;
+  readonly replaceConfirmedRev?: number;
 };
 
 export type GuestCredential = {

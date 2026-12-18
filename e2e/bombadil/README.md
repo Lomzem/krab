@@ -5,7 +5,7 @@ Autonomous browser property testing for Krab using `@antithesishq/bombadil@0.8.1
 ## Architecture
 
 - **Zero production seams**: `snapshot.ts` observes only real accessible roles, labels, DOM state, bounding boxes, and performance resource URLs. No `window.krab`, `data-testid`, or debug routes are added to `src/`.
-- **Same-target CDP attachment**: `scripts/test-bombadil.ts` launches headless Chromium with `--remote-debugging-port`, connects Playwright via `connectOverCDP`, installs fictional geolocation (`47.61, -122.34`) and map-tile fixtures (and `e2e/convex-relay.ts` + a separate partner Chromium browser for shared runs), then attaches Bombadil `test-external` to that prepared tab while keeping real Service Worker and IndexedDB intact.
+- **Same-target CDP attachment**: `scripts/test-bombadil.ts` launches headless Chromium with `--remote-debugging-port`, connects Playwright via `connectOverCDP`, installs fictional geolocation (`-47.1234, -128.6543`) and map-tile fixtures (and `e2e/convex-relay.ts` + a separate partner Chromium browser for shared runs), then attaches Bombadil `test-external` to that prepared tab while keeping real Service Worker and IndexedDB intact.
 - **Discovery isolation**: Files use `*.bombadil.ts` so Playwright (`*.test.ts` / `*.spec.ts`) does not load them while `tsconfig.json`, Oxlint, and Oxfmt still check them.
 
 ## Specs
@@ -13,7 +13,7 @@ Autonomous browser property testing for Krab using `@antithesishq/bombadil@0.8.1
 ### `solo.bombadil.ts` (`solo-320` at 320x640, `solo-393` at 393x852)
 
 - `noUncaughtErrors`: zero uncaught exceptions and zero unexpected console errors.
-- `noCoordinateLeakage`: zero resource URLs containing fictional GPS coordinates (`47.61`, `-122.34`).
+- `noCoordinateLeakage`: zero resource URLs containing fictional GPS coordinates (`-47.1234`, `-128.6543`).
 - `appUsableAndSingleTabPanel`: primary controls usable within 5s of boot, at most one visible tabpanel at all times, and tab switches render their content within 3s.
 - `sheetFocusAndNarrowGeometry`: horizontal overflow `<= 1px`; open dialogs trap focus inside the active dialog/confirmation stack and keep visible primary controls inside viewport width.
 - `preparationSingleFullWidthSave`: Next drop renders one full-width Save button and only saved depth shortcuts.

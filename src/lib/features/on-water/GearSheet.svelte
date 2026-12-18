@@ -203,7 +203,8 @@
   {notice}
   noticeInContent={notice?.offer.action === 'undo-collect' &&
     !notice.offer.failed &&
-    notice.offer.dropId === subject?.drop.id}
+    subject?.trip.endedAt === null &&
+    notice.offer.dropId === subject.drop.id}
 >
   {#snippet banner()}
     {#if session.remoteDeleted}
@@ -322,7 +323,7 @@
         {failure}
       </p>
     {/if}
-    {#if undoAction && !session.remoteDeleted}
+    {#if undoAction && !session.remoteDeleted && !session.readOnly}
       <UiButton
         class="min-w-0 flex-[1_1_8rem] px-2"
         aria-description={undoAction.description}

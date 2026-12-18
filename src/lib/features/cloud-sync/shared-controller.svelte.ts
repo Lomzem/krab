@@ -30,11 +30,7 @@ import {
   type SharedTripStore,
   type Trip
 } from '#lib/features/trip/index.js';
-import {
-  sharedConvexUrl,
-  type BeforeSignInHook,
-  type CloudSync
-} from './controller.svelte';
+import { sharedConvexUrl, type CloudSync } from './controller.svelte';
 import type { SyncTimers } from './engine';
 import {
   fetchFullSnapshot,
@@ -88,13 +84,19 @@ export type SharedAuthSource = {
   ) => Effect.Effect<string | null, SyncFailed>;
   readonly subscribe: (listener: () => void) => () => void;
   readonly onBeforeSignOut?: (hook: () => Promise<void> | void) => () => void;
-  readonly onBeforeSignIn?: (hook: BeforeSignInHook) => () => void;
 };
 
 export type SharedLockRequest = <A>(
   name: string,
   task: () => Promise<A>
 ) => Promise<A>;
+
+export type SharedTryLock = <A>(
+  name: string,
+  task: () => Promise<A>
+) => Promise<
+  { readonly acquired: true; readonly value: A } | { readonly acquired: false }
+>;
 
 export type SharedRemoteEvent =
   | {
@@ -123,6 +125,7 @@ export type SharedControllerDeps = {
   readonly guestId?: () => string;
   readonly guestToken?: () => string;
   readonly requestLock?: SharedLockRequest;
+  readonly tryLock?: SharedTryLock;
   readonly onSoloSyncNeeded?: () => void;
   readonly onUndoChanged?: (opId: string) => void;
   readonly onRenumbered?: (info: {
@@ -206,6 +209,8 @@ const BACKOFF_MAX_MS = 60_000;
 const ANON_COOLDOWN_THRESHOLD = 5;
 const ANON_COOLDOWN_MS = 60_000;
 const BOUNDED_DISPLACE_DRAIN_MS = 5_000;
+const GUEST_JOIN_LOCK = 'krab-guest-join';
+const PREPARE_PROBE_TIMEOUT_MS = 10_000;
 
 type PrincipalAuth =
   | { readonly kind: 'account'; readonly owner: string }
@@ -274,9 +279,29 @@ const defaultRequestLock: SharedLockRequest = (name, task) => {
     'locks' in navigator &&
     typeof navigator.locks.request === 'function'
   ) {
-    return navigator.locks.request(name, () => task());
+    return Promise.resolve()
+      .then(() => navigator.locks.request(name, () => task()))
+      .catch(() => task());
   }
   return task();
+};
+
+const defaultTryLock: SharedTryLock = (name, task) => {
+  if (
+    typeof navigator !== 'undefined' &&
+    'locks' in navigator &&
+    typeof navigator.locks.request === 'function'
+  ) {
+    return Promise.resolve()
+      .then(() =>
+        navigator.locks.request(name, { ifAvailable: true }, async (lock) => {
+          if (lock === null) return { acquired: false as const };
+          return { acquired: true as const, value: await task() };
+        })
+      )
+      .catch(() => ({ acquired: false as const }));
+  }
+  return task().then((value) => ({ acquired: true as const, value }));
 };
 
 const resultOf = <A, E>(
@@ -501,8 +526,7 @@ const cloudAuthSource = (cloud: CloudSync): SharedAuthSource => ({
   },
   getToken: (userId) => cloud.getToken(userId),
   subscribe: (listener) => cloud.observeAuth(listener),
-  onBeforeSignOut: (hook) => cloud.onBeforeSignOut(hook),
-  onBeforeSignIn: (hook) => cloud.onBeforeSignIn(hook)
+  onBeforeSignOut: (hook) => cloud.onBeforeSignOut(hook)
 });
 
 const ownedArchiveCount = (state: SharedLocalState, userId: string): number =>
@@ -524,6 +548,7 @@ export class SharedSessionController {
   #guestState = $state.raw<GuestStorageState>(EMPTY_GUEST_STATE);
   #anonCooldownUntil = $state(0);
   #authTick = $state(0);
+  #preparedRecoveryTick = $state(0);
 
   readonly #deps: SharedControllerDeps;
   readonly #timers: SyncTimers;
@@ -533,6 +558,7 @@ export class SharedSessionController {
   readonly #guestIdGen: () => string;
   readonly #guestTokenGen: () => string;
   readonly #requestLock: SharedLockRequest;
+  readonly #tryLock: SharedTryLock;
 
   #connected = false;
   #lastOwner: string | null = null;
@@ -547,7 +573,6 @@ export class SharedSessionController {
   #unsubGuest: (() => void) | null = null;
   #unsubAuth: (() => void) | null = null;
   #unsubSignOut: (() => void) | null = null;
-  #unsubSignIn: (() => void) | null = null;
   #unsubConn: (() => void) | null = null;
   #unsubHead: (() => void) | null = null;
   #unsubMembers: (() => void) | null = null;
@@ -570,6 +595,8 @@ export class SharedSessionController {
   #wasWsConnected = false;
   #pendingEnd: PendingEnd | null = null;
   #promoting = false;
+  #joiningGuest = false;
+  #reconcilingPrepared: Promise<void> | null = null;
 
   constructor(deps: SharedControllerDeps) {
     this.#deps = deps;
@@ -580,6 +607,7 @@ export class SharedSessionController {
     this.#guestIdGen = deps.guestId ?? createGuestId;
     this.#guestTokenGen = deps.guestToken ?? createGuestToken;
     this.#requestLock = deps.requestLock ?? defaultRequestLock;
+    this.#tryLock = deps.tryLock ?? defaultTryLock;
     this.pendingJoin = readPendingJoin(this.#now());
   }
 
@@ -693,6 +721,10 @@ export class SharedSessionController {
     return this.#anonCooldownUntil;
   }
 
+  get preparedRecoveryTick(): number {
+    return this.#preparedRecoveryTick;
+  }
+
   get active(): boolean {
     return this.session !== null && this.session.endedAt === null;
   }
@@ -776,11 +808,6 @@ export class SharedSessionController {
       this.#authTick += 1;
       void this.#scheduleAuthSync();
     });
-    if (this.#deps.auth.onBeforeSignIn) {
-      this.#unsubSignIn = this.#deps.auth.onBeforeSignIn((userId) =>
-        this.displaceGuestForSignIn(userId)
-      );
-    }
     if (this.#deps.auth.onBeforeSignOut) {
       this.#unsubSignOut = this.#deps.auth.onBeforeSignOut(async () => {
         const currentOwner = this.#lastOwner ?? this.owner;
@@ -811,17 +838,28 @@ export class SharedSessionController {
       this.#clearBackoff();
       void this.drainPendingRevocations();
       if (
-        this.#deps.auth.verified &&
-        this.#deps.auth.userId !== null &&
-        this.#lastVerifiedUserId !== this.#deps.auth.userId
+        (this.#deps.auth.verified &&
+          this.#deps.auth.userId !== null &&
+          this.#lastVerifiedUserId !== this.#deps.auth.userId) ||
+        (this.#guestState.credential === null &&
+          this.#guestState.preparedJoin !== null)
       ) {
         void this.#scheduleAuthSync();
       }
       void this.#requestDrain();
     };
+    const onFocus = () => {
+      if (
+        this.#guestState.credential === null &&
+        this.#guestState.preparedJoin !== null
+      ) {
+        void this.#scheduleAuthSync();
+      }
+    };
     if (typeof window !== 'undefined') {
       window.addEventListener('online', onOnline);
       window.addEventListener('offline', onOffline);
+      window.addEventListener('focus', onFocus);
     }
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisible);
@@ -837,12 +875,11 @@ export class SharedSessionController {
       this.#unsubAuth = null;
       this.#unsubSignOut?.();
       this.#unsubSignOut = null;
-      this.#unsubSignIn?.();
-      this.#unsubSignIn = null;
       this.#cancelRevokeRetry();
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', onOnline);
         window.removeEventListener('offline', onOffline);
+        window.removeEventListener('focus', onFocus);
       }
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisible);
@@ -893,16 +930,47 @@ export class SharedSessionController {
   }
 
   async displaceGuestForSignIn(userId: string): Promise<void> {
-    const [sharedRes, guestRes] = await Promise.all([
-      resultOf(this.#deps.store.read()),
-      resultOf(this.#deps.store.readGuest())
-    ]);
-    if (Result.isFailure(sharedRes) || Result.isFailure(guestRes)) {
+    const guestRes = await resultOf(this.#deps.store.readGuest());
+    if (Result.isFailure(guestRes)) {
       return Promise.reject(new Error('guest-displacement-read-failed'));
     }
-    this.#guestState = guestRes.success;
+    const guest = guestRes.success;
+    this.#guestState = guest;
+    const sharedRes = await resultOf(this.#deps.store.read());
+    if (Result.isFailure(sharedRes)) {
+      return Promise.reject(new Error('guest-displacement-read-failed'));
+    }
     const shared = sharedRes.success;
-    const cred = guestRes.success.credential;
+    if (
+      !isGuestOwner(this.owner) &&
+      !isGuestOwner(shared.owner) &&
+      guest.credential === null &&
+      guest.preparedJoin === null &&
+      guest.pendingRevocations.length === 0
+    ) {
+      return;
+    }
+    if (
+      !isGuestOwner(this.owner) &&
+      !isGuestOwner(shared.owner) &&
+      guest.credential === null &&
+      guest.preparedJoin === null
+    ) {
+      const settled = await resultOf(
+        this.#deps.store.displaceGuestForSignIn({ userId, now: this.#now() })
+      );
+      if (Result.isFailure(settled)) {
+        return Promise.reject(new Error('guest-displacement-write-failed'));
+      }
+      this.#guestState = settled.success.guest;
+      await resultOf(this.#deps.store.setOwner(userId));
+      if (this.#guestState.pendingRevocations.length > 0) {
+        void this.drainPendingRevocations();
+      }
+      return;
+    }
+
+    const cred = guest.credential;
     const online = !isBrowserOffline();
     if (
       online &&
@@ -926,8 +994,10 @@ export class SharedSessionController {
     }
 
     this.#guestState = displaced.success.guest;
+    this.#lastOwner = null;
     this.#lastResumedGuestId = null;
     this.#lastPreview = null;
+    await resultOf(this.#deps.store.setOwner(userId));
     await this.#teardownConnection();
     this.session = null;
     this.confirmed = null;
@@ -1204,6 +1274,7 @@ export class SharedSessionController {
   }
 
   async #previewInviteGuest(rawCode: string): Promise<PreviewSharedOutcome> {
+    await this.#authQueue;
     if (!this.guestEligible) return { kind: 'unauthenticated' };
     const cooldown = this.#remainingAnonCooldownMs();
     if (cooldown > 0) {
@@ -1440,13 +1511,26 @@ export class SharedSessionController {
     return { kind: 'ok', sessionId: preview.sessionId };
   }
 
-  async #finishEndedGuestBeforeSwitch(): Promise<GuestCredential | null> {
+  async #finishEndedGuestBeforeSwitch(): Promise<
+    | {
+        readonly kind: 'ok';
+        readonly cred: GuestCredential | null;
+        readonly confirmedRev: number | undefined;
+      }
+    | {
+        readonly kind: 'blocked';
+        readonly outcome:
+          | { readonly kind: 'offline' }
+          | { readonly kind: 'error' }
+          | { readonly kind: 'source-ended' };
+      }
+  > {
     const [sharedRes, guestRes] = await Promise.all([
       resultOf(this.#deps.store.read()),
       resultOf(this.#deps.store.readGuest())
     ]);
     if (Result.isFailure(sharedRes) || Result.isFailure(guestRes)) {
-      return this.#activeGuestCred;
+      return { kind: 'blocked', outcome: { kind: 'error' } };
     }
     this.#guestState = guestRes.success;
     const cred = guestRes.success.credential;
@@ -1460,21 +1544,301 @@ export class SharedSessionController {
       const endedAt = shared.confirmed?.endedAt ?? shared.session.endedAt;
       if (endedAt !== null) {
         await this.#ensureTransportMode('guest');
-        await this.#finishEnded({
+        const ended = await this.#finishEnded({
           userId: cred.guestId,
           sessionId: cred.sessionId,
           endedAt,
           targetRev: null,
           remote: true
         });
-        const refreshed = await resultOf(this.#deps.store.readGuest());
-        if (Result.isSuccess(refreshed)) {
-          this.#guestState = refreshed.success;
-          return refreshed.success.credential;
+        if (ended.kind !== 'finalized') {
+          return {
+            kind: 'blocked',
+            outcome:
+              ended.kind === 'pending' && ended.failure.reason === 'offline'
+                ? { kind: 'offline' }
+                : { kind: 'source-ended' }
+          };
         }
+        const refreshed = await resultOf(this.#deps.store.readGuest());
+        if (
+          Result.isFailure(refreshed) ||
+          refreshed.success.credential !== null
+        ) {
+          return { kind: 'blocked', outcome: { kind: 'error' } };
+        }
+        this.#guestState = refreshed.success;
+        return { kind: 'ok', cred: null, confirmedRev: undefined };
+      }
+      return { kind: 'ok', cred, confirmedRev: shared.confirmed?.rev };
+    }
+    return { kind: 'ok', cred, confirmedRev: undefined };
+  }
+
+  #withGuestJoinLock<A>(task: () => Promise<A>): Promise<A> {
+    return this.#requestLock(GUEST_JOIN_LOCK, () => {
+      this.#joiningGuest = true;
+      return task().finally(() => {
+        this.#joiningGuest = false;
+      });
+    });
+  }
+
+  async #finishEndedSourceAfterSwitchRefusal(
+    cred: GuestCredential
+  ): Promise<'finalized' | 'offline' | 'source-ended'> {
+    const now = this.#now();
+    await resultOf(
+      this.#deps.store.updateHeadMeta({
+        owner: cred.guestId,
+        sessionId: cred.sessionId,
+        patch: { endedAt: now }
+      })
+    );
+    await this.#ensureTransportMode('guest');
+    const loaded = await resultOf(this.#deps.store.read());
+    const hasLocalConfirmed =
+      Result.isSuccess(loaded) &&
+      loaded.success.owner === cred.guestId &&
+      loaded.success.session?.sessionId === cred.sessionId &&
+      loaded.success.confirmed !== null;
+    if (hasLocalConfirmed) {
+      const ended = await this.#finishEnded({
+        userId: cred.guestId,
+        sessionId: cred.sessionId,
+        endedAt: now,
+        targetRev: null,
+        remote: true
+      });
+      if (ended.kind !== 'finalized') {
+        return ended.kind === 'pending' && ended.failure.reason === 'offline'
+          ? 'offline'
+          : 'source-ended';
+      }
+    } else {
+      const restored = await this.#restoreSessionFromServer(
+        cred.guestId,
+        cred.sessionId
+      );
+      if (restored.kind === 'failed') {
+        return restored.failure.reason === 'offline'
+          ? 'offline'
+          : 'source-ended';
       }
     }
-    return cred;
+    const refreshed = await resultOf(this.#deps.store.readGuest());
+    if (Result.isFailure(refreshed) || refreshed.success.credential !== null) {
+      return 'source-ended';
+    }
+    this.#guestState = refreshed.success;
+    return 'finalized';
+  }
+
+  async #attemptGuestJoin(args: {
+    readonly code: string;
+    readonly targetSessionId: string;
+    readonly displayName?: string;
+    readonly endSoloTripId?: string | null;
+    readonly existingCred: GuestCredential | null;
+    readonly replaceConfirmedRev: number | undefined;
+  }): Promise<JoinSharedOutcome> {
+    const { code, targetSessionId, existingCred, replaceConfirmedRev } = args;
+    return this.#withGuestJoinLock(async () => {
+      const guestId = this.#guestIdGen();
+      const token = this.#guestTokenGen();
+      const joinOpId = this.#uuid();
+      const replaceGuest =
+        existingCred !== null ? guestAuthOf(existingCred) : undefined;
+      const prepared: PreparedGuestJoin = {
+        guestId,
+        token,
+        joinOpId,
+        targetSessionId,
+        ...(replaceGuest !== undefined ? { replaceGuest } : {})
+      };
+      const prep = await resultOf(this.#deps.store.prepareGuestJoin(prepared));
+      if (Result.isFailure(prep)) return { kind: 'error' };
+      if (prep.success.kind === 'blocked') return { kind: 'unauthenticated' };
+      this.#guestState = prep.success.guest;
+      if (!this.#isStillGuestEligible()) return { kind: 'unauthenticated' };
+
+      await this.#ensureTransportMode('guest');
+      const joined = await resultOf(
+        this.#deps.transport.joinSession({
+          code,
+          ...(args.displayName !== undefined
+            ? { displayName: args.displayName }
+            : {}),
+          ...(replaceGuest !== undefined
+            ? { replaceSessionId: replaceGuest.sessionId }
+            : {}),
+          guestJoin: {
+            guestId,
+            token,
+            joinOpId,
+            targetSessionId,
+            ...(replaceGuest !== undefined
+              ? {
+                  replaceGuest,
+                  ...(replaceConfirmedRev !== undefined
+                    ? { replaceConfirmedRev }
+                    : {})
+                }
+              : {})
+          }
+        })
+      );
+      if (Result.isFailure(joined)) {
+        const cleared = await resultOf(
+          this.#deps.store.clearPreparedGuestJoin({
+            joinOpId,
+            enqueueRevocation: true
+          })
+        );
+        if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
+        return joined.failure.reason === 'offline'
+          ? { kind: 'offline' }
+          : { kind: 'error' };
+      }
+
+      const res = joined.success;
+      this.#recordAnonOutcome(
+        res.kind,
+        res.kind === 'rate-limited' ? res.retryAfterMs : undefined
+      );
+      if (res.kind !== 'ok') {
+        const cleared = await resultOf(
+          this.#deps.store.clearPreparedGuestJoin({
+            joinOpId,
+            enqueueRevocation: false
+          })
+        );
+        if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
+        if (
+          (res.kind === 'removed' ||
+            res.kind === 'left' ||
+            res.kind === 'ended' ||
+            res.kind === 'expired' ||
+            res.kind === 'full' ||
+            res.kind === 'not-found') &&
+          this.pendingJoin?.code === code
+        ) {
+          this.clearPendingJoin();
+        }
+        return res;
+      }
+
+      if (!this.#isStillGuestEligible()) return { kind: 'unauthenticated' };
+      const credential: GuestCredential = {
+        guestId,
+        sessionId: res.sessionId,
+        membershipGen: 1,
+        token,
+        joinOpId
+      };
+      const snap = await resultOf(
+        fetchFullSnapshot(this.#deps.transport, res.sessionId, {
+          guest: guestAuthOf(credential)
+        })
+      );
+      if (!this.#isStillGuestEligible()) return { kind: 'unauthenticated' };
+      if (Result.isFailure(snap)) {
+        if (replaceGuest !== undefined) {
+          await this.#finalizeAndDetach(
+            replaceGuest.memberId,
+            replaceGuest.sessionId,
+            'left',
+            this.#now(),
+            false
+          );
+        }
+        const cleared = await resultOf(
+          this.#deps.store.clearPreparedGuestJoin({
+            joinOpId,
+            enqueueRevocation: true
+          })
+        );
+        if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
+        return snap.failure.reason === 'offline'
+          ? { kind: 'offline' }
+          : { kind: 'error' };
+      }
+      if (snap.success.kind !== 'ok') {
+        const cleared = await resultOf(
+          this.#deps.store.clearPreparedGuestJoin({
+            joinOpId,
+            enqueueRevocation: false
+          })
+        );
+        if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
+        if (replaceGuest !== undefined) {
+          await this.#finalizeAndDetach(
+            replaceGuest.memberId,
+            replaceGuest.sessionId,
+            'left',
+            this.#now(),
+            false
+          );
+        }
+        if (snap.success.kind === 'removed' || snap.success.kind === 'left') {
+          return { kind: snap.success.kind };
+        }
+        return { kind: 'error' };
+      }
+
+      if (replaceGuest !== undefined) await this.#detachSession();
+      const committed = await resultOf(
+        this.#deps.store.commitGuestJoin({
+          credential,
+          session: metaFromSnapshot(snap.success.session, 1),
+          confirmed: snap.success.confirmed,
+          endSoloTripId: args.endSoloTripId ?? null,
+          endSoloAt: this.#now(),
+          now: this.#now()
+        })
+      );
+      if (Result.isFailure(committed)) return { kind: 'error' };
+      if (committed.success.kind === 'aborted') {
+        this.#guestState = committed.success.guest;
+        return { kind: 'unauthenticated' };
+      }
+      this.#guestState = committed.success.guest;
+      this.#lastOwner = credential.guestId;
+      this.#lastResumedGuestId = credential.guestId;
+      await resultOf(this.#deps.store.setOwner(credential.guestId));
+      this.#syncFromStore(committed.success.shared);
+      this.clearPendingJoin();
+      if (committed.success.displacedSessionId !== null) {
+        this.#deps.onRemoteEvent?.({
+          kind: 'finalized',
+          sessionId: committed.success.displacedSessionId,
+          reason: 'left',
+          archivedTripId: committed.success.displacedArchivedTripId,
+          unsentCount: committed.success.displacedUnsentCount,
+          remote: false
+        });
+      }
+      const installedEndedAt =
+        committed.success.shared.confirmed?.endedAt ??
+        committed.success.shared.session?.endedAt ??
+        null;
+      if (installedEndedAt !== null) {
+        await this.#finalizeAndDetach(
+          credential.guestId,
+          res.sessionId,
+          'ended',
+          installedEndedAt,
+          true
+        );
+        return { kind: 'ended' };
+      }
+      await this.#attachLiveSession(credential.guestId, res.sessionId);
+      return {
+        kind: 'ok',
+        sessionId: res.sessionId,
+        alreadyMember: res.alreadyMember
+      };
+    });
   }
 
   async #joinSessionGuest(args: {
@@ -1495,7 +1859,9 @@ export class SharedSessionController {
       return { kind: 'not-found' };
     }
 
-    const existingCred = await this.#finishEndedGuestBeforeSwitch();
+    const before = await this.#finishEndedGuestBeforeSwitch();
+    if (before.kind === 'blocked') return before.outcome;
+    const existingCred = before.cred;
     const resolved = await this.#resolveGuestTargetSession(
       code,
       args.targetSessionId,
@@ -1524,193 +1890,32 @@ export class SharedSessionController {
       };
     }
 
-    const guestId = this.#guestIdGen();
-    const token = this.#guestTokenGen();
-    const joinOpId = this.#uuid();
-    const replaceGuest =
-      existingCred !== null ? guestAuthOf(existingCred) : undefined;
-    const prepared: PreparedGuestJoin = {
-      guestId,
-      token,
-      joinOpId,
+    const firstAttempt = await this.#attemptGuestJoin({
+      code,
       targetSessionId,
-      ...(replaceGuest !== undefined ? { replaceGuest } : {})
-    };
-    const prep = await resultOf(this.#deps.store.prepareGuestJoin(prepared));
-    if (Result.isFailure(prep)) return { kind: 'error' };
-    if (prep.success.kind === 'blocked') return { kind: 'unauthenticated' };
-    this.#guestState = prep.success.guest;
-    if (!this.#isStillGuestEligible()) return { kind: 'unauthenticated' };
-
-    await this.#ensureTransportMode('guest');
-    const joined = await resultOf(
-      this.#deps.transport.joinSession({
-        code,
-        ...(args.displayName !== undefined
-          ? { displayName: args.displayName }
-          : {}),
-        ...(replaceGuest !== undefined
-          ? { replaceSessionId: replaceGuest.sessionId }
-          : {}),
-        guestJoin: {
-          guestId,
-          token,
-          joinOpId,
-          targetSessionId,
-          ...(replaceGuest !== undefined ? { replaceGuest } : {})
-        }
-      })
-    );
-    if (Result.isFailure(joined)) {
-      const cleared = await resultOf(
-        this.#deps.store.clearPreparedGuestJoin({
-          joinOpId,
-          enqueueRevocation: true
-        })
-      );
-      if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
-      return joined.failure.reason === 'offline'
-        ? { kind: 'offline' }
-        : { kind: 'error' };
+      displayName: args.displayName,
+      endSoloTripId: args.endSoloTripId,
+      existingCred,
+      replaceConfirmedRev: before.confirmedRev
+    });
+    if (firstAttempt.kind !== 'source-ended' || existingCred === null) {
+      return firstAttempt;
     }
 
-    const res = joined.success;
-    this.#recordAnonOutcome(
-      res.kind,
-      res.kind === 'rate-limited' ? res.retryAfterMs : undefined
-    );
-    if (res.kind !== 'ok') {
-      const cleared = await resultOf(
-        this.#deps.store.clearPreparedGuestJoin({
-          joinOpId,
-          enqueueRevocation: false
-        })
-      );
-      if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
-      if (
-        (res.kind === 'removed' ||
-          res.kind === 'left' ||
-          res.kind === 'ended' ||
-          res.kind === 'expired' ||
-          res.kind === 'full' ||
-          res.kind === 'not-found') &&
-        this.pendingJoin?.code === code
-      ) {
-        this.clearPendingJoin();
-      }
-      return res;
+    const settled =
+      await this.#finishEndedSourceAfterSwitchRefusal(existingCred);
+    if (settled !== 'finalized') {
+      return { kind: settled };
     }
 
-    if (!this.#isStillGuestEligible()) return { kind: 'unauthenticated' };
-    const credential: GuestCredential = {
-      guestId,
-      sessionId: res.sessionId,
-      membershipGen: 1,
-      token,
-      joinOpId
-    };
-    const snap = await resultOf(
-      fetchFullSnapshot(this.#deps.transport, res.sessionId, {
-        guest: guestAuthOf(credential)
-      })
-    );
-    if (!this.#isStillGuestEligible()) return { kind: 'unauthenticated' };
-    if (Result.isFailure(snap)) {
-      if (replaceGuest !== undefined) {
-        await this.#finalizeAndDetach(
-          replaceGuest.memberId,
-          replaceGuest.sessionId,
-          'left',
-          this.#now(),
-          false
-        );
-      }
-      const cleared = await resultOf(
-        this.#deps.store.clearPreparedGuestJoin({
-          joinOpId,
-          enqueueRevocation: true
-        })
-      );
-      if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
-      return snap.failure.reason === 'offline'
-        ? { kind: 'offline' }
-        : { kind: 'error' };
-    }
-    if (snap.success.kind !== 'ok') {
-      const cleared = await resultOf(
-        this.#deps.store.clearPreparedGuestJoin({
-          joinOpId,
-          enqueueRevocation: false
-        })
-      );
-      if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
-      if (replaceGuest !== undefined) {
-        await this.#finalizeAndDetach(
-          replaceGuest.memberId,
-          replaceGuest.sessionId,
-          'left',
-          this.#now(),
-          false
-        );
-      }
-      if (snap.success.kind === 'removed' || snap.success.kind === 'left') {
-        return { kind: snap.success.kind };
-      }
-      return { kind: 'error' };
-    }
-
-    if (replaceGuest !== undefined) await this.#detachSession();
-    const committed = await resultOf(
-      this.#deps.store.commitGuestJoin({
-        credential,
-        session: metaFromSnapshot(snap.success.session, 1),
-        confirmed: snap.success.confirmed,
-        endSoloTripId: args.endSoloTripId ?? null,
-        endSoloAt: this.#now(),
-        now: this.#now()
-      })
-    );
-    if (Result.isFailure(committed)) return { kind: 'error' };
-    if (committed.success.kind === 'aborted') {
-      this.#guestState = committed.success.guest;
-      return { kind: 'unauthenticated' };
-    }
-    this.#guestState = committed.success.guest;
-    this.#lastOwner = credential.guestId;
-    this.#lastResumedGuestId = credential.guestId;
-    await resultOf(this.#deps.store.setOwner(credential.guestId));
-    this.#syncFromStore(committed.success.shared);
-    this.clearPendingJoin();
-    if (committed.success.displacedSessionId !== null) {
-      this.#deps.onRemoteEvent?.({
-        kind: 'finalized',
-        sessionId: committed.success.displacedSessionId,
-        reason: 'left',
-        archivedTripId: committed.success.displacedArchivedTripId,
-        unsentCount: committed.success.displacedUnsentCount,
-        remote: false
-      });
-    }
-    const installedEndedAt =
-      committed.success.shared.confirmed?.endedAt ??
-      committed.success.shared.session?.endedAt ??
-      null;
-    if (installedEndedAt !== null) {
-      await this.#finalizeAndDetach(
-        credential.guestId,
-        res.sessionId,
-        'ended',
-        installedEndedAt,
-        true
-      );
-      return { kind: 'ended' };
-    }
-    await this.#attachLiveSession(credential.guestId, res.sessionId);
-    return {
-      kind: 'ok',
-      sessionId: res.sessionId,
-      alreadyMember: res.alreadyMember
-    };
+    return this.#attemptGuestJoin({
+      code,
+      targetSessionId,
+      displayName: args.displayName,
+      endSoloTripId: args.endSoloTripId,
+      existingCred: null,
+      replaceConfirmedRev: undefined
+    });
   }
 
   async endSession(): Promise<EndSharedOutcome> {
@@ -2192,7 +2397,11 @@ export class SharedSessionController {
       void this.drainPendingRevocations();
     }
 
-    const cred = this.#guestState.credential;
+    let cred = this.#guestState.credential;
+    if (cred === null && this.#guestState.preparedJoin !== null) {
+      await this.reconcilePreparedJoin();
+      cred = this.#guestState.credential;
+    }
     if (cred === null) {
       this.status = 'idle';
       this.members = [];
@@ -2203,6 +2412,209 @@ export class SharedSessionController {
       this.#lastResumedGuestId = cred.guestId;
       await this.#resumeGuestSession(cred);
     }
+  }
+
+  reconcilePreparedJoin(): Promise<void> {
+    if (this.#reconcilingPrepared !== null) return this.#reconcilingPrepared;
+    const running = this.#runReconcilePreparedJoin().finally(() => {
+      if (this.#reconcilingPrepared === running) {
+        this.#reconcilingPrepared = null;
+      }
+    });
+    this.#reconcilingPrepared = running;
+    return running;
+  }
+
+  async #probeGuestHead(
+    prepared: PreparedGuestJoin
+  ): Promise<
+    | { readonly kind: 'head'; readonly head: SharedHead }
+    | { readonly kind: 'failed'; readonly failure: SyncFailed }
+  > {
+    await this.#ensureTransportMode('guest');
+    const guest: GuestAuthArg = {
+      memberId: prepared.guestId,
+      sessionId: prepared.targetSessionId,
+      membershipGen: 1,
+      token: prepared.token
+    };
+    return new Promise((resolve) => {
+      let settled = false;
+      let unsub: (() => void) | null = null;
+      let timer: unknown = null;
+      const finish = (
+        result:
+          | { readonly kind: 'head'; readonly head: SharedHead }
+          | { readonly kind: 'failed'; readonly failure: SyncFailed }
+      ) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          this.#timers.clear(timer);
+          timer = null;
+        }
+        unsub?.();
+        unsub = null;
+        resolve(result);
+      };
+      timer = this.#timers.set(() => {
+        finish({ kind: 'failed', failure: syncFailed('offline') });
+      }, PREPARE_PROBE_TIMEOUT_MS);
+      void resultOf(
+        this.#deps.transport.watchHead(
+          prepared.targetSessionId,
+          (head) => {
+            finish({ kind: 'head', head });
+          },
+          (failure) => {
+            finish({ kind: 'failed', failure });
+          },
+          guest
+        )
+      ).then((sub) => {
+        if (Result.isFailure(sub)) {
+          finish({ kind: 'failed', failure: sub.failure });
+          return;
+        }
+        if (settled) {
+          sub.success();
+        } else {
+          unsub = sub.success;
+        }
+      });
+    });
+  }
+
+  async #runReconcilePreparedJoin(): Promise<void> {
+    if (
+      this.#joiningGuest ||
+      this.#accountOwner !== null ||
+      this.#pendingAccountBoot ||
+      isBrowserOffline() ||
+      !this.#isStillGuestEligible()
+    ) {
+      return;
+    }
+    await this.#tryLock(GUEST_JOIN_LOCK, async () => {
+      if (
+        this.#joiningGuest ||
+        this.#accountOwner !== null ||
+        this.#pendingAccountBoot ||
+        isBrowserOffline() ||
+        !this.#isStillGuestEligible()
+      ) {
+        return;
+      }
+      const loaded = await resultOf(this.#deps.store.readGuest());
+      if (Result.isFailure(loaded)) return;
+      this.#guestState = loaded.success;
+      const prepared = loaded.success.preparedJoin;
+      if (loaded.success.credential !== null || prepared === null) return;
+
+      const probed = await this.#probeGuestHead(prepared);
+      if (!this.#isStillGuestEligible()) return;
+      if (probed.kind === 'failed') return;
+
+      const head = probed.head;
+      if (
+        head.kind === 'left' ||
+        head.kind === 'removed' ||
+        head.kind === 'not-found' ||
+        head.kind === 'expired'
+      ) {
+        const cleared = await resultOf(
+          this.#deps.store.clearPreparedGuestJoin({
+            joinOpId: prepared.joinOpId,
+            enqueueRevocation: false
+          })
+        );
+        if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
+        await this.#teardownConnection();
+        return;
+      }
+      if (head.kind === 'unauthenticated') {
+        const cleared = await resultOf(
+          this.#deps.store.clearPreparedGuestJoin({
+            joinOpId: prepared.joinOpId,
+            enqueueRevocation: true
+          })
+        );
+        if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
+        await this.#teardownConnection();
+        await this.drainPendingRevocations();
+        return;
+      }
+
+      const credential: GuestCredential = {
+        guestId: prepared.guestId,
+        sessionId: prepared.targetSessionId,
+        membershipGen: 1,
+        token: prepared.token,
+        joinOpId: prepared.joinOpId
+      };
+      const snap = await resultOf(
+        fetchFullSnapshot(this.#deps.transport, prepared.targetSessionId, {
+          guest: guestAuthOf(credential)
+        })
+      );
+      if (!this.#isStillGuestEligible()) return;
+      if (Result.isFailure(snap)) return;
+      if (snap.success.kind !== 'ok') {
+        if (
+          snap.success.kind === 'left' ||
+          snap.success.kind === 'removed' ||
+          snap.success.kind === 'not-found' ||
+          snap.success.kind === 'expired'
+        ) {
+          const cleared = await resultOf(
+            this.#deps.store.clearPreparedGuestJoin({
+              joinOpId: prepared.joinOpId,
+              enqueueRevocation: false
+            })
+          );
+          if (Result.isSuccess(cleared)) this.#guestState = cleared.success;
+          await this.#teardownConnection();
+        }
+        return;
+      }
+      const committed = await resultOf(
+        this.#deps.store.commitGuestJoin({
+          credential,
+          session: metaFromSnapshot(snap.success.session, head.memberCount),
+          confirmed: snap.success.confirmed,
+          endSoloTripId: null,
+          endSoloAt: this.#now(),
+          now: this.#now()
+        })
+      );
+      if (Result.isFailure(committed)) return;
+      if (committed.success.kind === 'aborted') {
+        this.#guestState = committed.success.guest;
+        return;
+      }
+      this.#guestState = committed.success.guest;
+      this.#lastOwner = credential.guestId;
+      this.#lastResumedGuestId = credential.guestId;
+      await resultOf(this.#deps.store.setOwner(credential.guestId));
+      this.#syncFromStore(committed.success.shared);
+      this.clearPendingJoin();
+      this.#preparedRecoveryTick += 1;
+      const installedEndedAt =
+        committed.success.shared.confirmed?.endedAt ??
+        committed.success.shared.session?.endedAt ??
+        null;
+      if (installedEndedAt !== null) {
+        await this.#finalizeAndDetach(
+          credential.guestId,
+          credential.sessionId,
+          'ended',
+          installedEndedAt,
+          true
+        );
+        return;
+      }
+      await this.#attachLiveSession(credential.guestId, credential.sessionId);
+    });
   }
 
   async #resumeGuestSession(cred: GuestCredential): Promise<void> {

@@ -70,9 +70,11 @@ const ANON_GLOBAL_FAIL_MAX = 600;
 const ANON_PREFIX_FAIL_MAX = 20;
 const ANON_SESSION_FAIL_MAX = 20;
 const ANON_SESSION_TOTAL_MAX = 60;
+const ANON_CANCEL_SESSION_MAX = 20;
 const ANON_GUEST_OPS_MAX = 300;
 const GUEST_CREDS_PER_CODE_MAX = 32;
 const GUEST_CREDS_PER_SESSION_MAX = 128;
+const GUEST_PRE_REVOKED_PER_SESSION_MAX = 64;
 
 const BASE64URL_LUT = (() => {
   const lut = new Int8Array(128).fill(-1);
@@ -94,7 +96,8 @@ const guestJoinValidator = v.object({
   token: v.string(),
   joinOpId: v.string(),
   targetSessionId: v.optional(v.string()),
-  replaceGuest: v.optional(guestAuthValidator)
+  replaceGuest: v.optional(guestAuthValidator),
+  replaceConfirmedRev: v.optional(v.number())
 });
 
 type GuestAuth = Infer<typeof guestAuthValidator>;
@@ -216,6 +219,7 @@ const anonSessionFailKey = (sessionId: string, inviteCode: string) =>
   `anon:session:fail:${sessionId}:${inviteCode}`;
 const anonSessionTotalKey = (sessionId: string, inviteCode: string) =>
   `anon:session:total:${sessionId}:${inviteCode}`;
+const anonCancelKey = (sessionId: string) => `anon:cancel:${sessionId}`;
 const anonOpsKey = (guestId: string) => `anon:ops:${guestId}`;
 
 const maxBlocked = (
@@ -445,8 +449,9 @@ const isGuestCredCapReached = async (
   session: SessionRow
 ): Promise<boolean> => {
   const creds = await guestCredsBySession(ctx, session.sessionId);
-  if (creds.length >= GUEST_CREDS_PER_SESSION_MAX) return true;
-  const activeCodeCount = creds.filter(
+  const admitted = creds.filter((cred) => !cred.preRevoked);
+  if (admitted.length >= GUEST_CREDS_PER_SESSION_MAX) return true;
+  const activeCodeCount = admitted.filter(
     (cred) => cred.inviteCode === session.inviteCode
   ).length;
   return activeCodeCount >= GUEST_CREDS_PER_CODE_MAX;
@@ -1517,6 +1522,7 @@ type ValidatedReplaceGuest =
       readonly oldMember: MemberRow | null;
       readonly oldSession: SessionRow | null;
     }
+  | { readonly kind: 'source-ended' }
   | { readonly kind: 'unauthenticated' }
   | { readonly kind: 'invalid'; readonly reason: string };
 
@@ -1524,13 +1530,21 @@ const validateReplaceGuest = async (
   ctx: Reader,
   replaceGuest: GuestAuth,
   replaceSessionId: string | undefined,
-  targetSessionId: string
+  targetSessionId: string,
+  replaceConfirmedRev: number | undefined,
+  now: number
 ): Promise<ValidatedReplaceGuest> => {
   if (
     replaceSessionId !== undefined &&
     replaceSessionId !== replaceGuest.sessionId
   ) {
     return { kind: 'invalid' as const, reason: 'replace-mismatch' };
+  }
+  if (
+    replaceConfirmedRev !== undefined &&
+    (!Number.isInteger(replaceConfirmedRev) || replaceConfirmedRev < 0)
+  ) {
+    return { kind: 'invalid' as const, reason: 'replace-rev' };
   }
   if (
     !isValidGuestId(replaceGuest.memberId) ||
@@ -1561,6 +1575,17 @@ const validateReplaceGuest = async (
     oldCred.revokedAt === undefined
   ) {
     return { kind: 'invalid' as const, reason: 'same-session' };
+  }
+  const oldEnded = oldSession ? effectiveEndedAt(oldSession, now) : null;
+  if (
+    oldSession &&
+    oldEnded !== null &&
+    !isRetentionExpired(oldEnded, now) &&
+    oldMember?.status === 'active' &&
+    oldCred.revokedAt === undefined &&
+    (replaceConfirmedRev === undefined || replaceConfirmedRev < oldSession.rev)
+  ) {
+    return { kind: 'source-ended' as const };
   }
   return { kind: 'ok' as const, oldCred, oldMember, oldSession };
 };
@@ -1726,10 +1751,12 @@ const joinSessionGuest = async (
       ctx,
       guestJoin.replaceGuest,
       args.replaceSessionId,
-      session.sessionId
+      session.sessionId,
+      guestJoin.replaceConfirmedRev,
+      now
     );
     if (checked.kind !== 'ok') {
-      await recordSessionFailure();
+      if (checked.kind !== 'source-ended') await recordSessionFailure();
       return checked;
     }
     validatedReplace = checked;
@@ -2415,6 +2442,27 @@ export const endSession = mutation({
   }
 });
 
+const markGuestMemberLeft = async (
+  ctx: Writer,
+  member: MemberRow | null,
+  sessionId: string,
+  now: number
+): Promise<void> => {
+  if (member?.status !== 'active') return;
+  await ctx.db.patch('sharedMembers', member._id, {
+    status: 'left',
+    leftAt: now
+  });
+  const session = await sessionById(ctx, sessionId);
+  if (session) {
+    const ended = effectiveEndedAt(session, now);
+    await ctx.db.patch('sharedSessions', session._id, {
+      memberRev: session.memberRev + 1,
+      ...(ended === null ? { updatedAt: now } : { endedAt: ended })
+    });
+  }
+};
+
 const revokeExistingGuestCred = async (
   ctx: Writer,
   cred: GuestCredRow,
@@ -2432,32 +2480,14 @@ const revokeExistingGuestCred = async (
     return { kind: 'removed' as const };
   }
   if (cred.revokedAt !== undefined) {
-    if (member?.status === 'active') {
-      await ctx.db.patch('sharedMembers', member._id, {
-        status: 'left',
-        leftAt: now
-      });
-    }
+    await markGuestMemberLeft(ctx, member, sessionId, now);
     return member ? { kind: 'ok' as const } : { kind: 'left' as const };
   }
   await ctx.db.patch('sharedGuestCredentials', cred._id, {
     revokedAt: now,
     revokedReason: 'left'
   });
-  if (member?.status === 'active') {
-    await ctx.db.patch('sharedMembers', member._id, {
-      status: 'left',
-      leftAt: now
-    });
-    const session = await sessionById(ctx, sessionId);
-    if (session) {
-      const ended = effectiveEndedAt(session, now);
-      await ctx.db.patch('sharedSessions', session._id, {
-        memberRev: session.memberRev + 1,
-        ...(ended === null ? { updatedAt: now } : { endedAt: ended })
-      });
-    }
-  }
+  await markGuestMemberLeft(ctx, member, sessionId, now);
   return { kind: 'ok' as const };
 };
 
@@ -2484,17 +2514,25 @@ const insertPreRevokedTombstone = async (
   ) {
     return UNAUTHENTICATED;
   }
-  const sessionBlocked = await checkAnonSessionLimits(ctx, session, now, false);
-  if (sessionBlocked) return sessionBlocked;
-  const creds = await guestCredsBySession(ctx, session.sessionId);
-  if (creds.length >= GUEST_CREDS_PER_SESSION_MAX) {
-    return { kind: 'left' as const };
-  }
-  await chargeAnonBucket(
+  const cancelBlocked = await checkAnonBucket(
     ctx,
-    anonSessionTotalKey(session.sessionId, session.inviteCode),
+    anonCancelKey(session.sessionId),
+    ANON_CANCEL_SESSION_MAX,
     now
   );
+  if (cancelBlocked) return cancelBlocked;
+  const creds = await guestCredsBySession(ctx, session.sessionId);
+  const preRevokedCount = creds.filter(
+    (cred) => cred.preRevoked === true
+  ).length;
+  const admittedCount = creds.length - preRevokedCount;
+  if (
+    preRevokedCount >= GUEST_PRE_REVOKED_PER_SESSION_MAX ||
+    admittedCount >= GUEST_CREDS_PER_SESSION_MAX
+  ) {
+    return { kind: 'left' as const };
+  }
+  await chargeAnonBucket(ctx, anonCancelKey(session.sessionId), now);
   await ctx.db.insert('sharedGuestCredentials', {
     guestId: guest.memberId,
     sessionId,
@@ -2502,6 +2540,7 @@ const insertPreRevokedTombstone = async (
     inviteCode: session.inviteCode,
     tokenHash,
     joinOpId: cancelJoinOpId,
+    preRevoked: true,
     issuedAt: now,
     revokedAt: now,
     revokedReason: 'left'

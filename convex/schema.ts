@@ -434,6 +434,7 @@ export default defineSchema({
     tokenHash: v.string(),
     joinOpId: v.string(),
     replacedGuestId: v.optional(v.string()),
+    preRevoked: v.optional(v.boolean()),
     issuedAt: v.number(),
     revokedAt: v.optional(v.number()),
     revokedReason: v.optional(v.union(v.literal('left'), v.literal('removed')))

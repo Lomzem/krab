@@ -7,10 +7,10 @@ import {
 } from '@antithesishq/bombadil/browser';
 
 export const FICTIONAL_COORDS = {
-  latitude: 47.61,
-  longitude: -122.34,
-  latText: '47.61',
-  lngText: '-122.34'
+  latitude: -47.1234,
+  longitude: -128.6543,
+  latText: '-47.1234',
+  lngText: '-128.6543'
 } as const;
 
 export const ALLOWED_PREPARED_DEPTHS = ['0 ft', '45 ft', '60 ft'] as const;
