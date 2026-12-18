@@ -197,10 +197,21 @@ const draftNotSilentlyWiped = always(() => {
   const frozenBait = before.gearSheetValues.bait;
   const frozenDepth = before.gearSheetValues.depth;
   const frozenNotes = before.gearSheetValues.notes;
+  const wasInWater =
+    before.gearSheetHasCollect && !before.gearSheetHasDropAgain;
+  const wasCollected =
+    before.gearSheetHasDropAgain && !before.gearSheetHasCollect;
   return now(() => sheetStable).implies(
     next(() => {
       const after = ui.current;
       if (isExplicitDraftTransition(after.lastActionSummary)) return true;
+      const collectLanded =
+        wasInWater && after.gearSheetHasDropAgain && !after.gearSheetHasCollect;
+      const undoCollectLanded =
+        wasCollected &&
+        after.gearSheetHasCollect &&
+        !after.gearSheetHasDropAgain;
+      if (collectLanded || undoCollectLanded) return true;
       return (
         after.gearSheetOpen &&
         after.gearSheetTitle === frozenTitle &&
