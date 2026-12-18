@@ -491,7 +491,9 @@ test.describe('offline relaunch', () => {
     await expect(toastOf(page)).toContainText('Pot 1 dropped');
     await page.reload();
     await expect(
-      page.getByRole('banner').getByRole('button', { name: 'Account, synced' })
+      page
+        .getByRole('banner')
+        .getByRole('button', { name: 'Account, backed up' })
     ).toBeVisible();
     const before = await syncState(page);
     expect(before.owner).not.toBeNull();

@@ -1090,17 +1090,20 @@
     }
     if (status.phase === 'error') {
       return {
-        label: 'Account, sync failed',
+        label: 'Account, backup failed',
         dot: 'bg-destructive ring-2 ring-shell'
       };
     }
     if (status.phase === 'offline') {
       return { label: 'Account, offline', dot: 'bg-warning' };
     }
-    if (status.phase === 'syncing' || status.pending > 0) {
-      return { label: 'Account, pending changes', dot: 'bg-action' };
+    if (status.phase === 'syncing') {
+      return { label: 'Account, backing up', dot: 'bg-action' };
     }
-    return { label: 'Account, synced', dot: 'bg-primary-ink' };
+    if (status.pending > 0) {
+      return { label: 'Account, not backed up', dot: 'bg-action' };
+    }
+    return { label: 'Account, backed up', dot: 'bg-primary-ink' };
   });
 </script>
 

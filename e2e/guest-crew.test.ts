@@ -710,7 +710,7 @@ test('gates all three sign-in triggers for active guests, cleanly displaces on s
   await expect(
     guestPage
       .getByRole('banner')
-      .getByRole('button', { name: 'Account, synced' })
+      .getByRole('button', { name: 'Account, backed up' })
   ).toBeVisible();
 
   await expect
@@ -1120,7 +1120,7 @@ test('immediately dismisses a dirty guest GearSheet on cross-tab account sign-in
   await expect(acct).toContainText(ACCOUNT_A.email);
 
   await expect(
-    tab1.getByRole('banner').getByRole('button', { name: 'Account, synced' })
+    tab1.getByRole('banner').getByRole('button', { name: 'Account, backed up' })
   ).toBeVisible({ timeout: 10_000 });
   await expect(tab1.getByRole('dialog')).toHaveCount(0);
   await expect(tab1.locator('body')).not.toContainText('Private crew draft');
