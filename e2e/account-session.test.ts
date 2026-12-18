@@ -229,9 +229,7 @@ const expectCrew = async (page: Page) => {
   const dialog = account(page);
   await expect(dialog).toContainText(email);
   await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeVisible();
-  await expect(dialog.getByRole('status')).toHaveText('Synced');
-  await expect(dialog).toContainText('Saved locally');
-  await expect(dialog).not.toContainText('Backed up');
+  await expect(dialog.getByRole('status')).toHaveText('Backed up');
   await expect(dialog).not.toContainText('On this phone only');
 };
 const signInByEmail = async (page: Page) => {
@@ -532,8 +530,6 @@ test.describe('offline relaunch', () => {
     await open(relaunched);
     await expect(account(relaunched)).toContainText(email);
     await expect(account(relaunched).getByRole('status')).toHaveText('Offline');
-    await expect(account(relaunched)).toContainText('Saved locally');
-    await expect(account(relaunched)).not.toContainText('Backed up');
     const after = await syncState(relaunched);
     expect(after).toMatchObject({
       owner: before.owner,
@@ -542,6 +538,46 @@ test.describe('offline relaunch', () => {
     });
     expect(Object.keys(after.pending)).toEqual(trips);
   });
+});
+
+test('Trip backup shows a new drop as not backed up until Back up now succeeds, at one row height', async ({
+  page,
+  context
+}) => {
+  await signInByEmail(page);
+  const dialog = account(page);
+  const status = dialog.getByRole('status');
+  const rowHeight = async () =>
+    (await status.locator('xpath=..').boundingBox())?.height;
+  const heights = [await rowHeight()];
+  await close(page);
+
+  const refusePush = (route: Route) =>
+    route.fulfill({
+      json: { status: 'success', value: { kind: 'unknown' } },
+      headers: {
+        'access-control-allow-origin': 'http://127.0.0.1:4173',
+        'access-control-allow-credentials': 'true'
+      }
+    });
+  const pushes = `${convex}/api/mutation`;
+  await context.route(pushes, refusePush);
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await positionReady(page);
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await open(page);
+  await expect(status).toHaveText('Not backed up');
+  heights.push(await rowHeight());
+  await expect(status).toHaveText('Backup failed', { timeout: 15_000 });
+  heights.push(await rowHeight());
+
+  await context.unroute(pushes, refusePush);
+  await dialog.getByRole('button', { name: 'Back up now' }).click();
+  await expect(status).toHaveText('Backed up');
+  heights.push(await rowHeight());
+  expect(new Set(heights)).toEqual(new Set([heights[0]]));
+  expect(heights[0]).toBeGreaterThan(0);
 });
 
 for (const newTab of [false, true]) {

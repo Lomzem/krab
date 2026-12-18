@@ -21,7 +21,7 @@
   const CODE_ID = 'account-code';
   const PROBLEM_ID = 'account-problem';
   const CHECK_ID = 'account-check';
-  const SYNC_NOW_ID = 'account-sync-now';
+  const BACK_UP_ID = 'account-back-up';
   const RETRY_SIGN_OUT_ID = 'retry-sign-out';
 
   type Busy = 'check' | 'send' | 'verify' | Provider | 'sign-out' | null;
@@ -56,12 +56,6 @@
     offline: 'No connection',
     failed: "Couldn't sign in"
   };
-
-  const SYNC_TEXT = {
-    syncing: 'Syncing',
-    offline: 'Offline',
-    error: 'Sync failed'
-  } as const;
 
   let {
     open,
@@ -107,13 +101,15 @@
   const sessionConflict = $derived(
     problem === 'session-conflict' || problem === 'different-account'
   );
-  const syncText = $derived.by(() => {
+  const backupText = $derived.by(() => {
     if (cloud.checking) return 'Checking account';
     if (status.kind !== 'signed-in') return '';
     if (cloud.rememberedOnly)
       return status.phase === 'offline' ? 'Offline' : "Couldn't check account";
-    if (status.phase !== 'idle') return SYNC_TEXT[status.phase];
-    return status.pending > 0 ? 'Pending changes' : 'Synced';
+    if (status.phase === 'syncing') return 'Backing up';
+    if (status.phase === 'error') return 'Backup failed';
+    if (status.pending === 0) return 'Backed up';
+    return status.phase === 'offline' ? 'Offline' : 'Not backed up';
   });
 
   $effect.pre(() => {
@@ -165,7 +161,7 @@
       void focus(CHECK_ID);
       return;
     }
-    void focus(status.kind === 'signed-in' ? SYNC_NOW_ID : EMAIL_ID);
+    void focus(status.kind === 'signed-in' ? BACK_UP_ID : EMAIL_ID);
   });
 
   const social = async (provider: Provider, returning = false) => {
@@ -177,7 +173,7 @@
       : await cloud.startSocial(provider);
     problem = result === 'email' ? 'failed' : result;
     if (returning) await goto(resolve('/'), { shallow: true, replace: true });
-    if (!problem && status.kind === 'signed-in') await focus(SYNC_NOW_ID);
+    if (!problem && status.kind === 'signed-in') await focus(BACK_UP_ID);
     if (problem === 'email-required') await focus(EMAIL_ID);
     if (sessionConflict) await focus(PROBLEM_ID);
     busy = null;
@@ -195,7 +191,7 @@
     const failure = await cloud.sendCode(address);
     busy = null;
     if (status.kind === 'signed-in') {
-      await focus(SYNC_NOW_ID);
+      await focus(BACK_UP_ID);
       return;
     }
     if (failure) {
@@ -220,7 +216,7 @@
     problem = await cloud.verifyCode(code);
     busy = null;
     if (sessionConflict) await focus(PROBLEM_ID);
-    else await focus(problem ? CODE_ID : SYNC_NOW_ID);
+    else await focus(problem ? CODE_ID : BACK_UP_ID);
   };
 
   const runSignIn = (action: PendingSignIn) => {
@@ -354,12 +350,7 @@
         class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border pt-4"
       >
         <dt class="text-base text-muted-foreground">Trip backup</dt>
-        <dd class="text-base font-semibold" role="status">{syncText}</dd>
-        <dd class="basis-full text-sm text-muted-foreground">
-          {status.pending > 0
-            ? 'Saved locally · Backup pending'
-            : 'Saved locally'}
-        </dd>
+        <dd class="text-base font-semibold" role="status">{backupText}</dd>
       </div>
     </dl>
     {#if cloud.sharedConfigured}
@@ -626,13 +617,13 @@
 {#snippet actions()}
   {#if status.kind === 'signed-in'}
     <UiButton
-      id={SYNC_NOW_ID}
+      id={BACK_UP_ID}
       variant="primary"
       class="flex-[1_1_7rem]"
       aria-disabled={cloud.checking || status.phase === 'syncing'}
       onclick={() => {
         if (!cloud.checking && status.phase !== 'syncing') void cloud.syncNow();
-      }}>{cloud.rememberedOnly ? 'Retry connection' : 'Sync now'}</UiButton
+      }}>{cloud.rememberedOnly ? 'Retry connection' : 'Back up now'}</UiButton
     >
     <UiButton
       attach={(node: HTMLButtonElement) => {
