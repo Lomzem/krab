@@ -191,3 +191,13 @@ jobs:
         run: bun run build
       - name: Run Bombadil UI property tests
         run: bun run test:properties -- --scenario ${{ matrix.scenario }} --duration 30s --trace-dir /tmp/bombadil-traces
+      - name: Check that --reproduce reaches Bombadil
+        if: matrix.scenario == 'solo-320'
+        shell: bash
+        run: |
+          printf 'not a trace\n' > /tmp/not-a-trace.bin
+          status=0
+          bun run test:properties -- --scenario solo-320 --trace-dir /tmp/bombadil-replay --reproduce /tmp/not-a-trace.bin > /tmp/bombadil-replay.log 2>&1 || status=$?
+          cat /tmp/bombadil-replay.log
+          test "$status" -eq 1
+          grep -F 'Error: no browser trace at /tmp/not-a-trace.bin' /tmp/bombadil-replay.log
