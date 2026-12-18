@@ -50,6 +50,7 @@ export type PreparedGuestJoin = {
   readonly joinOpId: string;
   readonly targetSessionId: string;
   readonly replaceGuest?: GuestAuthArg;
+  readonly endSoloTripId?: string | null;
 };
 
 export type PendingGuestRevocation = {
@@ -158,7 +159,10 @@ const isPreparedGuestJoin = (value: unknown): value is PreparedGuestJoin =>
   isGuestToken(value.token) &&
   isNonEmptyStr(value.joinOpId) &&
   isNonEmptyStr(value.targetSessionId) &&
-  (value.replaceGuest === undefined || isGuestAuthArg(value.replaceGuest));
+  (value.replaceGuest === undefined || isGuestAuthArg(value.replaceGuest)) &&
+  (value.endSoloTripId === undefined ||
+    value.endSoloTripId === null ||
+    isNonEmptyStr(value.endSoloTripId));
 
 const isPendingGuestRevocation = (
   value: unknown

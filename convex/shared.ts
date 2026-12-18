@@ -73,8 +73,10 @@ const ANON_SESSION_TOTAL_MAX = 60;
 const ANON_CANCEL_SESSION_MAX = 20;
 const ANON_GUEST_OPS_MAX = 300;
 const GUEST_CREDS_PER_CODE_MAX = 32;
-const GUEST_CREDS_PER_SESSION_MAX = 128;
-const GUEST_PRE_REVOKED_PER_SESSION_MAX = 64;
+const MAX_ADMITTED_GUEST_CREDS_PER_SESSION = 64;
+const MAX_PRE_REVOKED_PER_SESSION = 64;
+const MAX_GUEST_CREDS_PER_SESSION =
+  MAX_ADMITTED_GUEST_CREDS_PER_SESSION + MAX_PRE_REVOKED_PER_SESSION;
 
 const BASE64URL_LUT = (() => {
   const lut = new Int8Array(128).fill(-1);
@@ -449,8 +451,9 @@ const isGuestCredCapReached = async (
   session: SessionRow
 ): Promise<boolean> => {
   const creds = await guestCredsBySession(ctx, session.sessionId);
+  if (creds.length >= MAX_GUEST_CREDS_PER_SESSION) return true;
   const admitted = creds.filter((cred) => !cred.preRevoked);
-  if (admitted.length >= GUEST_CREDS_PER_SESSION_MAX) return true;
+  if (admitted.length >= MAX_ADMITTED_GUEST_CREDS_PER_SESSION) return true;
   const activeCodeCount = admitted.filter(
     (cred) => cred.inviteCode === session.inviteCode
   ).length;
@@ -2525,12 +2528,14 @@ const insertPreRevokedTombstone = async (
   const preRevokedCount = creds.filter(
     (cred) => cred.preRevoked === true
   ).length;
-  const admittedCount = creds.length - preRevokedCount;
   if (
-    preRevokedCount >= GUEST_PRE_REVOKED_PER_SESSION_MAX ||
-    admittedCount >= GUEST_CREDS_PER_SESSION_MAX
+    preRevokedCount >= MAX_PRE_REVOKED_PER_SESSION ||
+    creds.length >= MAX_GUEST_CREDS_PER_SESSION
   ) {
-    return { kind: 'left' as const };
+    return {
+      kind: 'rate-limited' as const,
+      retryAfterMs: SHARED_LIMITS.rateLimitWindowMs
+    };
   }
   await chargeAnonBucket(ctx, anonCancelKey(session.sessionId), now);
   await ctx.db.insert('sharedGuestCredentials', {

@@ -3098,7 +3098,7 @@ it('handles anonymous and cross-session previewInvite, removeMember tombstone se
   ).toEqual({ kind: 'ok' });
 });
 
-it('enforces anon:prefix, anon:global, anon:session (reset on rotateInvite), anon:ops un-receipted budget, and 32-per-code / 128-total guest credential caps without blocking account callers', async () => {
+it('enforces anon:prefix, anon:global, anon:session (reset on rotateInvite), anon:ops un-receipted budget, and 32-per-code / 64-admitted guest credential caps without blocking account callers', async () => {
   const h = createHarness();
   const created = await createBasicSession(h, 'host-1', 'sess-anon-rl');
   let activeCode = created.snapshot.session.inviteCode;
@@ -3275,7 +3275,7 @@ it('enforces anon:prefix, anon:global, anon:session (reset on rotateInvite), ano
   const capSession = await createBasicSession(h, 'host-cap', 'sess-cap');
   let capCode = capSession.snapshot.session.inviteCode;
   let guestSeed = 500;
-  for (let round = 0; round < 4; round += 1) {
+  for (let round = 0; round < 2; round += 1) {
     for (let i = 0; i < 32; i += 1) {
       guestSeed += 1;
       const g = makeGuestIdentity(guestSeed);
@@ -3346,7 +3346,7 @@ it('enforces anon:prefix, anon:global, anon:session (reset on rotateInvite), ano
     h.store
       .rowsOf('sharedGuestCredentials')
       .filter((row) => row.sessionId === 'sess-cap')
-  ).toHaveLength(128);
+  ).toHaveLength(65);
   expect((await joinCrew(h, 'account-crew', capCode)).kind).toBe('ok');
 
   for (let i = 0; i < 600; i += 1) {
@@ -3532,4 +3532,192 @@ it('isolates pre-revoked cancellation tombstones from guest admission caps and b
       .find((row) => row.sessionId === 'sess-tomb')?.memberRev ?? 0
   );
   expect(afterRev).toBe(beforeRev + 1);
+});
+
+it('never settles a cancellation without persisting a tombstone and enforces a strict 128-row credential ceiling per session', async () => {
+  let now = T0;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const h = createHarness();
+  const created = await createBasicSession(h, 'host-cap-r3', 'sess-cap-r3');
+  let code = created.snapshot.session.inviteCode;
+
+  let lastCancelled = makeGuestIdentity(2000);
+  for (let i = 0; i < 64; i += 1) {
+    if (i > 0 && i % 20 === 0) {
+      now += SHARED_LIMITS.rateLimitWindowMs + 1;
+    }
+    const cancelGuest = makeGuestIdentity(2000 + i);
+    lastCancelled = cancelGuest;
+    expect(
+      await h.call(leaveSession, null, {
+        sessionId: 'sess-cap-r3',
+        guest: guestCredOf(cancelGuest, 'sess-cap-r3'),
+        cancelJoinOpId: cancelGuest.joinOpId
+      })
+    ).toEqual({ kind: 'left' });
+  }
+
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: lastCancelled.guestId,
+        token: lastCancelled.token,
+        joinOpId: lastCancelled.joinOpId,
+        targetSessionId: 'sess-cap-r3'
+      }
+    })
+  ).toEqual({ kind: 'left' });
+
+  const guest65 = makeGuestIdentity(2100);
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-cap-r3',
+      guest: guestCredOf(guest65, 'sess-cap-r3'),
+      cancelJoinOpId: guest65.joinOpId
+    })
+  ).toEqual({
+    kind: 'rate-limited',
+    retryAfterMs: SHARED_LIMITS.rateLimitWindowMs
+  });
+
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: guest65.guestId,
+        token: guest65.token,
+        joinOpId: guest65.joinOpId,
+        targetSessionId: 'sess-cap-r3'
+      }
+    })
+  ).toMatchObject({
+    kind: 'ok',
+    sessionId: 'sess-cap-r3',
+    alreadyMember: false
+  });
+
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-cap-r3',
+      guest: guestCredOf(guest65, 'sess-cap-r3'),
+      cancelJoinOpId: guest65.joinOpId
+    })
+  ).toEqual({ kind: 'ok' });
+  expect(
+    h.store
+      .rowsOf('sharedMembers')
+      .find(
+        (row) =>
+          row.sessionId === 'sess-cap-r3' && row.userId === guest65.guestId
+      )?.status
+  ).toBe('left');
+  expect(
+    h.store
+      .rowsOf('sharedGuestCredentials')
+      .find((row) => row.guestId === guest65.guestId)?.revokedAt
+  ).toBeDefined();
+
+  let admitSeed = 2200;
+  for (let i = 1; i < 32; i += 1) {
+    admitSeed += 1;
+    const g = makeGuestIdentity(admitSeed);
+    expect(
+      await h.call(joinSession, null, {
+        code,
+        guestJoin: {
+          guestId: g.guestId,
+          token: g.token,
+          joinOpId: g.joinOpId,
+          targetSessionId: 'sess-cap-r3'
+        }
+      })
+    ).toMatchObject({ kind: 'ok' });
+    expect(
+      await h.call(leaveSession, null, {
+        sessionId: 'sess-cap-r3',
+        guest: guestCredOf(g, 'sess-cap-r3')
+      })
+    ).toEqual({ kind: 'ok' });
+  }
+  const overCode = makeGuestIdentity(2400);
+  expect(await h.call(previewInvite, null, { code })).toEqual({ kind: 'full' });
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: overCode.guestId,
+        token: overCode.token,
+        joinOpId: overCode.joinOpId,
+        targetSessionId: 'sess-cap-r3'
+      }
+    })
+  ).toEqual({ kind: 'full' });
+
+  const rotated = await h.call<{ kind: string; inviteCode: string }>(
+    rotateInvite,
+    'host-cap-r3',
+    { sessionId: 'sess-cap-r3' }
+  );
+  code = rotated.inviteCode;
+  now += SHARED_LIMITS.rateLimitWindowMs + 1;
+
+  for (let i = 0; i < 32; i += 1) {
+    admitSeed += 1;
+    const g = makeGuestIdentity(admitSeed);
+    expect(
+      await h.call(joinSession, null, {
+        code,
+        guestJoin: {
+          guestId: g.guestId,
+          token: g.token,
+          joinOpId: g.joinOpId,
+          targetSessionId: 'sess-cap-r3'
+        }
+      })
+    ).toMatchObject({ kind: 'ok' });
+    expect(
+      await h.call(leaveSession, null, {
+        sessionId: 'sess-cap-r3',
+        guest: guestCredOf(g, 'sess-cap-r3')
+      })
+    ).toEqual({ kind: 'ok' });
+  }
+
+  const rotatedAgain = await h.call<{ kind: string; inviteCode: string }>(
+    rotateInvite,
+    'host-cap-r3',
+    { sessionId: 'sess-cap-r3' }
+  );
+  code = rotatedAgain.inviteCode;
+  now += SHARED_LIMITS.rateLimitWindowMs + 1;
+
+  const overCeiling = makeGuestIdentity(2500);
+  expect(await h.call(previewInvite, null, { code })).toEqual({ kind: 'full' });
+  expect(
+    await h.call(joinSession, null, {
+      code,
+      guestJoin: {
+        guestId: overCeiling.guestId,
+        token: overCeiling.token,
+        joinOpId: overCeiling.joinOpId,
+        targetSessionId: 'sess-cap-r3'
+      }
+    })
+  ).toEqual({ kind: 'full' });
+  expect(
+    await h.call(leaveSession, null, {
+      sessionId: 'sess-cap-r3',
+      guest: guestCredOf(overCeiling, 'sess-cap-r3'),
+      cancelJoinOpId: overCeiling.joinOpId
+    })
+  ).toEqual({
+    kind: 'rate-limited',
+    retryAfterMs: SHARED_LIMITS.rateLimitWindowMs
+  });
+  expect(
+    h.store
+      .rowsOf('sharedGuestCredentials')
+      .filter((row) => row.sessionId === 'sess-cap-r3')
+  ).toHaveLength(128);
 });

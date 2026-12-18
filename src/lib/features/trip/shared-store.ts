@@ -1509,9 +1509,21 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
           guest.preparedJoin.joinOpId !== params.joinOpId
             ? [pendingFromPrepared(guest.preparedJoin)]
             : [];
+        const preparedJoin: PreparedGuestJoin = {
+          guestId: params.guestId,
+          token: params.token,
+          joinOpId: params.joinOpId,
+          targetSessionId: params.targetSessionId,
+          ...(params.replaceGuest !== undefined
+            ? { replaceGuest: params.replaceGuest }
+            : {}),
+          ...(params.endSoloTripId !== undefined
+            ? { endSoloTripId: params.endSoloTripId }
+            : {})
+        };
         const nextGuest: GuestStorageState = {
           ...guest,
-          preparedJoin: params,
+          preparedJoin,
           pendingRevocations: mergePendingRevocations(
             guest.pendingRevocations,
             stalePrepared
@@ -1542,7 +1554,8 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
           owner: params.credential.guestId,
           session: params.session,
           confirmed: params.confirmed,
-          endSoloTripId: params.endSoloTripId,
+          endSoloTripId:
+            params.endSoloTripId ?? guest.preparedJoin.endSoloTripId ?? null,
           endSoloAt: params.endSoloAt,
           clearPendingTransition: true,
           now: params.now

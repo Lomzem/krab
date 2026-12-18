@@ -1183,3 +1183,91 @@ test('automatically reconciles an abandoned preparedJoin on reload after tab clo
   expect(activeMembers).toHaveLength(1);
   expect(activeMembers[0]?.['userId']).toBe(originalGuestId);
 });
+
+test('archives the local solo trip when an interrupted guest join with endSoloTripId recovers on reload', async ({
+  makeContext
+}) => {
+  const relay = createConvexRelay();
+  const { sessionId, code } = await seedHostSession(
+    relay,
+    HOST,
+    'sess_interrupted_solo_end',
+    { dropId: 'drop_solo_end_1', bait: 'Anchovy' }
+  );
+  const guestContext = await makeContext();
+  await relay.attachContext(guestContext, [], { blockClerk: true });
+
+  const tab1 = await openPage(guestContext, '/');
+  await waitReady(tab1);
+  await tab1.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(tab1)).toContainText('Pot 1 dropped');
+  const beforeJoinIdb = await readIdbSyncKeys(tab1);
+  expect(beforeJoinIdb.tripIds).toHaveLength(1);
+  const soloTripId = beforeJoinIdb.tripIds[0] ?? '';
+  expect(soloTripId).not.toBe('');
+
+  await tab1.goto(`/?join=${code}`);
+  await expect(joinDialog(tab1)).toBeVisible();
+  await expect(joinDialog(tab1)).toContainText('1 crew');
+  const endAndJoin = joinDialog(tab1).getByRole('button', {
+    name: 'End current trip and join'
+  });
+  await expect(endAndJoin).toBeVisible();
+
+  const heldJoin = relay.holdNextMutation('shared:joinSession');
+  await endAndJoin.click();
+  const { args } = await heldJoin.waitReached;
+  const committed = await relay.runMutation<{ readonly kind: string }>(
+    null,
+    'shared:joinSession',
+    args
+  );
+  expect(committed.kind).toBe('ok');
+  const originalGuestId = strOf(
+    (args['guestJoin'] as Record<string, unknown> | undefined)?.['guestId']
+  );
+  expect(originalGuestId).toMatch(/^guest:/);
+
+  await tab1.close();
+  heldJoin.release();
+
+  const tab2 = await openPage(guestContext, '/');
+  await waitReady(tab2);
+  await expect(crewButton(tab2)).toHaveAccessibleName('Crew 2, live', {
+    timeout: 10_000
+  });
+  await tabOf(tab2, 'Gear').click();
+  await expect(tab2.getByRole('main')).toContainText('Anchovy');
+
+  await tabOf(tab2, 'Past trips').click();
+  const archivedSoloRow = tab2.locator(`button[data-trip="${soloTripId}"]`);
+  await expect(archivedSoloRow).toBeVisible();
+  await archivedSoloRow.click();
+  await expect(tab2.getByRole('main')).toContainText('Pot 1');
+  await expect(tab2.getByRole('main')).not.toContainText('Anchovy');
+
+  await tabOf(tab2, 'Gear').click();
+  await crewButton(tab2).click();
+  await crewDialog(tab2).getByRole('button', { name: 'Leave trip' }).click();
+  await tab2
+    .getByRole('alertdialog', { name: 'Leave shared trip?' })
+    .getByRole('button', { name: 'Leave trip' })
+    .click();
+  await expect(crewButton(tab2)).toHaveCount(0);
+
+  await expect(tab2.getByRole('main')).toContainText('Nothing in the water');
+  await expect(tab2.getByRole('main')).not.toContainText('Pot 1');
+
+  const afterLeaveIdb = await readIdbSyncKeys(tab2);
+  expect(afterLeaveIdb.guest?.credential).toBeNull();
+  const activeMembers = relay
+    .rowsOf('sharedMembers')
+    .filter(
+      (row) =>
+        row['sessionId'] === sessionId &&
+        typeof row['userId'] === 'string' &&
+        row['userId'].startsWith('guest:') &&
+        row['status'] === 'active'
+    );
+  expect(activeMembers).toHaveLength(0);
+});

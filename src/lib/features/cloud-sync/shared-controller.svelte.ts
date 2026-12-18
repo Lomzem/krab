@@ -273,15 +273,34 @@ const browserTimers: SyncTimers = {
   }
 };
 
-const defaultRequestLock: SharedLockRequest = (name, task) => {
+const defaultRequestLock: SharedLockRequest = <A>(
+  name: string,
+  task: () => Promise<A>
+): Promise<A> => {
   if (
     typeof navigator !== 'undefined' &&
     'locks' in navigator &&
     typeof navigator.locks.request === 'function'
   ) {
+    let entered = false;
+    let running: Promise<A> | null = null;
     return Promise.resolve()
-      .then(() => navigator.locks.request(name, () => task()))
-      .catch(() => task());
+      .then(() =>
+        navigator.locks.request(name, () => {
+          entered = true;
+          running = task();
+          return running;
+        })
+      )
+      .catch((error: unknown) => {
+        if (running !== null) return running;
+        if (entered) {
+          return Promise.reject(
+            error instanceof Error ? error : new Error('lock-task-failed')
+          );
+        }
+        return task();
+      });
   }
   return task();
 };
@@ -1649,12 +1668,14 @@ export class SharedSessionController {
       const joinOpId = this.#uuid();
       const replaceGuest =
         existingCred !== null ? guestAuthOf(existingCred) : undefined;
+      const endSoloTripId = args.endSoloTripId ?? null;
       const prepared: PreparedGuestJoin = {
         guestId,
         token,
         joinOpId,
         targetSessionId,
-        ...(replaceGuest !== undefined ? { replaceGuest } : {})
+        ...(replaceGuest !== undefined ? { replaceGuest } : {}),
+        ...(endSoloTripId !== null ? { endSoloTripId } : {})
       };
       const prep = await resultOf(this.#deps.store.prepareGuestJoin(prepared));
       if (Result.isFailure(prep)) return { kind: 'error' };
@@ -2582,7 +2603,7 @@ export class SharedSessionController {
           credential,
           session: metaFromSnapshot(snap.success.session, head.memberCount),
           confirmed: snap.success.confirmed,
-          endSoloTripId: null,
+          endSoloTripId: prepared.endSoloTripId ?? null,
           endSoloAt: this.#now(),
           now: this.#now()
         })

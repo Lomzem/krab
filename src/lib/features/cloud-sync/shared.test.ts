@@ -36,6 +36,7 @@ import {
   type SharedLocalState,
   type SharedOp,
   type SharedSnapshotPage,
+  type SharedTripStore,
   type Trip,
   type TripBook
 } from '#lib/features/trip/index.js';
@@ -3761,4 +3762,216 @@ it('treats displaceGuestForSignIn as a strict no-op for an active Clerk account 
   expect(controller.active).toBe(true);
   expect(controller.status).toBe('live');
   disconnect();
+});
+
+it('archives endSoloTripId when an interrupted guest join recovers on boot and keeps active gear empty after leaving', async () => {
+  const timers = createFakeTimers();
+  const server = createFakeServer();
+  const host = createDevice(server, timers, 'host-solo-rec');
+  await host.controller.createSession();
+  const sessionId = host.controller.session?.sessionId ?? '';
+  const code = host.controller.session?.inviteCode ?? '';
+  await host.controller.enqueueSharedOp({
+    type: 'placeDrop',
+    dropId: 'd-solo-rec-1',
+    gearId: 'g-solo-rec-1',
+    kind: 'pot',
+    placedAt: timers.now(),
+    position: { lat: -47.1234, lon: -128.6543, accuracyM: 6 },
+    noPosition: null,
+    label: 'Crew Pot',
+    bait: 'Anchovy',
+    depthFt: 45,
+    notes: ''
+  });
+  await vi.waitFor(() => {
+    expect(host.controller.confirmed?.rev).toBe(1);
+  });
+
+  const idb = new IDBFactory();
+  const makeBook = () =>
+    tripBook({
+      idb,
+      clock: { now: timers.now, sleepUntil: () => Effect.void },
+      positions: {
+        latest: () => ({
+          lat: -47.1234,
+          lon: -128.6543,
+          accuracyM: 6,
+          at: timers.now()
+        }),
+        denied: () => false,
+        subscribe: () => () => undefined
+      },
+      stored: () => undefined
+    });
+
+  const book1 = makeBook();
+  const solo = await run(book1.placeDrop({ kind: 'pot' }).result);
+  expect((await run(book1.trips())).active?.id).toBe(solo.trip.id);
+
+  let admittedGuestId = '';
+  let resolveCommitted: (() => void) | null = null;
+  const serverCommitted = new Promise<void>((resolve) => {
+    resolveCommitted = resolve;
+  });
+  const net1 = server.createTransport();
+  const hungTransport: SharedTransport = {
+    ...net1.transport,
+    joinSession: (args) =>
+      Effect.promise(async () => {
+        const res = await run(net1.transport.joinSession(args));
+        expect(res).toMatchObject({ kind: 'ok', sessionId });
+        admittedGuestId = args.guestJoin?.guestId ?? '';
+        resolveCommitted?.();
+        return new Promise<never>(() => undefined);
+      })
+  };
+  const auth1 = createFakeAuth(null, false);
+  const ctrl1 = new SharedSessionController({
+    store: book1.shared,
+    transport: hungTransport,
+    auth: auth1.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5,
+    requestLock: (_name, task) => task()
+  });
+  const disconnect1 = ctrl1.connect();
+  void ctrl1.joinSession({
+    code,
+    targetSessionId: sessionId,
+    endSoloTripId: solo.trip.id
+  });
+  await serverCommitted;
+  expect(admittedGuestId).toMatch(/^guest:/);
+  disconnect1();
+
+  const book2 = makeBook();
+  const net2 = server.createTransport();
+  const auth2 = createFakeAuth(null, false);
+  const ctrl2 = new SharedSessionController({
+    store: book2.shared,
+    transport: net2.transport,
+    auth: auth2.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+  const disconnect2 = ctrl2.connect();
+  await vi.waitFor(() => {
+    expect(ctrl2.owner).toBe(admittedGuestId);
+    expect(ctrl2.status).toBe('live');
+    expect(ctrl2.confirmed?.drops['d-solo-rec-1']?.bait).toBe('Anchovy');
+  });
+
+  const recoveredTrips = await run(book2.trips());
+  expect(recoveredTrips.active?.id).toBe(sessionId);
+  const archivedSolo = recoveredTrips.past.find(
+    (trip) => trip.id === solo.trip.id
+  );
+  expect(archivedSolo).toBeDefined();
+  expect(archivedSolo?.endedAt).not.toBeNull();
+
+  expect(await ctrl2.leaveSession()).toMatchObject({ kind: 'ok' });
+  const afterLeave = await run(book2.trips());
+  expect(afterLeave.active).toBeNull();
+  expect(
+    afterLeave.past.find((trip) => trip.id === solo.trip.id)?.endedAt
+  ).not.toBeNull();
+
+  disconnect2();
+  host.disconnect();
+});
+
+it('does not re-run a guest join lock task when the task itself rejects inside navigator.locks.request', async () => {
+  const timers = createFakeTimers();
+  const server = createFakeServer();
+  const host = createDevice(server, timers, 'host-lock-r3');
+  await host.controller.createSession();
+  const sessionId = host.controller.session?.sessionId ?? '';
+  const code = host.controller.session?.inviteCode ?? '';
+
+  const idb = new IDBFactory();
+  const book = tripBook({
+    idb,
+    clock: { now: timers.now, sleepUntil: () => Effect.void },
+    positions: {
+      latest: () => ({
+        lat: -47.1234,
+        lon: -128.6543,
+        accuracyM: 6,
+        at: timers.now()
+      }),
+      denied: () => false,
+      subscribe: () => () => undefined
+    },
+    stored: () => undefined
+  });
+
+  let prepareCalls = 0;
+  const failingStore: SharedTripStore = {
+    ...book.shared,
+    prepareGuestJoin: () => {
+      prepareCalls += 1;
+      return Effect.die(new Error('lock-body-defect'));
+    }
+  };
+  const net = server.createTransport();
+  const authHandle = createFakeAuth(null, false);
+  const controller = new SharedSessionController({
+    store: failingStore,
+    transport: net.transport,
+    auth: authHandle.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+
+  vi.stubGlobal('navigator', {
+    locks: {
+      request: (_name: string, callback: () => Promise<unknown>) =>
+        Promise.resolve().then(() => callback())
+    }
+  });
+  const disconnect = controller.connect();
+  await expect(controller.joinSession({ code, targetSessionId: sessionId }))
+    .rejects.toThrow('lock-body-defect')
+    .finally(() => {
+      disconnect();
+      vi.unstubAllGlobals();
+    });
+  expect(prepareCalls).toBe(1);
+
+  let fallbackCalls = 0;
+  const fallbackStore: SharedTripStore = {
+    ...book.shared,
+    prepareGuestJoin: (params) => {
+      fallbackCalls += 1;
+      return book.shared.prepareGuestJoin(params);
+    }
+  };
+  const fallbackController = new SharedSessionController({
+    store: fallbackStore,
+    transport: net.transport,
+    auth: authHandle.auth,
+    timers: timers.timers,
+    now: timers.now,
+    random: () => 0.5
+  });
+  vi.stubGlobal('navigator', {
+    locks: {
+      request: () => Promise.reject(new Error('locks-unavailable'))
+    }
+  });
+  const disconnectFallback = fallbackController.connect();
+  const joined = await fallbackController
+    .joinSession({ code, targetSessionId: sessionId })
+    .finally(() => {
+      disconnectFallback();
+      vi.unstubAllGlobals();
+    });
+  expect(joined).toMatchObject({ kind: 'ok', sessionId });
+  expect(fallbackCalls).toBe(1);
+  host.disconnect();
 });
