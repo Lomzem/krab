@@ -62,7 +62,8 @@
     onopen: (
       dropId: string,
       returnFocus: () => HTMLElement | null,
-      from: 'list' | 'map'
+      from: 'list' | 'map',
+      tripId: string
     ) => void;
     ondelete: (tripId: string) => Promise<boolean>;
     onretry: () => Promise<void>;
@@ -238,10 +239,12 @@
         drop={row.drop}
         state={rowState(row)}
         onopen={(opener) => {
+          if (!trip) return;
           onopen(
             row.drop.id,
             () => (opener.isConnected ? opener : null),
-            'list'
+            'list',
+            trip.id
           );
         }}
       >
@@ -337,7 +340,8 @@
                   dropId: string,
                   returnFocus: () => HTMLElement | null
                 ) => {
-                  onopen(dropId, returnFocus, 'map');
+                  if (!trip) return;
+                  onopen(dropId, returnFocus, 'map', trip.id);
                 }}
               />
             </div>

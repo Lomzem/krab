@@ -3,12 +3,20 @@ import { SharedSessionEnded } from './failures';
 import { gearName } from './rules';
 import {
   archiveTripIdFor,
+  isGuestArchiveTripId,
+  isGuestOwner,
   isProvisionalArchiveFor,
-  sharedProvisionalArchiveTripId
+  sharedProvisionalArchiveTripId,
+  type GuestCredential,
+  type GuestStorageState,
+  type GuestSummary,
+  type PendingGuestRevocation,
+  type PreparedGuestJoin
 } from './shared-projection';
 import {
   applySharedOp,
   entityKeysOf,
+  replaySharedState,
   stripSharedArchiveTrip
 } from './shared-reducer';
 import {
@@ -99,9 +107,51 @@ export type FinalizeSessionParams = {
   readonly membershipGen?: number;
 };
 
+export type CommitGuestJoinParams = {
+  readonly credential: GuestCredential;
+  readonly session: SharedSessionMeta;
+  readonly confirmed: SharedConfirmedState;
+  readonly endSoloTripId?: string | null;
+  readonly endSoloAt?: number;
+  readonly now?: number;
+};
+
+export type PrepareGuestJoinOutcome =
+  | { readonly kind: 'ok'; readonly guest: GuestStorageState }
+  | {
+      readonly kind: 'blocked';
+      readonly reason: 'account-owned' | 'foreign-session';
+    };
+
+export type CommitGuestJoinOutcome =
+  | {
+      readonly kind: 'ok';
+      readonly shared: SharedLocalState;
+      readonly guest: GuestStorageState;
+      readonly displacedSessionId: string | null;
+      readonly displacedArchivedTripId: string | null;
+      readonly displacedUnsentCount: number;
+    }
+  | {
+      readonly kind: 'aborted';
+      readonly shared: SharedLocalState;
+      readonly guest: GuestStorageState;
+    };
+
+export type DisplaceGuestOutcome = {
+  readonly shared: SharedLocalState;
+  readonly guest: GuestStorageState;
+  readonly archivedTripId: string | null;
+  readonly displacedGuestId: string | null;
+  readonly displacedSessionId: string | null;
+};
+
 export type SharedTripStore = {
   read: () => Effect.Effect<SharedLocalState, StorageFailed>;
   subscribe: (listener: (state: SharedLocalState) => void) => () => void;
+  readGuest: () => Effect.Effect<GuestStorageState, StorageFailed>;
+  peekGuestSummary: () => Effect.Effect<GuestSummary, StorageFailed>;
+  subscribeGuest: (listener: (state: GuestStorageState) => void) => () => void;
   setOwner: (owner: string | null) => Effect.Effect<void, StorageFailed>;
   setPendingTransition: (
     intent: SharedTransitionIntent | null
@@ -109,6 +159,28 @@ export type SharedTripStore = {
   installSnapshot: (
     params: InstallSnapshotParams
   ) => Effect.Effect<SharedLocalState, StorageFailed>;
+  prepareGuestJoin: (
+    params: PreparedGuestJoin
+  ) => Effect.Effect<PrepareGuestJoinOutcome, StorageFailed>;
+  commitGuestJoin: (
+    params: CommitGuestJoinParams
+  ) => Effect.Effect<CommitGuestJoinOutcome, StorageFailed>;
+  clearPreparedGuestJoin: (params?: {
+    readonly joinOpId?: string;
+    readonly enqueueRevocation?: boolean;
+  }) => Effect.Effect<GuestStorageState, StorageFailed>;
+  enqueuePendingRevocations: (
+    entries: readonly PendingGuestRevocation[]
+  ) => Effect.Effect<GuestStorageState, StorageFailed>;
+  settlePendingRevocation: (params: {
+    readonly guestId: string;
+    readonly sessionId: string;
+    readonly token: string;
+  }) => Effect.Effect<GuestStorageState, StorageFailed>;
+  displaceGuestForSignIn: (params: {
+    readonly userId: string;
+    readonly now: number;
+  }) => Effect.Effect<DisplaceGuestOutcome, StorageFailed>;
   enqueueOp: (
     params: EnqueueSharedOpParams
   ) => Effect.Effect<SharedLocalState, SharedSessionEnded | StorageFailed>;
@@ -155,6 +227,9 @@ export type SharedTripStore = {
   ) => Effect.Effect<SharedLocalState, StorageFailed>;
   dismissRecovery: (
     owner: string,
+    recoveryId?: string
+  ) => Effect.Effect<SharedLocalState, StorageFailed>;
+  dismissGuestRecovery: (
     recoveryId?: string
   ) => Effect.Effect<SharedLocalState, StorageFailed>;
   clearActiveForSignOut: (params: {
@@ -549,6 +624,90 @@ const findFailedMark = (
   return null;
 };
 
+const withGuestOwner = (
+  owners: readonly string[],
+  owner: string | null | undefined
+): readonly string[] => {
+  if (!isGuestOwner(owner) || owners.includes(owner)) return owners;
+  return [...owners, owner];
+};
+
+const revocationKey = (entry: {
+  readonly guestId: string;
+  readonly sessionId: string;
+  readonly token: string;
+}): string => `${entry.guestId}|${entry.sessionId}|${entry.token}`;
+
+const mergePendingRevocations = (
+  existing: readonly PendingGuestRevocation[],
+  incoming: readonly PendingGuestRevocation[]
+): readonly PendingGuestRevocation[] => {
+  if (incoming.length === 0) return existing;
+  const merged = [...existing];
+  const indexByKey = new Map(
+    merged.map((entry, idx) => [revocationKey(entry), idx])
+  );
+  for (const item of incoming) {
+    const key = revocationKey(item);
+    const at = indexByKey.get(key);
+    if (at === undefined) {
+      indexByKey.set(key, merged.length);
+      merged.push(item);
+      continue;
+    }
+    const prev = merged.at(at);
+    if (!prev) continue;
+    const joinOpId = prev.joinOpId ?? item.joinOpId;
+    merged[at] = {
+      guestId: prev.guestId,
+      sessionId: prev.sessionId,
+      membershipGen: 1,
+      token: prev.token,
+      ...(joinOpId !== undefined ? { joinOpId } : {}),
+      admitted: prev.admitted && item.admitted
+    };
+  }
+  return merged;
+};
+
+const pendingFromPrepared = (
+  prepared: PreparedGuestJoin
+): PendingGuestRevocation => ({
+  guestId: prepared.guestId,
+  sessionId: prepared.targetSessionId,
+  membershipGen: 1,
+  token: prepared.token,
+  joinOpId: prepared.joinOpId,
+  admitted: false
+});
+
+const ackedOutboxOf = (
+  outbox: readonly SharedOutboxOp[],
+  owner: string,
+  sessionId: string,
+  confirmedRev: number
+): readonly SharedOutboxOp[] =>
+  outbox
+    .filter(
+      (entry) =>
+        entry.owner === owner &&
+        entry.sessionId === sessionId &&
+        entry.ackedRev !== undefined &&
+        entry.ackedRev > confirmedRev &&
+        entry.supersededAtRev === undefined
+    )
+    .toSorted((a, b) => (a.ackedRev ?? 0) - (b.ackedRev ?? 0));
+
+const synthesizeArchiveConfirmed = (
+  confirmed: SharedConfirmedState,
+  outbox: readonly SharedOutboxOp[],
+  owner: string,
+  sessionId: string
+): SharedConfirmedState => {
+  const acked = ackedOutboxOf(outbox, owner, sessionId, confirmed.rev);
+  return acked.length > 0 ? replaySharedState(confirmed, acked) : confirmed;
+};
+
 const isUnsent = (entry: SharedOutboxOp): boolean =>
   entry.ackedRev === undefined && entry.supersededAtRev === undefined;
 
@@ -673,7 +832,8 @@ const clearProvisionalArchives = (
   for (const id of ids) {
     if (tripIds.has(id)) remove.push(id);
     nextOwned = withoutOwnerValue(nextOwned, owner, id);
-    if (sync.owner !== owner) continue;
+    if (sync.owner !== owner || isGuestOwner(owner) || isGuestArchiveTripId(id))
+      continue;
     const curSync = nextSync ?? sync;
     if (id in curSync.revisions) {
       nextSync = queue(curSync, [id], true);
@@ -693,11 +853,17 @@ const displacedSessionForInstall = (
   readonly conflicts: readonly SharedConflict[];
   readonly recovery: readonly SharedRecoveryItem[];
   readonly ownedArchives: Readonly<Record<string, readonly string[]>>;
+  readonly displacedSessionId: string | null;
+  readonly displacedArchivedTripId: string | null;
+  readonly displacedGuestOwner: string | null;
 } => {
   let ownedArchives = shared.ownedArchives;
   const put: Trip[] = [];
   let conflicts = shared.conflicts;
   let recovery: SharedRecoveryItem[] = [];
+  let displacedSessionId: string | null = null;
+  let displacedArchivedTripId: string | null = null;
+  let displacedGuestOwner: string | null = null;
 
   const priorOwner = shared.owner;
   const priorSession = shared.session;
@@ -709,9 +875,22 @@ const displacedSessionForInstall = (
 
   if (displaced) {
     const priorSessionId = priorSession.sessionId;
+    displacedSessionId = priorSessionId;
+    if (isGuestOwner(priorOwner)) displacedGuestOwner = priorOwner;
+    const isGuestSwitch =
+      isGuestOwner(priorOwner) && isGuestOwner(params.owner);
     const reason: SharedRecoveryReason =
-      priorOwner !== params.owner ? 'signed-out' : 'left';
+      priorOwner !== params.owner && !isGuestSwitch ? 'signed-out' : 'left';
     const now = params.now ?? params.endSoloAt ?? params.session.startedAt;
+    const synthesized =
+      shared.confirmed !== null
+        ? synthesizeArchiveConfirmed(
+            shared.confirmed,
+            shared.outbox,
+            priorOwner,
+            priorSessionId
+          )
+        : null;
     const unsent = shared.outbox.filter(
       (entry) =>
         entry.owner === priorOwner &&
@@ -723,11 +902,11 @@ const displacedSessionForInstall = (
     );
     recovery = [
       ...unresolved.map((item) =>
-        conflictRecovery(item, reason, now, shared.confirmed)
+        conflictRecovery(item, reason, now, synthesized)
       ),
       ...unsent
         .map((entry) => recoveryFromEntry(entry, reason, now))
-        .map(withDropName(shared.confirmed))
+        .map(withDropName(synthesized))
     ];
     conflicts = shared.conflicts.filter(
       (item) => item.owner !== priorOwner || item.sessionId !== priorSessionId
@@ -735,15 +914,16 @@ const displacedSessionForInstall = (
     const alreadyArchived = (shared.archivedByOwner[priorOwner] ?? []).includes(
       priorSessionId
     );
-    if (shared.confirmed !== null && !alreadyArchived) {
+    if (synthesized !== null && !alreadyArchived) {
       const tripId = sharedProvisionalArchiveTripId(
         priorSessionId,
         priorOwner,
         priorSession.membershipGen
       );
-      const archiveTrip = stripSharedArchiveTrip(shared.confirmed, tripId, now);
+      const archiveTrip = stripSharedArchiveTrip(synthesized, tripId, now);
       if (archiveTrip.drops.length > 0) {
         put.push(archiveTrip);
+        displacedArchivedTripId = tripId;
         ownedArchives = withOwnerList(ownedArchives, priorOwner, tripId);
       }
     }
@@ -753,7 +933,10 @@ const displacedSessionForInstall = (
     put,
     conflicts,
     recovery,
-    ownedArchives
+    ownedArchives,
+    displacedSessionId,
+    displacedArchivedTripId,
+    displacedGuestOwner
   };
 };
 
@@ -963,9 +1146,317 @@ const sweepRemainingOutbox = (
   return null;
 };
 
+const prepareGuestJoinBlocker = (
+  sync: SyncState,
+  shared: SharedLocalState,
+  params: PreparedGuestJoin
+): 'account-owned' | 'foreign-session' | null => {
+  if (sync.owner !== null) return 'account-owned';
+  if (shared.session === null || shared.owner === null) return null;
+  if (!isGuestOwner(shared.owner)) return 'foreign-session';
+  if (shared.session.endedAt !== null) return null;
+  const replacing = params.replaceGuest;
+  if (
+    replacing !== undefined &&
+    replacing.memberId === shared.owner &&
+    replacing.sessionId === shared.session.sessionId
+  ) {
+    return null;
+  }
+  return 'foreign-session';
+};
+
+const revocationsForDisplacement = (
+  guest: GuestStorageState
+): PendingGuestRevocation[] => {
+  const entries: PendingGuestRevocation[] = [];
+  if (guest.credential !== null) {
+    entries.push({
+      guestId: guest.credential.guestId,
+      sessionId: guest.credential.sessionId,
+      membershipGen: 1,
+      token: guest.credential.token,
+      joinOpId: guest.credential.joinOpId,
+      admitted: true
+    });
+  }
+  if (guest.preparedJoin !== null) {
+    entries.push(pendingFromPrepared(guest.preparedJoin));
+    const rep = guest.preparedJoin.replaceGuest;
+    if (rep !== undefined) {
+      entries.push({
+        guestId: rep.memberId,
+        sessionId: rep.sessionId,
+        membershipGen: 1,
+        token: rep.token,
+        admitted: true
+      });
+    }
+  }
+  return entries;
+};
+
+const syncOwnedByAccount = (sync: SyncState, userId: string): SyncState => {
+  const pending = Object.fromEntries(
+    Object.entries(sync.pending).filter(
+      ([tripId]) => !isGuestArchiveTripId(tripId)
+    )
+  );
+  if (sync.owner === userId) {
+    return Object.keys(pending).length === Object.keys(sync.pending).length
+      ? sync
+      : { ...sync, pending };
+  }
+  return {
+    ...sync,
+    owner: userId,
+    cursor: 0,
+    revisions: {},
+    pending
+  };
+};
+
+const buildInstallCommit = (
+  trips: readonly Trip[],
+  sync: SyncState,
+  shared: SharedLocalState,
+  guest: GuestStorageState,
+  params: InstallSnapshotParams
+) => {
+  const solo = soloSyncForInstall(trips, sync, params);
+  const displaced = displacedSessionForInstall(shared, params);
+  const targetFinalized = (shared.archivedByOwner[params.owner] ?? []).includes(
+    params.session.sessionId
+  );
+  const cleared =
+    params.session.endedAt === null && !targetFinalized
+      ? clearProvisionalArchives(
+          trips,
+          solo.nextSync ?? sync,
+          displaced.ownedArchives,
+          params.session.sessionId,
+          params.owner
+        )
+      : {
+          remove: [],
+          ownedArchives: displaced.ownedArchives,
+          nextSync: undefined,
+          notifyQueued: false
+        };
+  const put = [...solo.put, ...displaced.put];
+  const remove = [...new Set([...solo.remove, ...cleared.remove])];
+  const nextSync =
+    cleared.nextSync ??
+    solo.nextSync ??
+    (put.length > 0 || remove.length > 0 ? sync : undefined);
+  const preserved = preservedOutbox(
+    shared,
+    params.owner,
+    params.session,
+    params.confirmed
+  );
+  const gen = params.session.membershipGen;
+  const stale = preserved.filter((entry) => isStaleGen(entry, gen));
+  const quarantined = stale.map((entry) =>
+    withDropName(params.confirmed)(
+      recoveryFromEntry(
+        entry,
+        'rejected',
+        params.now ?? entry.createdAt,
+        'stale-membership'
+      )
+    )
+  );
+  const nextShared: SharedLocalState = {
+    ...shared,
+    owner: params.owner,
+    session: params.session,
+    confirmed: params.confirmed,
+    outbox: preserved.filter((entry) => !isStaleGen(entry, gen)),
+    pendingTransition: nextTransition(shared, params),
+    conflicts: displaced.conflicts,
+    recovery: appendUniqueRecovery(shared.recovery, [
+      ...displaced.recovery,
+      ...quarantined
+    ]),
+    ownedArchives: cleared.ownedArchives
+  };
+  let nextOwners = withGuestOwner(
+    guest.guestOwners,
+    displaced.displacedGuestOwner
+  );
+  nextOwners = withGuestOwner(nextOwners, params.owner);
+  const nextGuest =
+    nextOwners !== guest.guestOwners
+      ? { ...guest, guestOwners: nextOwners }
+      : guest;
+  return {
+    put,
+    remove,
+    nextSync,
+    nextShared,
+    nextGuest,
+    notifyQueued: solo.notifyQueued || cleared.notifyQueued,
+    displaced
+  };
+};
+
+const displaceActiveGuestSlot = (
+  trips: readonly Trip[],
+  sync: SyncState,
+  shared: SharedLocalState,
+  now: number
+): {
+  readonly put: Trip[];
+  readonly remove: string[];
+  readonly nextShared: SharedLocalState;
+  readonly archivedTripId: string | null;
+  readonly displacedGuestId: string | null;
+  readonly displacedSessionId: string | null;
+} => {
+  const priorOwner = isGuestOwner(shared.owner) ? shared.owner : null;
+  const priorSession = priorOwner !== null ? shared.session : null;
+  if (priorOwner === null || priorSession === null) {
+    const clearOwner = priorOwner !== null;
+    const clearIntent = isGuestOwner(shared.pendingTransition?.owner);
+    if (!clearOwner && !clearIntent) {
+      return {
+        put: [],
+        remove: [],
+        nextShared: shared,
+        archivedTripId: null,
+        displacedGuestId: priorOwner,
+        displacedSessionId: null
+      };
+    }
+    return {
+      put: [],
+      remove: [],
+      nextShared: {
+        ...shared,
+        ...(clearOwner ? { owner: null } : {}),
+        ...(clearIntent ? { pendingTransition: null } : {})
+      },
+      archivedTripId: null,
+      displacedGuestId: priorOwner,
+      displacedSessionId: null
+    };
+  }
+
+  const priorSessionId = priorSession.sessionId;
+  const synthesized =
+    shared.confirmed !== null
+      ? synthesizeArchiveConfirmed(
+          shared.confirmed,
+          shared.outbox,
+          priorOwner,
+          priorSessionId
+        )
+      : null;
+  const isFinal =
+    priorSession.endedAt !== null ||
+    (synthesized !== null && synthesized.endedAt !== null);
+  const alreadyArchived = (shared.archivedByOwner[priorOwner] ?? []).includes(
+    priorSessionId
+  );
+  const targetTripId = isFinal
+    ? archiveTripIdFor(priorSessionId, priorOwner)
+    : sharedProvisionalArchiveTripId(
+        priorSessionId,
+        priorOwner,
+        priorSession.membershipGen
+      );
+  const cleared = isFinal
+    ? clearProvisionalArchives(
+        trips,
+        sync,
+        shared.ownedArchives,
+        priorSessionId,
+        priorOwner
+      )
+    : { remove: [], ownedArchives: shared.ownedArchives };
+
+  const put: Trip[] = [];
+  let archivedTripId: string | null = null;
+  let ownedArchives = cleared.ownedArchives;
+  let archivedByOwner = shared.archivedByOwner;
+
+  if (synthesized !== null && !alreadyArchived) {
+    const endedAt = isFinal
+      ? (synthesized.endedAt ?? priorSession.endedAt ?? now)
+      : now;
+    const archiveTrip = stripSharedArchiveTrip(
+      synthesized,
+      targetTripId,
+      endedAt
+    );
+    if (isFinal) {
+      archivedByOwner = withOwnerList(
+        archivedByOwner,
+        priorOwner,
+        priorSessionId
+      );
+    }
+    if (archiveTrip.drops.length > 0) {
+      put.push(archiveTrip);
+      archivedTripId = targetTripId;
+      ownedArchives = withOwnerList(ownedArchives, priorOwner, targetTripId);
+    }
+  }
+
+  const unsent = shared.outbox.filter(
+    (entry) =>
+      entry.owner === priorOwner &&
+      entry.sessionId === priorSessionId &&
+      isUnsent(entry)
+  );
+  const unresolved = shared.conflicts.filter(
+    (item) => item.owner === priorOwner && item.sessionId === priorSessionId
+  );
+  const addedRecovery = [
+    ...unresolved.map((item) =>
+      conflictRecovery(item, 'signed-out', now, synthesized)
+    ),
+    ...unsent
+      .map((entry) => recoveryFromEntry(entry, 'signed-out', now))
+      .map(withDropName(synthesized))
+  ];
+  const nextShared: SharedLocalState = {
+    ...shared,
+    owner: null,
+    session: null,
+    confirmed: null,
+    outbox: shared.outbox.filter(
+      (entry) =>
+        entry.owner !== priorOwner || entry.sessionId !== priorSessionId
+    ),
+    pendingTransition: isGuestOwner(shared.pendingTransition?.owner)
+      ? null
+      : shared.pendingTransition,
+    conflicts: shared.conflicts.filter(
+      (item) => item.owner !== priorOwner || item.sessionId !== priorSessionId
+    ),
+    recovery: appendUniqueRecovery(shared.recovery, addedRecovery),
+    archivedByOwner,
+    ownedArchives
+  };
+
+  return {
+    put,
+    remove: cleared.remove,
+    nextShared,
+    archivedTripId,
+    displacedGuestId: priorOwner,
+    displacedSessionId: priorSessionId
+  };
+};
+
 export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
   read: () => storage.read((_trips, _sync, shared) => shared),
   subscribe: (listener) => storage.subscribeShared(listener),
+  readGuest: () => storage.readGuest(),
+  peekGuestSummary: () => storage.peekGuestSummary(),
+  subscribeGuest: (listener) => storage.subscribeGuest(listener),
   setOwner: (owner) => storage.setOwner(owner),
   setPendingTransition: (intent) =>
     storage.readModifyWrite((_trips, _sync, shared) => {
@@ -978,7 +1469,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
       });
     }),
   installSnapshot: (params) =>
-    storage.readModifyWrite((trips, sync, shared) => {
+    storage.readModifyWrite((trips, sync, shared, _activeOwner, guest) => {
       if (isRollback(shared, params)) {
         const kept: SharedLocalState = {
           ...shared,
@@ -991,71 +1482,221 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
           result: kept
         });
       }
-      const solo = soloSyncForInstall(trips, sync, params);
-      const displaced = displacedSessionForInstall(shared, params);
-      const targetFinalized = (
-        shared.archivedByOwner[params.owner] ?? []
-      ).includes(params.session.sessionId);
-      const cleared =
-        params.session.endedAt === null && !targetFinalized
-          ? clearProvisionalArchives(
-              trips,
-              solo.nextSync ?? sync,
-              displaced.ownedArchives,
-              params.session.sessionId,
-              params.owner
-            )
-          : {
-              remove: [],
-              ownedArchives: displaced.ownedArchives,
-              nextSync: undefined,
-              notifyQueued: false
-            };
-      const put = [...solo.put, ...displaced.put];
-      const remove = [...new Set([...solo.remove, ...cleared.remove])];
-      const nextSync =
-        cleared.nextSync ??
-        solo.nextSync ??
-        (put.length > 0 || remove.length > 0 ? sync : undefined);
-      const preserved = preservedOutbox(
-        shared,
-        params.owner,
-        params.session,
-        params.confirmed
-      );
-      const gen = params.session.membershipGen;
-      const stale = preserved.filter((entry) => isStaleGen(entry, gen));
-      const quarantined = stale.map((entry) =>
-        withDropName(params.confirmed)(
-          recoveryFromEntry(
-            entry,
-            'rejected',
-            params.now ?? entry.createdAt,
-            'stale-membership'
+      const built = buildInstallCommit(trips, sync, shared, guest, params);
+      return Result.succeed({
+        put: built.put,
+        remove: built.remove,
+        ...(built.nextSync !== undefined ? { sync: built.nextSync } : {}),
+        shared: built.nextShared,
+        ...(built.nextGuest !== guest ? { guest: built.nextGuest } : {}),
+        notifyQueued: built.notifyQueued,
+        result: built.nextShared
+      });
+    }),
+  prepareGuestJoin: (params) =>
+    storage.readModifyWrite<PrepareGuestJoinOutcome>(
+      (_trips, sync, shared, _activeOwner, guest) => {
+        const blocker = prepareGuestJoinBlocker(sync, shared, params);
+        if (blocker !== null) {
+          return Result.succeed({
+            put: [],
+            remove: [],
+            result: { kind: 'blocked' as const, reason: blocker }
+          });
+        }
+        const stalePrepared =
+          guest.preparedJoin !== null &&
+          guest.preparedJoin.joinOpId !== params.joinOpId
+            ? [pendingFromPrepared(guest.preparedJoin)]
+            : [];
+        const preparedJoin: PreparedGuestJoin = {
+          guestId: params.guestId,
+          token: params.token,
+          joinOpId: params.joinOpId,
+          targetSessionId: params.targetSessionId,
+          ...(params.replaceGuest !== undefined
+            ? { replaceGuest: params.replaceGuest }
+            : {}),
+          ...(params.endSoloTripId !== undefined
+            ? { endSoloTripId: params.endSoloTripId }
+            : {})
+        };
+        const nextGuest: GuestStorageState = {
+          ...guest,
+          preparedJoin,
+          pendingRevocations: mergePendingRevocations(
+            guest.pendingRevocations,
+            stalePrepared
           )
+        };
+        return Result.succeed({
+          put: [],
+          remove: [],
+          guest: nextGuest,
+          result: { kind: 'ok' as const, guest: nextGuest }
+        });
+      }
+    ),
+  commitGuestJoin: (params) =>
+    storage.readModifyWrite<CommitGuestJoinOutcome>(
+      (trips, sync, shared, _activeOwner, guest) => {
+        if (
+          sync.owner !== null ||
+          guest.preparedJoin?.joinOpId !== params.credential.joinOpId
+        ) {
+          return Result.succeed({
+            put: [],
+            remove: [],
+            result: { kind: 'aborted' as const, shared, guest }
+          });
+        }
+        const built = buildInstallCommit(trips, sync, shared, guest, {
+          owner: params.credential.guestId,
+          session: params.session,
+          confirmed: params.confirmed,
+          endSoloTripId:
+            params.endSoloTripId ?? guest.preparedJoin.endSoloTripId ?? null,
+          endSoloAt: params.endSoloAt,
+          clearPendingTransition: true,
+          now: params.now
+        });
+        const nextGuest: GuestStorageState = {
+          ...built.nextGuest,
+          credential: params.credential,
+          preparedJoin: null,
+          guestOwners: withGuestOwner(
+            built.nextGuest.guestOwners,
+            params.credential.guestId
+          )
+        };
+        return Result.succeed({
+          put: built.put,
+          remove: built.remove,
+          ...(built.nextSync !== undefined ? { sync: built.nextSync } : {}),
+          shared: built.nextShared,
+          guest: nextGuest,
+          notifyQueued: built.notifyQueued,
+          result: {
+            kind: 'ok' as const,
+            shared: built.nextShared,
+            guest: nextGuest,
+            displacedSessionId: built.displaced.displacedSessionId,
+            displacedArchivedTripId: built.displaced.displacedArchivedTripId,
+            displacedUnsentCount: built.displaced.recovery.length
+          }
+        });
+      }
+    ),
+  clearPreparedGuestJoin: (params) =>
+    storage.readModifyWrite((_trips, _sync, _shared, _activeOwner, guest) => {
+      const prepared = guest.preparedJoin;
+      if (
+        prepared === null ||
+        (params?.joinOpId !== undefined &&
+          prepared.joinOpId !== params.joinOpId)
+      ) {
+        return Result.succeed({ put: [], remove: [], result: guest });
+      }
+      const incoming =
+        params?.enqueueRevocation === true
+          ? [pendingFromPrepared(prepared)]
+          : [];
+      const nextGuest: GuestStorageState = {
+        ...guest,
+        preparedJoin: null,
+        pendingRevocations: mergePendingRevocations(
+          guest.pendingRevocations,
+          incoming
         )
-      );
-      const next: SharedLocalState = {
-        ...shared,
-        owner: params.owner,
-        session: params.session,
-        confirmed: params.confirmed,
-        outbox: preserved.filter((entry) => !isStaleGen(entry, gen)),
-        pendingTransition: nextTransition(shared, params),
-        conflicts: displaced.conflicts,
-        recovery: appendUniqueRecovery(shared.recovery, [
-          ...displaced.recovery,
-          ...quarantined
-        ]),
-        ownedArchives: cleared.ownedArchives
       };
       return Result.succeed({
-        put,
-        remove,
-        ...(nextSync !== undefined ? { sync: nextSync } : {}),
-        shared: next,
-        notifyQueued: solo.notifyQueued || cleared.notifyQueued,
-        result: next
+        put: [],
+        remove: [],
+        guest: nextGuest,
+        result: nextGuest
+      });
+    }),
+  enqueuePendingRevocations: (entries) =>
+    storage.readModifyWrite((_trips, _sync, _shared, _activeOwner, guest) => {
+      const nextList = mergePendingRevocations(
+        guest.pendingRevocations,
+        entries
+      );
+      if (nextList === guest.pendingRevocations) {
+        return Result.succeed({ put: [], remove: [], result: guest });
+      }
+      const nextGuest: GuestStorageState = {
+        ...guest,
+        pendingRevocations: nextList
+      };
+      return Result.succeed({
+        put: [],
+        remove: [],
+        guest: nextGuest,
+        result: nextGuest
+      });
+    }),
+  settlePendingRevocation: ({ guestId, sessionId, token }) =>
+    storage.readModifyWrite((_trips, _sync, _shared, _activeOwner, guest) => {
+      const targetKey = revocationKey({ guestId, sessionId, token });
+      const nextList = guest.pendingRevocations.filter(
+        (entry) => revocationKey(entry) !== targetKey
+      );
+      if (nextList.length === guest.pendingRevocations.length) {
+        return Result.succeed({ put: [], remove: [], result: guest });
+      }
+      const nextGuest: GuestStorageState = {
+        ...guest,
+        pendingRevocations: nextList
+      };
+      return Result.succeed({
+        put: [],
+        remove: [],
+        guest: nextGuest,
+        result: nextGuest
+      });
+    }),
+  displaceGuestForSignIn: ({ userId, now }) =>
+    storage.readModifyWrite((trips, sync, shared, _activeOwner, guest) => {
+      const displaced = displaceActiveGuestSlot(trips, sync, shared, now);
+      const revocations = mergePendingRevocations(
+        guest.pendingRevocations,
+        revocationsForDisplacement(guest)
+      );
+      let guestOwners = withGuestOwner(
+        guest.guestOwners,
+        displaced.displacedGuestId
+      );
+      guestOwners = withGuestOwner(guestOwners, guest.credential?.guestId);
+      const nextGuest: GuestStorageState = {
+        credential: null,
+        preparedJoin: null,
+        pendingRevocations: revocations,
+        guestOwners
+      };
+      const nextSync = syncOwnedByAccount(sync, userId);
+      const guestChanged =
+        guest.credential !== null ||
+        guest.preparedJoin !== null ||
+        revocations !== guest.pendingRevocations ||
+        guestOwners !== guest.guestOwners;
+      return Result.succeed({
+        put: displaced.put,
+        remove: displaced.remove,
+        sync: nextSync,
+        ...(displaced.nextShared !== shared
+          ? { shared: displaced.nextShared }
+          : {}),
+        ...(guestChanged ? { guest: nextGuest } : {}),
+        result: {
+          shared: displaced.nextShared,
+          guest: nextGuest,
+          archivedTripId: displaced.archivedTripId,
+          displacedGuestId:
+            displaced.displacedGuestId ?? guest.credential?.guestId ?? null,
+          displacedSessionId:
+            displaced.displacedSessionId ?? guest.credential?.sessionId ?? null
+        }
       });
     }),
   enqueueOp: (params) =>
@@ -1254,15 +1895,24 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
       });
     }),
   finalizeSession: (params) =>
-    storage.readModifyWrite((trips, sync, shared) => {
+    storage.readModifyWrite((trips, sync, shared, _activeOwner, guest) => {
       const activeSession =
         shared.owner === params.owner &&
         shared.session?.sessionId === params.sessionId
           ? shared.session
           : null;
       const matchesActive = activeSession !== null;
-      const sourceConfirmed =
+      const rawConfirmed =
         params.confirmed ?? (matchesActive ? shared.confirmed : null);
+      const sourceConfirmed =
+        rawConfirmed !== null
+          ? synthesizeArchiveConfirmed(
+              rawConfirmed,
+              shared.outbox,
+              params.owner,
+              params.sessionId
+            )
+          : null;
       const alreadyArchived = (
         shared.archivedByOwner[params.owner] ?? []
       ).includes(params.sessionId);
@@ -1328,7 +1978,11 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
             params.owner,
             targetTripId
           );
-          if (sync.owner === params.owner) {
+          if (
+            sync.owner === params.owner &&
+            !isGuestOwner(params.owner) &&
+            !isGuestArchiveTripId(targetTripId)
+          ) {
             nextSync = queue(nextSync ?? sync, [targetTripId], false);
             notifyQueued = true;
           }
@@ -1365,8 +2019,10 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
           ? null
           : shared.pendingTransition;
 
+      const isGuest = isGuestOwner(params.owner);
       const next: SharedLocalState = {
         ...shared,
+        ...(matchesActive && isGuest ? { owner: null } : {}),
         session: matchesActive ? null : shared.session,
         confirmed: matchesActive ? null : shared.confirmed,
         outbox: matchesActive
@@ -1385,11 +2041,27 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         archivedByOwner,
         ownedArchives
       };
+      const dropCred =
+        isGuest &&
+        guest.credential?.guestId === params.owner &&
+        guest.credential.sessionId === params.sessionId;
+      const nextGuestOwners = isGuest
+        ? withGuestOwner(guest.guestOwners, params.owner)
+        : guest.guestOwners;
+      const nextGuest: GuestStorageState | undefined =
+        dropCred || nextGuestOwners !== guest.guestOwners
+          ? {
+              ...guest,
+              ...(dropCred ? { credential: null } : {}),
+              guestOwners: nextGuestOwners
+            }
+          : undefined;
       return Result.succeed({
         put,
         remove,
         ...(nextSync !== undefined ? { sync: nextSync } : {}),
         shared: next,
+        ...(nextGuest !== undefined ? { guest: nextGuest } : {}),
         notifyQueued,
         result: { state: next, archivedTripId }
       });
@@ -1448,6 +2120,24 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
             ? item.owner !== owner
             : !(item.owner === owner && item.id === recoveryId)
         )
+      };
+      return Result.succeed({
+        put: [],
+        remove: [],
+        shared: next,
+        result: next
+      });
+    }),
+  dismissGuestRecovery: (recoveryId) =>
+    storage.readModifyWrite((_trips, _sync, shared, _activeOwner, guest) => {
+      const owners = new Set(guest.guestOwners);
+      if (guest.credential !== null) owners.add(guest.credential.guestId);
+      const next: SharedLocalState = {
+        ...shared,
+        recovery: shared.recovery.filter((item) => {
+          if (!owners.has(item.owner)) return true;
+          return recoveryId !== undefined && item.id !== recoveryId;
+        })
       };
       return Result.succeed({
         put: [],

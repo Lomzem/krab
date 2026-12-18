@@ -3,6 +3,7 @@ import {
   dayOf,
   findDrop,
   gearName,
+  isGuestArchiveTripId,
   isInWater,
   labelChoice,
   sameDrop,
@@ -40,6 +41,7 @@ export type SheetSubject = {
 
 export type SheetOrigin = {
   dropId: string;
+  tripId?: string;
   from: 'list' | 'map';
   returnFocus: () => HTMLElement | null;
 };
@@ -60,27 +62,33 @@ type SheetCommands = {
     dropId: string,
     edit: DropEdit,
     kind: Kind | null,
-    sharedBase?: SharedEditBase
+    sharedBase?: SharedEditBase,
+    tripId?: string
   ) => Promise<SaveProblem | null>;
   reassign: (
     dropId: string,
     code: string,
-    swapId: string | null
+    swapId: string | null,
+    tripId?: string
   ) => Promise<SaveProblem | null>;
-  collect: (dropId: string) => Promise<unknown>;
-  lift: (dropId: string) => Promise<boolean>;
-  undoLift: (dropId: string, name: string) => Promise<boolean>;
-  move: (dropId: string) => Promise<boolean>;
-  remove: (dropId: string) => Promise<boolean>;
-  undoCollect: (dropId: string, name: string) => Promise<unknown>;
+  collect: (dropId: string, tripId?: string) => Promise<unknown>;
+  lift: (dropId: string, tripId?: string) => Promise<boolean>;
+  undoLift: (dropId: string, name: string, tripId?: string) => Promise<boolean>;
+  move: (dropId: string, tripId?: string) => Promise<boolean>;
+  remove: (dropId: string, tripId?: string) => Promise<boolean>;
+  undoCollect: (
+    dropId: string,
+    name: string,
+    tripId?: string
+  ) => Promise<unknown>;
   saving: (dropId: string) => boolean;
   placementBlocked: (code: string | undefined, dropId: string) => boolean;
   observeStored: (observer: () => void) => void;
   dropAgain: (dropId: string) => void;
   saveLost: (name: string) => void;
   showOnMap: (subject: SheetSubject) => void;
-  isSharedDrop?: (dropId: string) => boolean;
-  sharedRevOf?: (dropId: string) => SharedRevInfo | null;
+  isSharedDrop?: (dropId: string, tripId?: string) => boolean;
+  sharedRevOf?: (dropId: string, tripId?: string) => SharedRevInfo | null;
 };
 
 export type Loss = 'draft' | 'catch';
@@ -117,9 +125,10 @@ export const openerFocus = (dropId: string, opener: HTMLElement) => () =>
 const sheetSubject = (
   trips: readonly Trip[],
   prepared: readonly PrepSetup[],
-  dropId: string | null
+  dropId: string | null,
+  tripId?: string
 ): SheetSubject | null => {
-  const found = dropId === null ? null : findDrop(trips, dropId);
+  const found = dropId === null ? null : findDrop(trips, dropId, tripId);
   return (
     found && {
       ...found,
@@ -134,6 +143,8 @@ const sheetSubject = (
     }
   );
 };
+
+const failedKey = (tripId: string, dropId: string) => `${tripId}:${dropId}`;
 
 const DETAILS = ['label', 'bait', 'depth', 'notes'] as const;
 
@@ -254,13 +265,15 @@ export class GearSheetSession {
   #isShared = $state(false);
   #frozenSubject = $state.raw<SheetSubject | null>(null);
   #frozenRev = 0;
+  #principalGen = 0;
   #remoteUpdated = $state(false);
   #remoteDeleted = $state(false);
   #liveSubject = $derived.by(() =>
     sheetSubject(
       this.#commands.trips(),
       this.#commands.prepared(),
-      this.#origin?.dropId ?? null
+      this.#origin?.dropId ?? null,
+      this.#origin?.tripId
     )
   );
   #subject = $derived(
@@ -294,7 +307,8 @@ export class GearSheetSession {
       return;
     }
     if (this.#current?.pending) return;
-    const liveRev = this.#commands.sharedRevOf?.(origin.dropId)?.rev ?? 0;
+    const liveRev =
+      this.#commands.sharedRevOf?.(origin.dropId, live.trip.id)?.rev ?? 0;
     const changed =
       liveRev !== this.#frozenRev ||
       (this.#frozenSubject !== null && !sameDrop(live, this.#frozenSubject));
@@ -362,8 +376,17 @@ export class GearSheetSession {
     return this.busy && this.#current?.action === 'save';
   }
 
+  get readOnly() {
+    const subject = this.#subject;
+    return subject !== null && isGuestArchiveTripId(subject.trip.id);
+  }
+
   get fieldsLocked() {
-    return this.writing || (this.busy && this.#current?.action === 'close');
+    return (
+      this.readOnly ||
+      this.writing ||
+      (this.busy && this.#current?.action === 'close')
+    );
   }
 
   get repeatBlocked() {
@@ -395,15 +418,21 @@ export class GearSheetSession {
   show(origin: SheetOrigin) {
     this.#origin = { ...origin };
     this.#returnFocus = origin.returnFocus;
-    const shared = this.#commands.isSharedDrop?.(origin.dropId) ?? false;
+    const live = this.#liveSubject;
+    const shared =
+      live !== null &&
+      live.trip.endedAt === null &&
+      (this.#commands.isSharedDrop?.(origin.dropId, live.trip.id) ?? false);
     this.#isShared = shared;
     this.#remoteUpdated = false;
     this.#remoteDeleted = false;
     if (shared) {
-      this.#frozenSubject = this.#liveSubject;
-      this.#frozenRev = this.#commands.sharedRevOf?.(origin.dropId)?.rev ?? 0;
+      this.#frozenSubject = live;
+      this.#frozenRev =
+        this.#commands.sharedRevOf?.(origin.dropId, live.trip.id)?.rev ?? 0;
     } else {
       this.#frozenSubject = null;
+      this.#frozenRev = 0;
     }
     this.#restart();
   }
@@ -412,16 +441,35 @@ export class GearSheetSession {
     this.#origin = null;
     this.#isShared = false;
     this.#frozenSubject = null;
+    this.#frozenRev = 0;
     this.#remoteUpdated = false;
     this.#remoteDeleted = false;
     this.#restart();
+  }
+
+  forceClose() {
+    this.#principalGen += 1;
+    this.#failed.clear();
+    this.#operation = null;
+    this.#origin = null;
+    this.#isShared = false;
+    this.#frozenSubject = null;
+    this.#frozenRev = 0;
+    this.#remoteUpdated = false;
+    this.#remoteDeleted = false;
+    this.#draft = null;
+    this.#asking = null;
+    this.#refusal = null;
+    this.#waiting = null;
+    this.#returnFocus = () => null;
   }
 
   refreshFromRemote() {
     const live = this.#liveSubject;
     if (!this.#isShared || !live) return;
     this.#frozenSubject = live;
-    this.#frozenRev = this.#commands.sharedRevOf?.(live.drop.id)?.rev ?? 0;
+    this.#frozenRev =
+      this.#commands.sharedRevOf?.(live.drop.id, live.trip.id)?.rev ?? 0;
     this.#remoteUpdated = false;
     this.#startDraft();
   }
@@ -481,6 +529,7 @@ export class GearSheetSession {
 
   labelLocked(swapId: string | null = null) {
     return (
+      this.readOnly ||
       this.#remoteDeleted ||
       this.busy ||
       this.dirty ||
@@ -496,7 +545,8 @@ export class GearSheetSession {
     void this.#operate(
       choice,
       null,
-      () => this.#commands.reassign(subject.drop.id, code, swapId),
+      () =>
+        this.#commands.reassign(subject.drop.id, code, swapId, subject.trip.id),
       (problem) => {
         if (problem === null) this.#refreshFrozenIfLocal();
         return problem;
@@ -508,7 +558,7 @@ export class GearSheetSession {
   }
 
   save() {
-    if (this.#remoteDeleted) {
+    if (this.#remoteDeleted || this.readOnly) {
       this.close();
       return;
     }
@@ -516,19 +566,26 @@ export class GearSheetSession {
   }
 
   dropAgain() {
-    if (!this.repeatBlocked) this.#save(true);
+    if (!this.repeatBlocked && !this.readOnly) this.#save(true);
   }
 
   #save(repeat: boolean) {
     const subject = this.#subject;
     const draft = this.#draft;
-    if (!subject || !draft || this.busy || this.saving || this.#remoteDeleted)
+    if (
+      !subject ||
+      !draft ||
+      this.busy ||
+      this.saving ||
+      this.#remoteDeleted ||
+      this.readOnly
+    )
       return;
     if (!repeat && !this.dirty && !draft.recovered) {
       this.close();
       return;
     }
-    const { drop, gear } = subject;
+    const { trip, drop, gear } = subject;
     const value = draft.of(drop);
     const checked = checkDraft(value, gear.kind);
     if (!checked.valid) {
@@ -540,7 +597,14 @@ export class GearSheetSession {
     void this.#operate(
       'save',
       repeat ? 'again' : 'save',
-      () => this.#commands.save(drop.id, edit, checked.kind, draft.sharedBase),
+      () =>
+        this.#commands.save(
+          drop.id,
+          edit,
+          checked.kind,
+          draft.sharedBase,
+          trip.id
+        ),
       (problem) => {
         if (problem === 'changed') this.#startDraft();
         if (problem !== null) return problem;
@@ -556,9 +620,15 @@ export class GearSheetSession {
         this.#commands.saveLost(subject.name);
         if (outcome && outcome.result !== 'storage') return;
         if (!draftChanged(drop, gear.kind, value)) return;
-        const reopened = this.#origin?.dropId === drop.id;
+        const reopened =
+          this.#origin?.dropId === drop.id &&
+          (this.#origin.tripId === undefined ||
+            this.#origin.tripId === trip.id);
         if (reopened && (this.dirty || this.busy)) return;
-        this.#failed.set(drop.id, { expected: edit.expected, value });
+        this.#failed.set(failedKey(trip.id, drop.id), {
+          expected: edit.expected,
+          value
+        });
         if (reopened) this.#startDraft();
       }
     );
@@ -566,11 +636,11 @@ export class GearSheetSession {
 
   collect() {
     const subject = this.#subject;
-    if (!subject || this.#remoteDeleted) return;
+    if (!subject || this.#remoteDeleted || this.readOnly) return;
     void this.#operate(
       'other',
       'collect',
-      () => this.#commands.collect(subject.drop.id),
+      () => this.#commands.collect(subject.drop.id, subject.trip.id),
       () => {
         this.#refreshFrozenIfLocal();
         const expected = this.#draft?.expected;
@@ -587,32 +657,49 @@ export class GearSheetSession {
   }
 
   move() {
-    this.#closeAfter('move', this.#commands.move);
+    if (this.readOnly) return;
+    this.#closeAfter('move', (dropId, _name, tripId) =>
+      this.#commands.move(dropId, tripId)
+    );
   }
 
   lift() {
-    this.#closeAfter('lift', this.#commands.lift);
+    if (this.readOnly) return;
+    this.#closeAfter('lift', (dropId, _name, tripId) =>
+      this.#commands.lift(dropId, tripId)
+    );
   }
 
   undoLift() {
+    if (this.readOnly) return;
     this.#closeAfter('undo-lift', this.#commands.undoLift);
   }
 
   deleteDrop() {
-    this.#closeAfter('delete', this.#commands.remove);
+    if (this.readOnly) return;
+    this.#closeAfter('delete', (dropId, _name, tripId) =>
+      this.#commands.remove(dropId, tripId)
+    );
   }
 
   #closeAfter(
     control: SheetControl,
-    action: (dropId: string, name: string) => Promise<boolean>
+    action: (dropId: string, name: string, tripId: string) => Promise<boolean>
   ) {
     const subject = this.#subject;
-    if (!subject || this.busy || this.saving || this.#remoteDeleted) return;
+    if (
+      !subject ||
+      this.busy ||
+      this.saving ||
+      this.#remoteDeleted ||
+      this.readOnly
+    )
+      return;
     this.leave(() => {
       void this.#operate(
         'close',
         control,
-        () => action(subject.drop.id, subject.name),
+        () => action(subject.drop.id, subject.name, subject.trip.id),
         (done) => {
           if (done) this.close();
           return null;
@@ -623,12 +710,24 @@ export class GearSheetSession {
 
   undoCollect() {
     const subject = this.#subject;
-    if (!subject || this.busy || this.saving || this.#remoteDeleted) return;
+    if (
+      !subject ||
+      this.busy ||
+      this.saving ||
+      this.#remoteDeleted ||
+      this.readOnly
+    )
+      return;
     const putBack = () => {
       void this.#operate(
         'other',
         'undo-collect',
-        () => this.#commands.undoCollect(subject.drop.id, subject.name),
+        () =>
+          this.#commands.undoCollect(
+            subject.drop.id,
+            subject.name,
+            subject.trip.id
+          ),
         () => {
           this.#refreshFrozenIfLocal();
           return null;
@@ -654,7 +753,10 @@ export class GearSheetSession {
     if (!this.#isShared || !this.#liveSubject) return;
     this.#frozenSubject = this.#liveSubject;
     this.#frozenRev =
-      this.#commands.sharedRevOf?.(this.#liveSubject.drop.id)?.rev ?? 0;
+      this.#commands.sharedRevOf?.(
+        this.#liveSubject.drop.id,
+        this.#liveSubject.trip.id
+      )?.rev ?? 0;
     this.#remoteUpdated = false;
   }
 
@@ -680,10 +782,11 @@ export class GearSheetSession {
       this.#draft = null;
       return;
     }
-    const failed = this.#failed.get(subject.drop.id);
-    this.#failed.delete(subject.drop.id);
+    const key = failedKey(subject.trip.id, subject.drop.id);
+    const failed = this.#failed.get(key);
+    this.#failed.delete(key);
     const sharedRevs = this.#isShared
-      ? (this.#commands.sharedRevOf?.(subject.drop.id) ?? null)
+      ? (this.#commands.sharedRevOf?.(subject.drop.id, subject.trip.id) ?? null)
       : null;
     this.#draft = new SheetDraft(
       () => this.#subject ?? subject,
@@ -701,6 +804,7 @@ export class GearSheetSession {
   ) {
     const origin = this.#origin;
     if (!origin || this.busy) return;
+    const gen = this.#principalGen;
     const operation: Operation = {
       origin,
       action,
@@ -714,6 +818,7 @@ export class GearSheetSession {
       (result) => ({ result }),
       () => null
     );
+    if (gen !== this.#principalGen) return;
     const owned = this.#operation === operation;
     if (this.#origin !== origin) {
       if (owned) this.#operation = null;

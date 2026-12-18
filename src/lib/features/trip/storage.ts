@@ -2,8 +2,14 @@ import { Data, Effect, Result, Schema } from 'effect';
 import { NOTHING_CAUGHT } from './catch';
 import {
   activeSharedTarget,
+  decodeGuestStorageState,
+  EMPTY_GUEST_STATE,
   EMPTY_SHARED_STATE,
-  projectVisibleTrips
+  isGuestArchiveTripId,
+  projectVisibleTrips,
+  summarizeGuestStorage,
+  type GuestStorageState,
+  type GuestSummary
 } from './shared-projection';
 import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
 import type { SharedLocalState } from './shared-types';
@@ -21,6 +27,7 @@ const TRIPS = 'trips';
 const SYNC = 'sync';
 const SYNC_KEY = 'state';
 const SHARED_KEY = 'shared';
+const GUEST_KEY = 'guest';
 
 const Pending = Schema.Struct({
   generation: Schema.Int,
@@ -125,6 +132,7 @@ export type Change<A> = {
   result: A;
   sync?: SyncState;
   shared?: SharedLocalState;
+  guest?: GuestStorageState;
   notifyQueued?: boolean;
 };
 
@@ -132,7 +140,8 @@ export type Plan<A, E> = (
   trips: readonly Trip[],
   sync: SyncState,
   shared: SharedLocalState,
-  activeOwner: string | null
+  activeOwner: string | null,
+  guest: GuestStorageState
 ) => Result.Result<Change<A>, E>;
 
 export type SyncPlan<A> = (sync: SyncState) => {
@@ -144,6 +153,7 @@ type Loaded = {
   trips: readonly Trip[];
   sync: SyncState;
   shared: SharedLocalState;
+  guest: GuestStorageState;
   all: boolean;
 };
 
@@ -155,6 +165,8 @@ type Written<A> = {
   queued: number | null;
   shared: SharedLocalState;
   sharedChanged: boolean;
+  guest: GuestStorageState;
+  guestChanged: boolean;
   syncOwner: string | null;
 };
 
@@ -173,9 +185,11 @@ export const queue = (
   tripIds: readonly string[],
   deleted: boolean
 ): SyncState => {
+  const eligible = tripIds.filter((tripId) => !isGuestArchiveTripId(tripId));
+  if (eligible.length === 0) return sync;
   let generation = sync.generation;
   const pending = { ...sync.pending };
-  for (const tripId of tripIds) {
+  for (const tripId of eligible) {
     generation += 1;
     pending[tripId] = { generation, deleted };
   }
@@ -186,16 +200,21 @@ const queuedLocally = <A>(sync: SyncState, change: Change<A>) =>
   queue(
     queue(
       sync,
-      change.put.map((trip) => trip.id),
+      change.put
+        .map((trip) => trip.id)
+        .filter((tripId) => !isGuestArchiveTripId(tripId)),
       false
     ),
-    change.remove,
+    change.remove.filter((tripId) => !isGuestArchiveTripId(tripId)),
     true
   );
 
+const hasSyncableTripChange = <A>(change: Change<A>) =>
+  change.put.some((trip) => !isGuestArchiveTripId(trip.id)) ||
+  change.remove.some((id) => !isGuestArchiveTripId(id));
+
 const isLocal = <A>(change: Change<A>) =>
-  change.sync === undefined &&
-  (change.put.length > 0 || change.remove.length > 0);
+  change.sync === undefined && hasSyncableTripChange(change);
 
 const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
   Result.try({
@@ -208,6 +227,7 @@ const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
       const syncStore = tx.objectStore(SYNC);
       if (nextSync) syncStore.put(nextSync, SYNC_KEY);
       if (change.shared !== undefined) syncStore.put(change.shared, SHARED_KEY);
+      if (change.guest !== undefined) syncStore.put(change.guest, GUEST_KEY);
       const resolvedSync = nextSync ?? loaded.sync;
       const shouldNotifyQueued =
         (local && nextSync !== undefined) ||
@@ -218,10 +238,14 @@ const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
         put: change.put,
         remove: change.remove,
         queued: shouldNotifyQueued
-          ? Object.keys(resolvedSync.pending).length
+          ? Object.keys(resolvedSync.pending).filter(
+              (tripId) => !isGuestArchiveTripId(tripId)
+            ).length
           : null,
         shared: change.shared ?? loaded.shared,
         sharedChanged: change.shared !== undefined,
+        guest: change.guest ?? loaded.guest,
+        guestChanged: change.guest !== undefined,
         syncOwner: resolvedSync.owner
       };
     },
@@ -235,7 +259,14 @@ const decide = <A, E>(
 ) =>
   Result.flatMap(
     Result.try({
-      try: () => plan(loaded.trips, loaded.sync, loaded.shared, activeOwner),
+      try: () =>
+        plan(
+          loaded.trips,
+          loaded.sync,
+          loaded.shared,
+          activeOwner,
+          loaded.guest
+        ),
       catch: failed
     }),
     (planned: Result.Result<Change<A>, E>) => planned
@@ -256,21 +287,31 @@ const storedShared = (
   return Result.mapError(runtime.decodeSharedLocalState(row), failed);
 };
 
+const storedGuest = (
+  row: unknown
+): Result.Result<GuestStorageState, StorageFailed> =>
+  row === undefined
+    ? Result.succeed(EMPTY_GUEST_STATE)
+    : Result.mapError(decodeGuestStorageState(row), failed);
+
 const loadedAll = (
   trips: unknown,
   sync: unknown,
-  shared: unknown
+  shared: unknown,
+  guest: unknown
 ): Result.Result<Loaded, StorageFailed | NeedsSharedRuntime> =>
   Result.map(
     Result.all([
       Result.mapError(parseTrips(trips), failed),
       storedSync(sync),
-      storedShared(shared)
+      storedShared(shared),
+      storedGuest(guest)
     ]),
-    ([all, state, sharedState]): Loaded => ({
+    ([all, state, sharedState, guestState]): Loaded => ({
       trips: all,
       sync: state,
       shared: sharedState,
+      guest: guestState,
       all: true
     })
   );
@@ -278,14 +319,16 @@ const loadedAll = (
 const loadedKeyed = (
   trip: Trip,
   sync: unknown,
-  shared: unknown
+  shared: unknown,
+  guest: unknown
 ): Result.Result<Loaded, StorageFailed | NeedsSharedRuntime> =>
   Result.map(
-    Result.all([storedSync(sync), storedShared(shared)]),
-    ([state, sharedState]): Loaded => ({
+    Result.all([storedSync(sync), storedShared(shared), storedGuest(guest)]),
+    ([state, sharedState, guestState]): Loaded => ({
       trips: [trip],
       sync: state,
       shared: sharedState,
+      guest: guestState,
       all: false
     })
   );
@@ -300,8 +343,9 @@ const loadAll = (
   const syncStore = tx.objectStore(SYNC);
   const sync = syncStore.get(SYNC_KEY);
   const shared = syncStore.get(SHARED_KEY);
-  shared.onsuccess = () => {
-    then(loadedAll(trips.result, sync.result, shared.result));
+  const guest = syncStore.get(GUEST_KEY);
+  guest.onsuccess = () => {
+    then(loadedAll(trips.result, sync.result, shared.result, guest.result));
   };
 };
 
@@ -318,16 +362,19 @@ const loadKeyed = (
   const syncStore = tx.objectStore(SYNC);
   const sync = syncStore.get(SYNC_KEY);
   const shared = syncStore.get(SHARED_KEY);
-  shared.onsuccess = () => {
+  const guest = syncStore.get(GUEST_KEY);
+  guest.onsuccess = () => {
     const trip: unknown = row.result;
     const found = trip === undefined ? null : parseTrip(trip);
     if (found && Result.isSuccess(found) && holds(found.success)) {
-      then(loadedKeyed(found.success, sync.result, shared.result));
+      then(
+        loadedKeyed(found.success, sync.result, shared.result, guest.result)
+      );
       return;
     }
     const all = store.getAll();
     all.onsuccess = () => {
-      then(loadedAll(all.result, sync.result, shared.result));
+      then(loadedAll(all.result, sync.result, shared.result, guest.result));
     };
   };
 };
@@ -393,11 +440,16 @@ const writeChange = <A, E>(
   tx: IDBTransaction,
   plan: Plan<A, E>,
   loaded: Result.Result<Loaded, StorageFailed | NeedsSharedRuntime>,
-  resolveOwner: (sync: SyncState) => string | null
+  resolveOwner: (
+    sync: SyncState,
+    shared: SharedLocalState,
+    guest: GuestStorageState
+  ) => string | null
 ) =>
   Result.flatMap(loaded, (found) =>
-    Result.flatMap(decide(plan, found, resolveOwner(found.sync)), (change) =>
-      apply(tx, found, change)
+    Result.flatMap(
+      decide(plan, found, resolveOwner(found.sync, found.shared, found.guest)),
+      (change) => apply(tx, found, change)
     )
   );
 
@@ -405,7 +457,11 @@ const writeStep =
   <A, E>(
     plan: Plan<A, E>,
     keyed: { key: string; holds: (trip: Trip) => boolean } | null,
-    resolveOwner: (sync: SyncState) => string | null
+    resolveOwner: (
+      sync: SyncState,
+      shared: SharedLocalState,
+      guest: GuestStorageState
+    ) => string | null
   ) =>
   (tx: IDBTransaction, settle: Settle<Written<A>, E | NeedsSharedRuntime>) => {
     const write = (
@@ -451,6 +507,49 @@ const isClosed = (failure: unknown) =>
   failure.cause instanceof DOMException &&
   failure.cause.name === 'InvalidStateError';
 
+const guestReadStep = (
+  tx: IDBTransaction,
+  settle: Settle<GuestStorageState, never>
+) => {
+  const row = tx.objectStore(SYNC).get(GUEST_KEY);
+  row.onsuccess = () => {
+    settle(storedGuest(row.result));
+  };
+};
+
+const guestSummaryStep = (
+  tx: IDBTransaction,
+  settle: Settle<GuestSummary, never>
+) => {
+  const store = tx.objectStore(SYNC);
+  const guest = store.get(GUEST_KEY);
+  const shared = store.get(SHARED_KEY);
+  shared.onsuccess = () => {
+    settle(
+      Result.map(storedGuest(guest.result), (state) =>
+        summarizeGuestStorage(state, shared.result)
+      )
+    );
+  };
+};
+
+const activeGuestOwnerOf = (
+  shared: SharedLocalState,
+  guest: GuestStorageState
+): string | null => {
+  const cred = guest.credential;
+  if (
+    cred !== null &&
+    shared.owner === cred.guestId &&
+    shared.session !== null &&
+    shared.session.sessionId === cred.sessionId &&
+    shared.session.endedAt === null
+  ) {
+    return cred.guestId;
+  }
+  return null;
+};
+
 export type SharedTargetSession = {
   readonly owner: string;
   readonly sessionId: string;
@@ -469,12 +568,16 @@ export type TripStorage = {
       trips: readonly Trip[],
       sync: SyncState,
       shared: SharedLocalState,
-      activeOwner: string | null
+      activeOwner: string | null,
+      guest: GuestStorageState
     ) => A
   ) => Effect.Effect<A, StorageFailed>;
+  readGuest: () => Effect.Effect<GuestStorageState, StorageFailed>;
+  peekGuestSummary: () => Effect.Effect<GuestSummary, StorageFailed>;
   readTrips: () => Effect.Effect<Trips, StorageFailed>;
   setOwner: (owner: string | null) => Effect.Effect<void, StorageFailed>;
   subscribeShared: (listener: (state: SharedLocalState) => void) => () => void;
+  subscribeGuest: (listener: (state: GuestStorageState) => void) => () => void;
   currentSharedTarget: () => SharedTargetSession | null;
 };
 
@@ -505,6 +608,7 @@ export const tripStorage = (
   const tell = isolated(observers.stored);
   const queued = isolated(observers.queued ?? (() => undefined));
   let sharedListeners: readonly ((state: SharedLocalState) => void)[] = [];
+  let guestListeners: readonly ((state: GuestStorageState) => void)[] = [];
   let asked = false;
   const requestPersistence = Effect.sync(() => {
     if (asked) return;
@@ -515,14 +619,25 @@ export const tripStorage = (
   let shown = 0;
   let rawMirror: readonly Trip[] | null = null;
   let sharedMirror: SharedLocalState = EMPTY_SHARED_STATE;
+  let guestMirror: GuestStorageState = EMPTY_GUEST_STATE;
   let syncOwnerMirror: string | null = null;
   let explicitOwner: string | null | undefined = observers.owner;
 
-  const effectiveOwner = (syncOwner: string | null) =>
-    explicitOwner !== undefined ? explicitOwner : syncOwner;
+  const effectiveOwner = (
+    syncOwner: string | null,
+    shared: SharedLocalState,
+    guest: GuestStorageState
+  ) =>
+    explicitOwner !== undefined
+      ? explicitOwner
+      : (syncOwner ?? activeGuestOwnerOf(shared, guest));
 
   const notifyShared = (state: SharedLocalState) => {
     for (const listener of sharedListeners) isolated(listener)(state);
+  };
+
+  const notifyGuest = (state: GuestStorageState) => {
+    for (const listener of guestListeners) isolated(listener)(state);
   };
 
   const notifyVisible = () => {
@@ -531,8 +646,9 @@ export const tripStorage = (
       projectVisibleTrips(
         rawMirror,
         sharedMirror,
-        effectiveOwner(syncOwnerMirror),
-        getSharedRuntime()?.projectActive
+        effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror),
+        getSharedRuntime()?.projectActive,
+        guestMirror.guestOwners
       )
     );
   };
@@ -547,7 +663,8 @@ export const tripStorage = (
     if (
       written.put.length > 0 ||
       written.remove.length > 0 ||
-      written.sharedChanged
+      written.sharedChanged ||
+      written.guestChanged
     )
       tabs?.postMessage(null);
     const base = written.all ?? rawMirror;
@@ -555,10 +672,14 @@ export const tripStorage = (
     shown = Math.max(shown, order);
     rawMirror = changed(base, written);
     sharedMirror = written.shared;
+    guestMirror = written.guest;
     syncOwnerMirror = written.syncOwner;
     notifyVisible();
     if (written.sharedChanged || written.all !== null) {
       notifyShared(sharedMirror);
+    }
+    if (written.guestChanged || written.all !== null) {
+      notifyGuest(guestMirror);
     }
   };
 
@@ -610,8 +731,10 @@ export const tripStorage = (
   ) =>
     Effect.suspend(() => {
       const key = holds && rawMirror?.find(holds)?.id;
-      const step = writeStep(plan, key ? { key, holds } : null, (sync) =>
-        effectiveOwner(sync.owner)
+      const step = writeStep(
+        plan,
+        key ? { key, holds } : null,
+        (sync, shared, guest) => effectiveOwner(sync.owner, shared, guest)
       );
       let order = 0;
       return Effect.map(
@@ -669,7 +792,9 @@ export const tripStorage = (
             explicitOwner === undefined &&
             rawMirror !== null &&
             (sharedMirror.session !== null ||
-              Object.keys(sharedMirror.ownedArchives).length > 0)
+              Object.keys(sharedMirror.ownedArchives).length > 0 ||
+              guestMirror.guestOwners.length > 0 ||
+              guestMirror.credential !== null)
           ) {
             notifyVisible();
           }
@@ -682,18 +807,39 @@ export const tripStorage = (
       trips: readonly Trip[],
       sync: SyncState,
       shared: SharedLocalState,
-      activeOwner: string | null
+      activeOwner: string | null,
+      guest: GuestStorageState
     ) => A
   ) =>
-    transact('readonly', (trips, sync, shared, activeOwner) =>
+    transact('readonly', (trips, sync, shared, activeOwner, guest) =>
       Result.succeed({
         put: [],
         remove: [],
-        result: view(trips, sync, shared, activeOwner)
+        result: view(trips, sync, shared, activeOwner, guest)
       })
     );
+  const readGuest = () =>
+    opened<GuestStorageState, never>(
+      [SYNC],
+      'readonly',
+      guestReadStep,
+      (state) => {
+        guestMirror = state;
+      }
+    );
+  const peekGuestSummary = () =>
+    opened<GuestSummary, never>(
+      [SYNC],
+      'readonly',
+      guestSummaryStep,
+      () => undefined
+    );
   const refresh = () => {
-    if (rawMirror !== null || sharedListeners.length > 0) {
+    if (
+      rawMirror !== null ||
+      sharedListeners.length > 0 ||
+      guestListeners.length > 0
+    ) {
       Effect.runFork(Effect.ignore(read(() => undefined)));
     }
   };
@@ -710,13 +856,16 @@ export const tripStorage = (
     readModifyWrite: (plan, holds) => transact('readwrite', plan, holds),
     updateSync,
     read,
+    readGuest,
+    peekGuestSummary,
     readTrips: () =>
-      read((trips, _sync, shared, activeOwner) =>
+      read((trips, _sync, shared, activeOwner, guest) =>
         projectVisibleTrips(
           trips,
           shared,
           activeOwner,
-          getSharedRuntime()?.projectActive
+          getSharedRuntime()?.projectActive,
+          guest.guestOwners
         )
       ),
     setOwner: (owner) =>
@@ -731,7 +880,16 @@ export const tripStorage = (
         sharedListeners = sharedListeners.filter((other) => other !== listener);
       };
     },
+    subscribeGuest: (listener) => {
+      guestListeners = [...guestListeners, listener];
+      return () => {
+        guestListeners = guestListeners.filter((other) => other !== listener);
+      };
+    },
     currentSharedTarget: () =>
-      activeSharedTarget(sharedMirror, effectiveOwner(syncOwnerMirror))
+      activeSharedTarget(
+        sharedMirror,
+        effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror)
+      )
   };
 };

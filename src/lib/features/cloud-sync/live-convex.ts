@@ -3,6 +3,8 @@ import type { ConvexClient } from 'convex/browser';
 import type { makeFunctionReference } from 'convex/server';
 import {
   loadSharedRuntime,
+  type GuestAuthArg,
+  type PendingGuestRevocation,
   type SharedMember,
   type SharedRemoteOp,
   type SharedRole,
@@ -22,6 +24,7 @@ import {
   type PullOpsResponse,
   type SharedConnectionState,
   type SharedTransport,
+  type SharedTransportMode,
   type UpdateDisplayNameResponse,
   type WatchMembersResponse
 } from './shared-transport';
@@ -44,6 +47,7 @@ export {
   type SharedRemoteOp,
   type SharedRole,
   type SharedTransport,
+  type SharedTransportMode,
   type UpdateDisplayNameResponse,
   type WatchMembersResponse
 };
@@ -106,7 +110,7 @@ const decodePreviewInvite = (
   return bad();
 };
 
-const decodeJoinSession = (
+export const decodeJoinSession = (
   raw: unknown
 ): Result.Result<JoinSessionResponse, string> => {
   const r = kindOf(raw);
@@ -131,7 +135,9 @@ const decodeJoinSession = (
   if (
     r.kind === 'not-found' ||
     r.kind === 'removed' ||
+    r.kind === 'left' ||
     r.kind === 'ended' ||
+    r.kind === 'source-ended' ||
     r.kind === 'expired' ||
     r.kind === 'full' ||
     r.kind === 'unauthenticated'
@@ -231,15 +237,20 @@ const decodeEndSession = (
   return bad();
 };
 
-const decodeLeaveSession = (
+export const decodeLeaveSession = (
   raw: unknown
 ): Result.Result<LeaveSessionResponse, string> => {
   const r = kindOf(raw);
   if (!r) return bad();
+  if (r.kind === 'rate-limited' && isNum(r.retryAfterMs))
+    return ok(r as LeaveSessionResponse);
   if (
     r.kind === 'ok' ||
+    r.kind === 'left' ||
     r.kind === 'forbidden' ||
     r.kind === 'removed' ||
+    r.kind === 'ended' ||
+    r.kind === 'expired' ||
     r.kind === 'not-found' ||
     r.kind === 'unauthenticated'
   )
@@ -326,8 +337,17 @@ const decodeResult = <A>(
 ): Effect.Effect<A, SyncFailed> =>
   Effect.fromResult(Result.mapError(decoded, () => syncFailed('failed')));
 
+const closeConvexClient = (client: ConvexClient): Promise<void> =>
+  Promise.race([
+    client.close().catch(() => undefined),
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 250);
+    })
+  ]);
+
 const openLiveModules = async (
   url: string,
+  mode: SharedTransportMode,
   authSpec: {
     fetchToken: () => Promise<string | null>;
     onChange?: (isAuthenticated: boolean) => void;
@@ -339,18 +359,78 @@ const openLiveModules = async (
     import('convex/server'),
     loadSharedRuntime()
   ]);
-  const client = new browser.ConvexClient(url, {
-    logger: false,
-    unsavedChangesWarning: false,
-    expectAuth: true,
-    initialAuthTokenReuse: true
-  });
+  const client =
+    mode === 'guest'
+      ? new browser.ConvexClient(url, {
+          logger: false,
+          unsavedChangesWarning: false,
+          expectAuth: false
+        })
+      : new browser.ConvexClient(url, {
+          logger: false,
+          unsavedChangesWarning: false,
+          expectAuth: true,
+          initialAuthTokenReuse: true
+        });
   onClient(client);
-  if (authSpec) {
+  if (mode === 'account' && authSpec) {
     client.setAuth(authSpec.fetchToken, authSpec.onChange);
   }
   return { client, reference: server.makeFunctionReference, runtime };
 };
+
+export const revokeGuestOnSeparateTransport = (
+  url: string,
+  entry: PendingGuestRevocation
+): Effect.Effect<LeaveSessionResponse, SyncFailed> =>
+  Effect.flatMap(
+    Effect.tryPromise({
+      try: async () => {
+        const [browser, server] = await Promise.all([
+          import('convex/browser'),
+          import('convex/server')
+        ]);
+        const client = new browser.ConvexClient(url, {
+          logger: false,
+          unsavedChangesWarning: false,
+          expectAuth: false
+        });
+        const guest: GuestAuthArg = {
+          memberId: entry.guestId,
+          sessionId: entry.sessionId,
+          membershipGen: entry.membershipGen,
+          token: entry.token
+        };
+        const args: Record<string, unknown> = {
+          sessionId: entry.sessionId,
+          guest,
+          ...(!entry.admitted && entry.joinOpId !== undefined
+            ? { cancelJoinOpId: entry.joinOpId }
+            : {})
+        };
+        const ref = server.makeFunctionReference<'mutation'>(
+          'shared:leaveSession'
+        );
+        const outcome = await Promise.resolve()
+          .then(() => client.mutation(ref, args) as Promise<unknown>)
+          .then(
+            (value) => ({ ok: true as const, value }),
+            (err: unknown) => ({ ok: false as const, err })
+          );
+        await closeConvexClient(client);
+        if (!outcome.ok) {
+          return Promise.reject(
+            outcome.err instanceof Error
+              ? outcome.err
+              : new Error('revoke-guest-failed')
+          );
+        }
+        return outcome.value;
+      },
+      catch: errorReason
+    }),
+    (raw) => decodeResult(decodeLeaveSession(raw))
+  );
 
 const bindQueryUpdate = <A>(
   modules: LiveModules,
@@ -361,23 +441,28 @@ const bindQueryUpdate = <A>(
     runtime: SharedTripRuntime
   ) => Result.Result<A, unknown>,
   onUpdate: (value: A) => void,
-  onError?: (error: SyncFailed) => void
+  onError?: (error: SyncFailed) => void,
+  isCurrent: () => boolean = () => true
 ): Effect.Effect<() => void, SyncFailed> =>
   Effect.try({
     try: () => {
+      let active = true;
       const unsub = modules.client.onUpdate(
         modules.reference<'query'>(name),
         args,
         (raw: unknown) => {
+          if (!active || !isCurrent()) return;
           const parsed = decode(raw, modules.runtime);
           if (Result.isSuccess(parsed)) onUpdate(parsed.success);
           else onError?.(syncFailed('failed'));
         },
         (cause: Error) => {
+          if (!active || !isCurrent()) return;
           onError?.(errorReason(cause));
         }
       );
       return () => {
+        active = false;
         unsub();
       };
     },
@@ -386,20 +471,33 @@ const bindQueryUpdate = <A>(
 
 const bindConnectionState = (
   client: ConvexClient,
-  cb: (state: SharedConnectionState) => void
+  cb: (state: SharedConnectionState) => void,
+  isCurrent: () => boolean = () => true
 ): Effect.Effect<() => void, SyncFailed> =>
   Effect.try({
-    try: () =>
-      client.subscribeToConnectionState((state) => {
+    try: () => {
+      let active = true;
+      const unsub = client.subscribeToConnectionState((state) => {
+        if (!active || !isCurrent()) return;
         cb({
           isWebSocketConnected: state.isWebSocketConnected,
           hasInflightRequests: state.hasInflightRequests
         });
-      }),
+      });
+      return () => {
+        active = false;
+        unsub();
+      };
+    },
     catch: errorReason
   });
 
-export const liveConvexTransport = (url: string): SharedTransport => {
+export const liveConvexTransport = (
+  url: string,
+  initialMode: SharedTransportMode = 'account'
+): SharedTransport => {
+  let mode: SharedTransportMode = initialMode;
+  let clientEpoch = 0;
   let loaded: Promise<LiveModules> | null = null;
   let activeClient: ConvexClient | null = null;
   let authSpec: {
@@ -407,16 +505,57 @@ export const liveConvexTransport = (url: string): SharedTransport => {
     onChange?: (isAuthenticated: boolean) => void;
   } | null = null;
 
-  const ensureClient = (): Effect.Effect<LiveModules, SyncFailed> =>
-    Effect.tryPromise({
-      try: () => {
-        loaded ??= openLiveModules(url, authSpec, (client) => {
-          activeClient = client;
-        });
-        return loaded;
-      },
-      catch: errorReason
+  const closeCurrent = (): Effect.Effect<void> =>
+    Effect.promise(async () => {
+      clientEpoch += 1;
+      const pending = loaded;
+      const client = activeClient;
+      loaded = null;
+      activeClient = null;
+      if (!pending) {
+        if (client) await closeConvexClient(client);
+        return;
+      }
+      const resolved = await pending.catch(() => null);
+      if (resolved) await closeConvexClient(resolved.client);
+      else if (client) await closeConvexClient(client);
     });
+
+  const verifyClientEpoch = (
+    epoch: number,
+    modules: LiveModules
+  ): Effect.Effect<LiveModules, SyncFailed> => {
+    if (epoch === clientEpoch) return Effect.succeed(modules);
+    return Effect.flatMap(
+      Effect.promise(() => closeConvexClient(modules.client)),
+      () => Effect.fail(syncFailed('failed'))
+    );
+  };
+
+  const startClientLoad = () => {
+    const epoch = clientEpoch;
+    const openMode = mode;
+    loaded ??= openLiveModules(
+      url,
+      openMode,
+      openMode === 'account' ? authSpec : null,
+      (client) => {
+        if (epoch === clientEpoch) activeClient = client;
+      }
+    );
+    return { epoch, pending: loaded };
+  };
+
+  const ensureClient = (): Effect.Effect<LiveModules, SyncFailed> =>
+    Effect.flatMap(Effect.sync(startClientLoad), ({ epoch, pending }) =>
+      Effect.flatMap(
+        Effect.tryPromise({
+          try: () => pending,
+          catch: errorReason
+        }),
+        (modules) => verifyClientEpoch(epoch, modules)
+      )
+    );
 
   const runMutation = <A>(
     name: string,
@@ -469,62 +608,89 @@ export const liveConvexTransport = (url: string): SharedTransport => {
     onUpdate: (value: A) => void,
     onError?: (error: SyncFailed) => void
   ): Effect.Effect<() => void, SyncFailed> =>
-    Effect.flatMap(ensureClient(), (modules) =>
-      bindQueryUpdate(modules, name, args, decode, onUpdate, onError)
-    );
+    Effect.flatMap(ensureClient(), (modules) => {
+      const epoch = clientEpoch;
+      return bindQueryUpdate(
+        modules,
+        name,
+        args,
+        decode,
+        onUpdate,
+        onError,
+        () => epoch === clientEpoch
+      );
+    });
 
   return {
-    setAuth: (fetchToken, onChange) => {
-      authSpec = { fetchToken, onChange };
-      if (!activeClient) return Effect.void;
-      const client = activeClient;
-      return Effect.try({
-        try: () => {
-          client.setAuth(fetchToken, onChange);
-        },
-        catch: errorReason
-      });
-    },
+    setMode: (nextMode) =>
+      Effect.suspend(() => {
+        if (nextMode === mode) return Effect.void;
+        mode = nextMode;
+        if (nextMode === 'guest') authSpec = null;
+        return closeCurrent();
+      }),
+    setAuth: (fetchToken, onChange) =>
+      Effect.suspend(() => {
+        if (mode === 'guest') return Effect.void;
+        authSpec = { fetchToken, onChange };
+        if (!activeClient) return Effect.void;
+        const client = activeClient;
+        return Effect.try({
+          try: () => {
+            client.setAuth(fetchToken, onChange);
+          },
+          catch: errorReason
+        });
+      }),
     subscribeConnectionState: (cb) =>
-      Effect.flatMap(ensureClient(), ({ client }) =>
-        bindConnectionState(client, cb)
-      ),
-    watchHead: (sessionId, onUpdate, onError) =>
+      Effect.flatMap(ensureClient(), ({ client }) => {
+        const epoch = clientEpoch;
+        return bindConnectionState(client, cb, () => epoch === clientEpoch);
+      }),
+    watchHead: (sessionId, onUpdate, onError, guest) =>
       subscribeQuery(
         'shared:watchHead',
-        { sessionId },
+        { sessionId, ...(guest !== undefined ? { guest } : {}) },
         (raw, runtime) => runtime.decodeSharedHead(raw),
         onUpdate,
         onError
       ),
-    watchMembers: (sessionId, onUpdate, onError) =>
+    watchMembers: (sessionId, onUpdate, onError, guest) =>
       subscribeQuery(
         'shared:watchMembers',
-        { sessionId },
+        { sessionId, ...(guest !== undefined ? { guest } : {}) },
         decodeWatchMembers,
         onUpdate,
         onError
       ),
     createSession: (args) =>
-      runMutation(
-        'shared:createSession',
-        {
-          opId: args.opId,
-          sessionId: args.sessionId,
-          ...(args.initialTrip !== undefined
-            ? { initialTrip: args.initialTrip }
-            : {}),
-          ...(args.initialRoster !== undefined
-            ? { initialRoster: args.initialRoster }
-            : {}),
-          ...(args.displayName !== undefined
-            ? { displayName: args.displayName }
-            : {})
-        },
-        decodeCreateSession
+      Effect.suspend(() =>
+        mode === 'guest'
+          ? Effect.succeed<CreateSessionResponse>({ kind: 'unauthenticated' })
+          : runMutation(
+              'shared:createSession',
+              {
+                opId: args.opId,
+                sessionId: args.sessionId,
+                ...(args.initialTrip !== undefined
+                  ? { initialTrip: args.initialTrip }
+                  : {}),
+                ...(args.initialRoster !== undefined
+                  ? { initialRoster: args.initialRoster }
+                  : {}),
+                ...(args.displayName !== undefined
+                  ? { displayName: args.displayName }
+                  : {})
+              },
+              decodeCreateSession
+            )
       ),
-    previewInvite: (code) =>
-      runMutation('shared:previewInvite', { code }, decodePreviewInvite),
+    previewInvite: (code, guest) =>
+      runMutation(
+        'shared:previewInvite',
+        { code, ...(guest !== undefined ? { guest } : {}) },
+        decodePreviewInvite
+      ),
     joinSession: (args) =>
       runMutation(
         'shared:joinSession',
@@ -535,12 +701,19 @@ export const liveConvexTransport = (url: string): SharedTransport => {
             : {}),
           ...(args.replaceSessionId !== undefined
             ? { replaceSessionId: args.replaceSessionId }
-            : {})
+            : {}),
+          ...(args.guestJoin !== undefined ? { guestJoin: args.guestJoin } : {})
         },
         decodeJoinSession
       ),
     listActiveSession: () =>
-      runQuery('shared:listActiveSession', {}, decodeListActive),
+      Effect.suspend(() =>
+        mode === 'guest'
+          ? Effect.succeed<ListActiveSessionResponse>({
+              kind: 'unauthenticated'
+            })
+          : runQuery('shared:listActiveSession', {}, decodeListActive)
+      ),
     getSnapshotPage: (args) =>
       runQuery(
         'shared:getSnapshot',
@@ -550,7 +723,8 @@ export const liveConvexTransport = (url: string): SharedTransport => {
           ...(args.limit !== undefined ? { limit: args.limit } : {}),
           ...(args.expectedRev !== undefined
             ? { expectedRev: args.expectedRev }
-            : {})
+            : {}),
+          ...(args.guest !== undefined ? { guest: args.guest } : {})
         },
         (raw, runtime) => runtime.decodeSharedSnapshotPage(raw)
       ),
@@ -560,7 +734,8 @@ export const liveConvexTransport = (url: string): SharedTransport => {
         {
           sessionId: args.sessionId,
           afterRev: args.afterRev,
-          ...(args.limit !== undefined ? { limit: args.limit } : {})
+          ...(args.limit !== undefined ? { limit: args.limit } : {}),
+          ...(args.guest !== undefined ? { guest: args.guest } : {})
         },
         decodePullOps
       ),
@@ -570,35 +745,56 @@ export const liveConvexTransport = (url: string): SharedTransport => {
         {
           sessionId: args.sessionId,
           membershipGen: args.membershipGen,
-          ops: args.ops
+          ops: args.ops,
+          ...(args.guest !== undefined ? { guest: args.guest } : {})
         },
         (raw, runtime) => runtime.decodeSharedApplyResult(raw)
       ),
     endSession: (args) =>
-      runMutation('shared:endSession', args, decodeEndSession),
-    leaveSession: (sessionId) =>
-      runMutation('shared:leaveSession', { sessionId }, decodeLeaveSession),
+      Effect.suspend(() =>
+        mode === 'guest'
+          ? Effect.succeed<EndSessionResponse>({ kind: 'unauthenticated' })
+          : runMutation('shared:endSession', args, decodeEndSession)
+      ),
+    leaveSession: (sessionId, options) =>
+      runMutation(
+        'shared:leaveSession',
+        {
+          sessionId,
+          ...(options?.guest !== undefined ? { guest: options.guest } : {}),
+          ...(options?.cancelJoinOpId !== undefined
+            ? { cancelJoinOpId: options.cancelJoinOpId }
+            : {})
+        },
+        decodeLeaveSession
+      ),
+    revokeGuest: (entry) => revokeGuestOnSeparateTransport(url, entry),
     removeMember: (args) =>
-      runMutation('shared:removeMember', args, decodeInviteUpdate),
+      Effect.suspend(() =>
+        mode === 'guest'
+          ? Effect.succeed<InviteUpdateResponse>({ kind: 'unauthenticated' })
+          : runMutation('shared:removeMember', args, decodeInviteUpdate)
+      ),
     rotateInvite: (sessionId) =>
-      runMutation('shared:rotateInvite', { sessionId }, decodeInviteUpdate),
+      Effect.suspend(() =>
+        mode === 'guest'
+          ? Effect.succeed<InviteUpdateResponse>({ kind: 'unauthenticated' })
+          : runMutation(
+              'shared:rotateInvite',
+              { sessionId },
+              decodeInviteUpdate
+            )
+      ),
     updateDisplayName: (args) =>
-      runMutation('shared:updateDisplayName', args, decodeDisplayName),
-    close: () =>
-      Effect.promise(async () => {
-        const pending = loaded;
-        loaded = null;
-        activeClient = null;
-        if (!pending) return;
-        const resolved = await pending.catch(() => null);
-        if (resolved) {
-          await Promise.race([
-            resolved.client.close().catch(() => undefined),
-            new Promise<void>((resolve) => {
-              setTimeout(resolve, 250);
-            })
-          ]);
-        }
-      })
+      runMutation(
+        'shared:updateDisplayName',
+        {
+          sessionId: args.sessionId,
+          displayName: args.displayName,
+          ...(args.guest !== undefined ? { guest: args.guest } : {})
+        },
+        decodeDisplayName
+      ),
+    close: closeCurrent
   };
 };

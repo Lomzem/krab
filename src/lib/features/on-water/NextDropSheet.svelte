@@ -128,7 +128,20 @@
   );
 
   $effect.pre(() => {
-    if (!open) return;
+    if (!open) {
+      untrack(() => {
+        asking = false;
+        askingRemove = false;
+        discarding = false;
+        removingDone = false;
+        identityOpen = false;
+        draft = emptyDraft();
+        opened = emptyDraft();
+        saveError = null;
+        identityFailure = null;
+      });
+      return;
+    }
     untrack(() => {
       opened = draftOf(details);
       draft = { ...opened };
@@ -523,7 +536,7 @@
   </form>
 
   <Confirm
-    open={asking && !discarding}
+    open={open && asking && !discarding}
     title="Unsaved changes"
     keep="Keep editing"
     go="Discard changes"
@@ -535,7 +548,7 @@
   />
 
   <Confirm
-    open={askingRemove && !removingDone}
+    open={open && askingRemove && !removingDone}
     title="Remove {target?.code ?? ''}?"
     keep="Keep gear"
     go="Remove"

@@ -12,6 +12,7 @@ import {
   type TripBook,
   type Trips
 } from '#lib/features/trip/index.js';
+import { accountMarker, remember } from './account';
 import { AuthFailed, type Identity } from './clerk';
 import { CloudSync, type CloudParts } from './controller.svelte';
 import { convexTransport } from './convex';
@@ -2008,4 +2009,262 @@ it('writes nothing locally for a pull page that brings no change', async () => {
   await engine.syncNow();
   expect(applied).toBe(1);
   expect((await phone.trips()).active).not.toBeNull();
+});
+
+const browserStubs = () => {
+  const local = storage();
+  const page = new EventTarget();
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  vi.stubGlobal('localStorage', local);
+  vi.stubGlobal('sessionStorage', storage());
+  vi.stubGlobal('window', page);
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('navigator', { onLine: true });
+  return { local, page, doc };
+};
+
+const deferredGate = () => {
+  let release: (() => void) | null = null;
+  let rejectWith: ((error: Error) => void) | null = null;
+  const promise = new Promise<void>((resolve, reject) => {
+    release = resolve;
+    rejectWith = reject;
+  });
+  return {
+    promise,
+    resolve: () => release?.(),
+    reject: (message = 'fence-failed') => rejectWith?.(new Error(message))
+  };
+};
+
+it('awaits CloudSync.#begin onBeforeSignIn fence before verified state, auth notify, marker, and SyncEngine.start on interactive sign-in, restore, finishSocial, and cross-tab storage, and fails closed', async () => {
+  const { page } = browserStubs();
+  const ana: Identity = { userId: 'ana', email: 'ana@example.com' };
+
+  const makeParts = (opts?: {
+    readonly restored?: Identity | null;
+    readonly verified?: Identity | null;
+  }): CloudParts => ({
+    auth: {
+      sendCode: () => Effect.succeed(null),
+      verifyCode: () => Effect.succeed(opts?.verified ?? ana),
+      startSocial: () => Effect.succeed(null),
+      finishSocial: () => Effect.succeed(opts?.verified ?? ana),
+      restoreSession: () => Effect.succeed(opts?.restored ?? ana),
+      getToken: (userId) => Effect.succeed(userId),
+      signOut: () => Effect.void
+    },
+    transport: convexTransport(URL)
+  });
+
+  const phone1 = device(timers, 'ana');
+  const cloud1 = new CloudSync(phone1.book.sync, makeParts());
+  expect(cloud1.guestEligible).toBe(true);
+  const authNotifications: boolean[] = [];
+  cloud1.observeAuth(() => {
+    authNotifications.push(cloud1.verified);
+  });
+  const gate1 = deferredGate();
+  const seenUsers1: string[] = [];
+  cloud1.onBeforeSignIn((userId) => {
+    seenUsers1.push(userId);
+    return gate1.promise;
+  });
+
+  const signInPromise = cloud1.verifyCode('123456');
+  await vi.waitFor(() => {
+    expect(seenUsers1).toEqual(['ana']);
+  });
+  expect(cloud1.fencing).toBe(true);
+  expect(cloud1.guestEligible).toBe(false);
+  expect(cloud1.userId).toBeNull();
+  expect(cloud1.verified).toBe(false);
+  expect(cloud1.status).toEqual({ kind: 'signed-out' });
+  expect(accountMarker()).toBe('');
+  expect(authNotifications).toEqual([]);
+  expect(server.calls).toEqual([]);
+
+  gate1.resolve();
+  expect(await signInPromise).toBeNull();
+  expect(cloud1.fencing).toBe(false);
+  expect(cloud1.verified).toBe(true);
+  expect(cloud1.userId).toBe('ana');
+  expect(cloud1.status.kind).toBe('signed-in');
+  expect(accountMarker().startsWith('active:')).toBe(true);
+  expect(authNotifications).toEqual([true]);
+  await vi.waitFor(() => {
+    expect(server.calls.length).toBeGreaterThan(0);
+  });
+
+  const phoneFail = device(timers, 'ana');
+  remember('');
+  const cloudFail = new CloudSync(phoneFail.book.sync, makeParts());
+  const callsBeforeFail = server.calls.length;
+  cloudFail.onBeforeSignIn(() => Promise.reject(new Error('idb-fail')));
+  expect(await cloudFail.verifyCode('123456')).toBe('failed');
+  expect(cloudFail.fencing).toBe(false);
+  expect(cloudFail.verified).toBe(false);
+  expect(cloudFail.userId).toBeNull();
+  expect(cloudFail.status).toEqual({ kind: 'signed-out' });
+  expect(accountMarker()).toBe('');
+  expect(server.calls).toHaveLength(callsBeforeFail);
+
+  const phoneRestore = device(timers, 'ana');
+  remember('active:tok-restore:ana', ana.email);
+  const cloudRestore = new CloudSync(phoneRestore.book.sync, makeParts());
+  expect(cloudRestore.guestEligible).toBe(false);
+  expect(cloudRestore.hasPendingAccountBoot).toBe(true);
+  let failRestoreFence = true;
+  const gateRestore = deferredGate();
+  let restoreHookCalls = 0;
+  cloudRestore.onBeforeSignIn(() => {
+    restoreHookCalls += 1;
+    if (failRestoreFence) return gateRestore.promise;
+    return Promise.resolve();
+  });
+  const callsBeforeRestore = server.calls.length;
+  const disconnectRestore = cloudRestore.connect();
+  await vi.waitFor(() => {
+    expect(restoreHookCalls).toBe(1);
+  });
+  expect(cloudRestore.fencing).toBe(true);
+  expect(cloudRestore.guestEligible).toBe(false);
+  expect(cloudRestore.verified).toBe(false);
+  expect(cloudRestore.userId).toBeNull();
+  expect(server.calls).toHaveLength(callsBeforeRestore);
+
+  gateRestore.reject('restore-fence-failed');
+  await vi.waitFor(() => {
+    expect(cloudRestore.fencing).toBe(false);
+    expect(cloudRestore.rememberedOnly).toBe(true);
+  });
+  expect(cloudRestore.verified).toBe(false);
+  expect(cloudRestore.status).toMatchObject({
+    kind: 'signed-in',
+    phase: 'error'
+  });
+  expect(server.calls).toHaveLength(callsBeforeRestore);
+
+  failRestoreFence = false;
+  cloudRestore.openAccount();
+  await vi.waitFor(() => {
+    expect(cloudRestore.verified).toBe(true);
+    expect(cloudRestore.userId).toBe('ana');
+  });
+  await vi.waitFor(() => {
+    expect(server.calls.length).toBeGreaterThan(callsBeforeRestore);
+  });
+  disconnectRestore();
+
+  const phoneTab = device(timers, 'ana');
+  remember('');
+  const cloudTab = new CloudSync(phoneTab.book.sync, makeParts());
+  const gateTab = deferredGate();
+  const seenTab: string[] = [];
+  cloudTab.onBeforeSignIn((userId) => {
+    seenTab.push(userId);
+    return gateTab.promise;
+  });
+  const disconnectTab = cloudTab.connect();
+  const callsBeforeTab = server.calls.length;
+  remember('active:other-tab:ana', ana.email);
+  const storageEvent = Object.assign(new Event('storage'), {
+    key: 'krab-cloud-account'
+  });
+  page.dispatchEvent(storageEvent);
+  await vi.waitFor(() => {
+    expect(seenTab).toEqual(['ana']);
+  });
+  expect(cloudTab.fencing).toBe(true);
+  expect(cloudTab.guestEligible).toBe(false);
+  expect(cloudTab.verified).toBe(false);
+  expect(server.calls).toHaveLength(callsBeforeTab);
+  gateTab.resolve();
+  await vi.waitFor(() => {
+    expect(cloudTab.verified).toBe(true);
+    expect(cloudTab.userId).toBe('ana');
+  });
+  disconnectTab();
+
+  const oauth = social('verified');
+  const first = oauth.launch();
+  expect(await first.startSocial('google')).toBeNull();
+  oauth.returnToKrab();
+  const returned = oauth.launch();
+  expect(returned.returningProvider).toBe('google');
+  expect(returned.hasPendingAccountBoot).toBe(true);
+  expect(returned.guestEligible).toBe(false);
+  const gateSocial = deferredGate();
+  const seenSocial: string[] = [];
+  returned.onBeforeSignIn((userId) => {
+    seenSocial.push(userId);
+    return gateSocial.promise;
+  });
+  const callsBeforeSocial = server.calls.length;
+  const finishPromise = returned.finishSocial();
+  await vi.waitFor(() => {
+    expect(seenSocial).toEqual(['ana']);
+  });
+  expect(returned.fencing).toBe(true);
+  expect(returned.guestEligible).toBe(false);
+  expect(returned.verified).toBe(false);
+  expect(server.calls).toHaveLength(callsBeforeSocial);
+  gateSocial.resolve();
+  expect(await finishPromise).toBeNull();
+  expect(returned.verified).toBe(true);
+  expect(returned.userId).toBe('ana');
+});
+
+it('splits sharedConfigured from accountConfigured and evaluates guestEligible across Convex-only, unconfigured, and blocked account marker states', () => {
+  browserStubs();
+  const phone = device(timers, 'ana');
+
+  vi.stubEnv('PUBLIC_CLERK_PUBLISHABLE_KEY', '');
+  vi.stubEnv('PUBLIC_CONVEX_URL', URL);
+  const convexOnly = CloudSync.fromEnv(phone.book.sync);
+  expect(convexOnly.configured).toBe(false);
+  expect(convexOnly.accountConfigured).toBe(false);
+  expect(convexOnly.sharedConfigured).toBe(true);
+  expect(convexOnly.canShare).toBe(false);
+  expect(convexOnly.canJoin).toBe(true);
+  expect(convexOnly.status).toEqual({ kind: 'unconfigured' });
+  expect(convexOnly.guestEligible).toBe(true);
+
+  vi.stubEnv('PUBLIC_CONVEX_URL', '');
+  const unconfigured = CloudSync.fromEnv(phone.book.sync);
+  expect(unconfigured.sharedConfigured).toBe(false);
+  expect(unconfigured.canJoin).toBe(false);
+  expect(unconfigured.guestEligible).toBe(false);
+
+  const parts: CloudParts = {
+    auth: {
+      sendCode: () => Effect.succeed(null),
+      verifyCode: () =>
+        Effect.succeed({ userId: 'ana', email: 'ana@example.com' }),
+      startSocial: () => Effect.succeed(null),
+      finishSocial: () =>
+        Effect.succeed({ userId: 'ana', email: 'ana@example.com' }),
+      restoreSession: () => Effect.succeed(null),
+      getToken: () => Effect.succeed(null),
+      signOut: () => Effect.void
+    },
+    transport: convexTransport(URL)
+  };
+  remember('');
+  const signedOut = new CloudSync(phone.book.sync, parts, {
+    sharedConvexUrl: URL
+  });
+  expect(signedOut.guestEligible).toBe(true);
+
+  for (const blocked of [
+    'active:tok:ana',
+    'legacy',
+    'expired',
+    'leaving:tok'
+  ]) {
+    remember(blocked);
+    expect(signedOut.guestEligible).toBe(false);
+  }
+  remember('out:tok');
+  expect(signedOut.guestEligible).toBe(true);
 });

@@ -55,7 +55,13 @@
   let copyMessage = $state('');
   let changingCode = $state(false);
   let autoCheckedCode = '';
+  let cooldownNow = $state(Date.now());
 
+  const canJoinDirect = $derived(cloud.verified || cloud.guestEligible);
+  const cooldownSeconds = $derived(
+    Math.max(0, Math.ceil((shared.joinCooldownUntil - cooldownNow) / 1000))
+  );
+  const inCooldown = $derived(cooldownSeconds > 0);
   const pendingCode = $derived(shared.pendingJoin?.code ?? null);
   const typedCode = $derived(extractInviteCode(rawCode));
   const displayCode = $derived(
@@ -74,8 +80,16 @@
       ? preview
       : null
   );
+  const checkingInvite = $derived(
+    showInvite &&
+      canJoinDirect &&
+      readyPreview === null &&
+      !inCooldown &&
+      problem === null &&
+      (busy === 'preview' || preview === null)
+  );
   const hasFooter = $derived(
-    !cloud.verified || readyPreview === null || !blockedByUnsaved
+    !canJoinDirect ? cloud.canShare : readyPreview === null || !blockedByUnsaved
   );
 
   const dropsText = (count: number) =>
@@ -86,7 +100,9 @@
     if (kind === 'not-found') return 'Code not found';
     if (kind === 'expired') return 'Invite expired';
     if (kind === 'ended') return 'Trip ended';
+    if (kind === 'source-ended') return 'Sync current trip first';
     if (kind === 'removed') return 'Removed from trip';
+    if (kind === 'left') return 'Left trip';
     if (kind === 'full') return 'Crew is full';
     if (kind === 'rate-limited') return 'Too many tries';
     if (kind === 'host-must-end') return 'End current trip first';
@@ -100,7 +116,7 @@
   };
 
   const runPreview = async (code: string) => {
-    if (busy !== null) return;
+    if (busy !== null || inCooldown) return;
     const clean = extractInviteCode(code);
     if (!clean) {
       problem = 'Enter 6-character code';
@@ -111,6 +127,8 @@
     clearPreview();
     const res = await shared.previewInvite(clean);
     busy = null;
+    cooldownNow = Date.now();
+    if (!open) return;
     if (res.kind === 'ok' && res.alreadyMember) {
       onjoined(true);
       return;
@@ -137,11 +155,24 @@
       problem = null;
       copyMessage = '';
       changingCode = false;
+      cooldownNow = Date.now();
     });
   });
 
   $effect(() => {
-    if (!open || !cloud.verified) return;
+    if (!open || shared.joinCooldownUntil <= Date.now()) return;
+    cooldownNow = Date.now();
+    const timer = setInterval(() => {
+      cooldownNow = Date.now();
+      if (cooldownNow >= shared.joinCooldownUntil) clearInterval(timer);
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  });
+
+  $effect(() => {
+    if (!open || !canJoinDirect) return;
     const pending = pendingCode;
     if (!pending || autoCheckedCode === pending) return;
     autoCheckedCode = pending;
@@ -178,18 +209,30 @@
   };
 
   const confirmJoin = async () => {
-    const code = readyPreview ? previewCode : null;
-    if (busy !== null || blockedByUnsaved || code === null) return;
+    const target = readyPreview;
+    const code = target ? previewCode : null;
+    if (
+      busy !== null ||
+      blockedByUnsaved ||
+      inCooldown ||
+      code === null ||
+      target === null
+    ) {
+      return;
+    }
     busy = 'join';
     problem = null;
     const res = await shared.joinSession({
       code,
+      targetSessionId: target.sessionId,
       endSoloTripId: !shared.active && hasActiveSolo ? soloTripId : null,
       replaceSessionId: isMemberOfOther
         ? (currentSession?.sessionId ?? null)
         : null
     });
     busy = null;
+    cooldownNow = Date.now();
+    if (!open) return;
     if (res.kind === 'ok') {
       onjoined(res.alreadyMember);
       return;
@@ -204,7 +247,7 @@
   };
 
   const handleClose = () => {
-    if (cloud.verified && preview?.kind !== 'offline') {
+    if (canJoinDirect && preview?.kind !== 'offline') {
       shared.clearPendingJoin();
     }
     onclose();
@@ -238,9 +281,7 @@
         >
           {displayCode}
         </p>
-        <div
-          class={['grid gap-2', cloud.verified && 'min-[23rem]:grid-cols-2']}
-        >
+        <div class={['grid gap-2', canJoinDirect && 'min-[23rem]:grid-cols-2']}>
           <UiButton
             size="compact"
             variant="outline"
@@ -250,7 +291,7 @@
             <Icon name="copy" size={16} />
             Copy code
           </UiButton>
-          {#if cloud.verified}
+          {#if canJoinDirect}
             <UiButton
               size="compact"
               variant="outline"
@@ -272,7 +313,7 @@
       </div>
     {/if}
 
-    {#if !cloud.verified}
+    {#if !canJoinDirect}
       <p class="text-base text-muted-foreground">Sign in to join</p>
     {:else}
       {#if !showInvite}
@@ -297,7 +338,11 @@
         </form>
       {/if}
 
-      {#if problem}
+      {#if inCooldown}
+        <p role="alert" class={PROBLEM}>
+          Too many tries · {cooldownSeconds}s
+        </p>
+      {:else if problem}
         <p role="alert" class={PROBLEM}>{problem}</p>
       {/if}
 
@@ -324,6 +369,26 @@
             </p>
           {/if}
         </div>
+      {:else if checkingInvite}
+        <div class="grid gap-2 rounded-panel border border-border bg-card p-3">
+          <p class="text-base font-semibold text-muted-foreground">
+            Checking code
+          </p>
+        </div>
+      {/if}
+
+      {#if !cloud.verified && cloud.canShare && !shared.active}
+        <UiButton
+          variant="outline"
+          size="compact"
+          class="w-full {BORDERED}"
+          aria-disabled={busy === 'join'}
+          onclick={() => {
+            if (busy === 'join') return;
+            onclose();
+            onsignin();
+          }}>Sign in</UiButton
+        >
       {/if}
     {/if}
   </div>
@@ -339,20 +404,22 @@
 {/snippet}
 
 {#snippet actions()}
-  {#if !cloud.verified}
-    <UiButton
-      variant="primary"
-      class="w-full"
-      onclick={() => {
-        onclose();
-        onsignin();
-      }}>Sign in</UiButton
-    >
+  {#if !canJoinDirect}
+    {#if cloud.canShare}
+      <UiButton
+        variant="primary"
+        class="w-full"
+        onclick={() => {
+          onclose();
+          onsignin();
+        }}>Sign in</UiButton
+      >
+    {/if}
   {:else if preview?.kind === 'offline'}
     <UiButton
       variant="outline"
       class="w-full {BORDERED}"
-      aria-disabled={busy !== null}
+      aria-disabled={busy !== null || inCooldown}
       onclick={() => {
         if (typedCode) void runPreview(typedCode);
       }}>Try again</UiButton
@@ -363,7 +430,7 @@
       form={showInvite ? undefined : FORM_ID}
       variant="primary"
       class="w-full"
-      aria-disabled={busy !== null}
+      aria-disabled={busy !== null || inCooldown}
       onclick={() => {
         if (showInvite && typedCode) void runPreview(typedCode);
       }}>{busy === 'preview' ? 'Checking' : 'Check code'}</UiButton
@@ -385,7 +452,7 @@
       <UiButton
         variant="primary"
         class="w-full"
-        aria-disabled={busy !== null}
+        aria-disabled={busy !== null || inCooldown}
         onclick={() => void confirmJoin()}
         >{busy === 'join' ? 'Switching' : 'Switch trip'}</UiButton
       >
@@ -396,7 +463,7 @@
       <UiButton
         variant="primary"
         class="w-full"
-        aria-disabled={busy !== null}
+        aria-disabled={busy !== null || inCooldown}
         onclick={() => void confirmJoin()}
         >{busy === 'join' ? 'Joining' : 'End current trip and join'}</UiButton
       >
@@ -412,7 +479,7 @@
       >
       <UiButton
         variant="primary"
-        aria-disabled={busy !== null}
+        aria-disabled={busy !== null || inCooldown}
         onclick={() => void confirmJoin()}
         >{busy === 'join' ? 'Joining' : 'Join trip'}</UiButton
       >

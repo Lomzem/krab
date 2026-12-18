@@ -39,6 +39,12 @@ export type CloudStatus =
 
 export type CloudConfig = { clerkKey: string; convexUrl: string };
 
+export type CloudSyncOptions = {
+  readonly sharedConvexUrl?: string | null;
+};
+
+export type BeforeSignInHook = (userId: string) => Promise<void> | void;
+
 export type CloudParts = {
   auth: CloudAuth;
   transport: SyncTransport;
@@ -47,11 +53,20 @@ export type CloudParts = {
 const present = (value: string | undefined) =>
   value !== undefined && value.trim() !== '' ? value.trim() : null;
 
+export const sharedConvexUrl = (): string | null =>
+  present(import.meta.env.PUBLIC_CONVEX_URL);
+
 export const cloudConfig = (): CloudConfig | null => {
   const clerkKey = present(import.meta.env.PUBLIC_CLERK_PUBLISHABLE_KEY);
-  const convexUrl = present(import.meta.env.PUBLIC_CONVEX_URL);
+  const convexUrl = sharedConvexUrl();
   return clerkKey && convexUrl ? { clerkKey, convexUrl } : null;
 };
+
+const isBlockedAccountMarker = (marker: string): boolean =>
+  marker.startsWith('active:') ||
+  marker === 'legacy' ||
+  marker === 'expired' ||
+  marker.startsWith('leaving:');
 
 const browserParts = (config: CloudConfig): CloudParts => ({
   auth: clerkAuth(config.clerkKey),
@@ -72,17 +87,54 @@ const resultOf = <A, E>(effect: Effect.Effect<A, E>) =>
 export class CloudSync {
   status = $state.raw<CloudStatus>({ kind: 'unconfigured' });
   readonly providers: readonly Provider[];
-  #callback: ReturnType<typeof socialReturn>;
+  #callback = $state.raw<ReturnType<typeof socialReturn>>(null);
   #session = $state<Session>('anonymous');
   #userId = $state<string | null>(null);
-  #marker = '';
+  #marker = $state('');
+  #fenceCount = $state(0);
   #generation = new AbortController();
   #checking: Promise<void> | null = null;
   #authListeners: readonly (() => void)[] = [];
+  #signInHooks: readonly BeforeSignInHook[] = [];
   #signOutHooks: readonly (() => Promise<void> | void)[] = [];
 
   get configured() {
     return this.#parts !== null;
+  }
+  get accountConfigured() {
+    return this.#parts !== null;
+  }
+  get sharedConfigured() {
+    return this.#sharedConfigured;
+  }
+  get convexUrl(): string | null {
+    return this.#convexUrl;
+  }
+  get canShare() {
+    return this.#parts !== null;
+  }
+  get canJoin() {
+    return this.#sharedConfigured;
+  }
+  get fencing() {
+    return this.#fenceCount > 0;
+  }
+  get hasPendingAccountBoot(): boolean {
+    if (!this.#parts) return false;
+    if (this.#callback !== null) return true;
+    const marker = accountMarker();
+    return marker.startsWith('active:') || marker === 'legacy';
+  }
+  get guestEligible(): boolean {
+    if (!this.#sharedConfigured || this.#fenceCount > 0) return false;
+    if (!this.#parts) return true;
+    if (this.#session !== 'anonymous' && this.#session !== 'no-session') {
+      return false;
+    }
+    if (this.#callback !== null) return false;
+    if (isBlockedAccountMarker(this.#marker)) return false;
+    if (isBlockedAccountMarker(accountMarker())) return false;
+    return true;
   }
   get userId(): string | null {
     return this.#session === 'verified' ? this.#userId : null;
@@ -116,13 +168,28 @@ export class CloudSync {
   }
 
   readonly #parts: CloudParts | null;
+  readonly #convexUrl: string | null;
+  readonly #sharedConfigured: boolean;
   readonly #trips: TripSync;
   readonly #engine: SyncEngine | null;
   #pending = 0;
 
-  constructor(trips: TripSync, parts: CloudParts | null) {
+  constructor(
+    trips: TripSync,
+    parts: CloudParts | null,
+    options?: CloudSyncOptions
+  ) {
     this.#trips = trips;
     this.#parts = parts;
+    const resolvedUrl =
+      options?.sharedConvexUrl !== undefined
+        ? options.sharedConvexUrl
+        : sharedConvexUrl();
+    this.#convexUrl = resolvedUrl;
+    this.#sharedConfigured =
+      options?.sharedConvexUrl !== undefined
+        ? options.sharedConvexUrl !== null
+        : parts !== null || resolvedUrl !== null;
     this.#engine = parts && this.#engineFor(parts);
     const providers: Provider[] = [];
     if (parts && import.meta.env.PUBLIC_GOOGLE_SIGN_IN === 'true')
@@ -136,7 +203,10 @@ export class CloudSync {
 
   static fromEnv(trips: TripSync) {
     const config = cloudConfig();
-    return new CloudSync(trips, config && browserParts(config));
+    const convexUrl = sharedConvexUrl();
+    return new CloudSync(trips, config && browserParts(config), {
+      sharedConvexUrl: convexUrl
+    });
   }
 
   #engineFor(parts: CloudParts) {
@@ -200,11 +270,31 @@ export class CloudSync {
     };
   }
 
+  onBeforeSignIn(hook: BeforeSignInHook): () => void {
+    this.#signInHooks = [...this.#signInHooks, hook];
+    return () => {
+      this.#signInHooks = this.#signInHooks.filter((other) => other !== hook);
+    };
+  }
+
   onBeforeSignOut(hook: () => Promise<void> | void): () => void {
     this.#signOutHooks = [...this.#signOutHooks, hook];
     return () => {
       this.#signOutHooks = this.#signOutHooks.filter((other) => other !== hook);
     };
+  }
+
+  async #runBeforeSignIn(userId: string): Promise<boolean> {
+    for (const hook of [...this.#signInHooks]) {
+      const ok = await Promise.resolve()
+        .then(() => hook(userId))
+        .then(
+          () => true,
+          () => false
+        );
+      if (!ok) return false;
+    }
+    return true;
   }
 
   getToken(userId: string) {
@@ -327,10 +417,23 @@ export class CloudSync {
       this.#follow('expired');
       return;
     }
-    this.#begin(identity);
+    await this.#begin(identity, generation, 'restore');
   }
 
-  #begin({ userId, email }: Identity) {
+  async #begin(
+    { userId, email }: Identity,
+    generation: AbortController,
+    source: 'interactive' | 'restore'
+  ): Promise<boolean> {
+    this.#fenceCount += 1;
+    const fenced = await this.#runBeforeSignIn(userId).finally(() => {
+      this.#fenceCount = Math.max(0, this.#fenceCount - 1);
+    });
+    if (!this.#current(generation)) return false;
+    if (!fenced) {
+      if (source === 'restore') this.#pause('error');
+      return false;
+    }
     this.#userId = userId;
     this.#session = 'verified';
     this.#callback = null;
@@ -349,6 +452,7 @@ export class CloudSync {
     };
     this.#notifyAuth();
     void this.#engine?.start(userId);
+    return true;
   }
 
   wrote(pending: number) {
@@ -401,7 +505,8 @@ export class CloudSync {
     if (
       this.status.kind !== 'signed-out' ||
       this.signOutFailed ||
-      this.#session === 'leaving'
+      this.#session === 'leaving' ||
+      this.fencing
     )
       return 'failed';
     this.#invalidate();
@@ -413,7 +518,14 @@ export class CloudSync {
     if (!this.#current(generation) || Exit.isFailure(exit)) return 'failed';
     const verified = exit.value;
     if (Result.isFailure(verified)) return verified.failure.problem;
-    if (verified.success) this.#begin(verified.success);
+    if (verified.success) {
+      const began = await this.#begin(
+        verified.success,
+        generation,
+        'interactive'
+      );
+      if (!began) return 'failed';
+    }
     return null;
   }
 

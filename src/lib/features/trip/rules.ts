@@ -143,9 +143,12 @@ export type Placed = { trip: Trip; drop: Drop; gear: Gear; isNew: boolean };
 
 export const findDrop = (
   trips: readonly Trip[],
-  dropId: string
+  dropId: string,
+  tripId?: string
 ): FoundDrop | null => {
-  for (const trip of trips) {
+  const candidates =
+    tripId === undefined ? trips : trips.filter((trip) => trip.id === tripId);
+  for (const trip of candidates) {
     const drop = trip.drops.find((item) => item.id === dropId);
     const gear = drop && trip.gear.find((item) => item.id === drop.gearId);
     if (drop) return gear ? { trip, drop, gear } : null;

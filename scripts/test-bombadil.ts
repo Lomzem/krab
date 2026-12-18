@@ -21,6 +21,7 @@ import {
   type Route
 } from '@playwright/test';
 import {
+  CLERK_HOST,
   createConvexRelay,
   createRelayContext,
   openPage,
@@ -29,15 +30,16 @@ import {
   type RelayUser
 } from '../e2e/convex-relay';
 
-const SCENARIOS = ['solo-320', 'solo-393', 'shared-393'] as const;
+const SCENARIOS = ['solo-320', 'solo-393', 'shared-393', 'guest-393'] as const;
 type ScenarioName = (typeof SCENARIOS)[number];
+type ScenarioMode = 'solo' | 'shared' | 'guest';
 
 type ScenarioConfig = {
   readonly name: ScenarioName;
   readonly width: number;
   readonly height: number;
   readonly specPath: string;
-  readonly shared: boolean;
+  readonly mode: ScenarioMode;
 };
 
 const SCENARIO_CONFIGS: Record<ScenarioName, ScenarioConfig> = {
@@ -46,21 +48,28 @@ const SCENARIO_CONFIGS: Record<ScenarioName, ScenarioConfig> = {
     width: 320,
     height: 640,
     specPath: 'e2e/bombadil/solo.bombadil.ts',
-    shared: false
+    mode: 'solo'
   },
   'solo-393': {
     name: 'solo-393',
     width: 393,
     height: 852,
     specPath: 'e2e/bombadil/solo.bombadil.ts',
-    shared: false
+    mode: 'solo'
   },
   'shared-393': {
     name: 'shared-393',
     width: 393,
     height: 852,
     specPath: 'e2e/bombadil/shared.bombadil.ts',
-    shared: true
+    mode: 'shared'
+  },
+  'guest-393': {
+    name: 'guest-393',
+    width: 393,
+    height: 852,
+    specPath: 'e2e/bombadil/guest.bombadil.ts',
+    mode: 'guest'
   }
 };
 
@@ -72,8 +81,8 @@ const FICTIONAL_ENV = {
 } as const;
 
 const FICTIONAL_COORDS = {
-  latitude: 47.61,
-  longitude: -122.34,
+  latitude: -47.1234,
+  longitude: -128.6543,
   accuracy: 8
 } as const;
 
@@ -146,6 +155,7 @@ type ScenarioRunResult = {
   readonly tracePath: string;
   readonly coverage: CoverageSummary;
   readonly leakedNetworkUrls: readonly string[];
+  readonly leakedClerkUrls: readonly string[];
   readonly partnerErrors: readonly string[];
   readonly violationLines: readonly string[];
 };
@@ -164,7 +174,7 @@ const parseArgs = (argv: readonly string[]) => {
   for (const name of scenarios) {
     assert.ok(
       (SCENARIOS as readonly string[]).includes(name),
-      `Unknown --scenario "${name}". Expected solo-320, solo-393, shared-393, or all`
+      `Unknown --scenario "${name}". Expected solo-320, solo-393, shared-393, guest-393, or all`
     );
   }
   return { scenarios, duration, traceDir, forceBuild };
@@ -215,6 +225,25 @@ const readVersionLine = (bin: string, args: readonly string[]): string => {
   const res = spawnSync(bin, args, { encoding: 'utf8' });
   const text = `${res.stdout}\n${res.stderr}`.trim();
   return text.split('\n')[0] ?? 'unknown';
+};
+
+const readClerkChunkPaths = (repoRoot: string): readonly string[] => {
+  const manifestPath = join(
+    repoRoot,
+    '.svelte-kit',
+    'output',
+    'client',
+    '.vite',
+    'manifest.json'
+  );
+  if (!existsSync(manifestPath)) return [];
+  const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
+    string,
+    { readonly name?: string; readonly file?: string }
+  >;
+  return Object.values(raw)
+    .filter((entry) => entry.name === 'cloud-clerk' && Boolean(entry.file))
+    .map((entry) => `/${entry.file ?? ''}`);
 };
 
 const buildHasCloudConfig = (buildDir: string): boolean => {
@@ -661,6 +690,73 @@ const stringArrayProp = (
     : [];
 };
 
+const evaluateGuestCoverage = (
+  steps: readonly TraceStep[]
+): CoverageSummary => {
+  const checks: Record<string, boolean> = {
+    appReady: false,
+    joinedAsGuest: false,
+    nextDropChecked: false,
+    droppedAsGuest: false,
+    dirtyDraftProtected: false,
+    renamedAsGuest: false,
+    reloadedAsGuest: false,
+    leftAsGuest: false,
+    pastArchiveInspected: false
+  };
+  let nonWaitActions = 0;
+  let keptEditing = false;
+  let discarded = false;
+  let sawReload = false;
+  let sawLeaveClick = false;
+  for (const step of steps) {
+    if (
+      step.action !== null &&
+      step.action !== undefined &&
+      step.action !== 'Wait'
+    ) {
+      nonWaitActions += 1;
+    }
+    const snap = uiSnapOf(step);
+    if (!snap) continue;
+    if (snap.appUsable === true) checks.appReady = true;
+    const crewLabel =
+      typeof snap.crewButtonLabel === 'string' ? snap.crewButtonLabel : '';
+    const live = crewLabel.includes('live');
+    if (live) {
+      checks.joinedAsGuest = true;
+      if (sawReload) checks.reloadedAsGuest = true;
+    }
+    if (snap.nextDropOpen === true) checks.nextDropChecked = true;
+    const toast = typeof snap.toastText === 'string' ? snap.toastText : '';
+    if (checks.joinedAsGuest && /dropped/i.test(toast)) {
+      checks.droppedAsGuest = true;
+    }
+    const last =
+      typeof snap.lastActionSummary === 'string' ? snap.lastActionSummary : '';
+    if (last === 'Click:Keep editing') keptEditing = true;
+    if (last === 'Click:Discard changes') discarded = true;
+    if (keptEditing && discarded) checks.dirtyDraftProtected = true;
+    if (snap.crewNameSaved === true) checks.renamedAsGuest = true;
+    if (last === 'Reload' && checks.renamedAsGuest) sawReload = true;
+    if (last === 'Click:Leave trip' && checks.reloadedAsGuest) {
+      sawLeaveClick = true;
+    }
+    if (sawLeaveClick && crewLabel === '') checks.leftAsGuest = true;
+    if (
+      checks.leftAsGuest &&
+      snap.pastTripDetailOpen === true &&
+      snap.gearSheetOpen === true
+    ) {
+      checks.pastArchiveInspected = true;
+    }
+  }
+  const missing = Object.entries(checks)
+    .filter(([, hit]) => !hit)
+    .map(([name]) => name);
+  return { steps: steps.length, nonWaitActions, checks, missing };
+};
+
 const evaluateSharedCoverage = (
   steps: readonly TraceStep[],
   controlCounts: Readonly<Partial<Record<string, number>>>
@@ -941,6 +1037,7 @@ const runScenario = async (
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const controlCounts: Partial<Record<string, number>> = {};
   const leakedNetworkUrls: string[] = [];
+  const leakedClerkUrls: string[] = [];
   const partnerErrors: string[] = [];
   let chromeProc: ChildProcess | null = null;
   let bombadilProc: ChildProcess | null = null;
@@ -1151,7 +1248,7 @@ const runScenario = async (
     });
     primaryContext.on('request', (request) => {
       const reqUrl = request.url();
-      if (reqUrl.includes('47.61') || reqUrl.includes('-122.34')) {
+      if (reqUrl.includes('-47.1234') || reqUrl.includes('-128.6543')) {
         leakedNetworkUrls.push(reqUrl);
       }
     });
@@ -1159,7 +1256,7 @@ const runScenario = async (
       localStorage.setItem('krab.location-explained', 'yes');
     });
 
-    if (config.shared) {
+    if (config.mode === 'shared') {
       const relay = createConvexRelay();
       hostHandle = await relay.attachContext(
         primaryContext,
@@ -1198,6 +1295,95 @@ const runScenario = async (
         server.origin
       );
       partnerPage = sharedSetup.partnerPage;
+    } else if (config.mode === 'guest') {
+      const relay = createConvexRelay();
+      const clerkChunks = readClerkChunkPaths(repoRoot);
+      const created = await relay.runMutation<{
+        readonly kind: string;
+        readonly snapshot?: {
+          readonly session: { readonly inviteCode: string };
+        };
+      }>(HOST_USER.userId, 'shared:createSession', {
+        opId: 'op_bombadil_guest_host_create',
+        sessionId: 'sess_bombadil_guest',
+        displayName: 'Skipper H'
+      });
+      const code = created.snapshot?.session.inviteCode ?? '';
+      assert.equal(code.length, 6, 'Expected 6-character guest invite code');
+      await relay.runMutation(HOST_USER.userId, 'shared:applyOps', {
+        sessionId: 'sess_bombadil_guest',
+        membershipGen: 1,
+        ops: [
+          {
+            opId: 'op_bombadil_guest_seed_drop',
+            op: {
+              type: 'placeDrop',
+              dropId: 'drop_guest_seed_1',
+              gearId: 'gear_guest_seed_1',
+              kind: 'pot',
+              placedAt: Date.now() - 60_000,
+              position: { lat: -47.1234, lon: -128.6543, accuracyM: 8 },
+              noPosition: null,
+              label: 'North buoy',
+              bait: 'Chicken',
+              depthFt: 45,
+              notes: 'Seed note'
+            }
+          }
+        ]
+      });
+      hostHandle = await relay.attachContext(primaryContext, [], {
+        blockClerk: true,
+        routeWebSocket: false
+      });
+      await primaryContext.route(
+        (url) =>
+          url.hostname === CLERK_HOST || clerkChunks.includes(url.pathname),
+        (route) => {
+          leakedClerkUrls.push(route.request().url());
+          return route.abort('blockedbyclient');
+        }
+      );
+      primaryContext.on('request', (request) => {
+        const reqUrl = request.url();
+        const parsed = Result.try(() => new URL(reqUrl));
+        if (
+          Result.isSuccess(parsed) &&
+          (parsed.success.hostname === CLERK_HOST ||
+            clerkChunks.includes(parsed.success.pathname))
+        ) {
+          leakedClerkUrls.push(reqUrl);
+        }
+      });
+      await primaryContext.addInitScript(
+        ({ targetWsUrl, chunks }) => {
+          Reflect.set(window, '__krabClerkChunks', chunks);
+          const NativeWebSocket = window.WebSocket;
+          const Wrapped = function (
+            this: WebSocket,
+            url: string | URL,
+            protocols?: string | string[]
+          ) {
+            const href = typeof url === 'string' ? url : url.href;
+            const rewritten = href.includes('fictional-crew-42.convex.cloud')
+              ? targetWsUrl
+              : url;
+            return protocols === undefined
+              ? new NativeWebSocket(rewritten)
+              : new NativeWebSocket(rewritten, protocols);
+          };
+          Object.setPrototypeOf(Wrapped, NativeWebSocket);
+          Wrapped.prototype = NativeWebSocket.prototype;
+          window.WebSocket = Wrapped as unknown as typeof WebSocket;
+        },
+        { targetWsUrl: server.wsUrl, chunks: [...clerkChunks] }
+      );
+      await primaryPage.goto(`${server.origin}/?join=${code}`);
+      const joinDlg = primaryPage.getByRole('dialog', { name: 'Join trip' });
+      await joinDlg.waitFor({ state: 'visible', timeout: 10_000 });
+      await joinDlg
+        .getByRole('button', { name: 'Join trip' })
+        .waitFor({ state: 'visible', timeout: 10_000 });
     } else {
       await primaryContext.route(
         'https://tiles.openfreemap.org/**',
@@ -1246,9 +1432,14 @@ const runScenario = async (
           inspectorProc = proc;
         })
       : [];
-    const coverage = config.shared
-      ? evaluateSharedCoverage(steps, controlCounts)
-      : evaluateSoloCoverage(steps);
+    let coverage: CoverageSummary;
+    if (config.mode === 'shared') {
+      coverage = evaluateSharedCoverage(steps, controlCounts);
+    } else if (config.mode === 'guest') {
+      coverage = evaluateGuestCoverage(steps);
+    } else {
+      coverage = evaluateSoloCoverage(steps);
+    }
     const violationLines = `${cliResult.stdout}\n${cliResult.stderr}`
       .split('\n')
       .filter((line) => line.trim() !== '')
@@ -1261,6 +1452,10 @@ const runScenario = async (
       tracePath,
       coverage,
       leakedNetworkUrls,
+      leakedClerkUrls:
+        config.mode === 'guest'
+          ? [...leakedClerkUrls, ...(hostHandle?.clerkRequests() ?? [])]
+          : [],
       partnerErrors,
       violationLines
     };
@@ -1293,7 +1488,8 @@ assert.ok(
 );
 
 await mkdir(args.traceDir, { recursive: true });
-const needsShared = args.scenarios.includes('shared-393');
+const needsShared =
+  args.scenarios.includes('shared-393') || args.scenarios.includes('guest-393');
 ensureAppBuilt(repoRoot, needsShared, args.forceBuild);
 
 console.log(
@@ -1316,6 +1512,7 @@ for (const scenarioName of args.scenarios) {
     result.exitCode === 0 &&
     result.coverage.missing.length === 0 &&
     result.leakedNetworkUrls.length === 0 &&
+    result.leakedClerkUrls.length === 0 &&
     result.partnerErrors.length === 0;
   const status = ok ? 'PASS' : 'FAIL';
   console.log(
@@ -1329,6 +1526,11 @@ for (const scenarioName of args.scenarios) {
   if (result.leakedNetworkUrls.length > 0) {
     console.error(
       `  Coordinate leakage [${result.name}]: ${result.leakedNetworkUrls.join(', ')}`
+    );
+  }
+  if (result.leakedClerkUrls.length > 0) {
+    console.error(
+      `  Clerk leakage [${result.name}]: ${result.leakedClerkUrls.join(', ')}`
     );
   }
   if (result.partnerErrors.length > 0) {

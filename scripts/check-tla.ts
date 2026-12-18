@@ -14,11 +14,33 @@ const EXPECTED_TLC_BANNER = 'TLC2 Version 2.19';
 const DOCKER_IMAGE =
   'eclipse-temurin:21-jre@sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b';
 const TIMEOUT_MS = 55_000;
+const GUEST_THRESHOLD_MS = 45_000;
 const JAR_RELATIVE_PATH = '.tools/tla2tools.jar';
 const SPEC_PATH = 'tla/KrabMultiplayer.tla';
 
-const LANES = ['protocol', 'rebase', 'accounts-switch', 'ending'] as const;
+const LANES = [
+  'protocol',
+  'rebase',
+  'accounts-switch',
+  'ending',
+  'guest-auth',
+  'guest-identity'
+] as const;
 type Lane = (typeof LANES)[number];
+
+const GUEST_LANES: ReadonlySet<Lane> = new Set([
+  'guest-auth',
+  'guest-identity'
+]);
+
+const LEGACY_EXACT_COUNTS: Partial<
+  Record<Lane, { readonly generated: number; readonly distinct: number }>
+> = {
+  protocol: { generated: 94_350, distinct: 21_796 },
+  rebase: { generated: 145_739, distinct: 32_638 },
+  'accounts-switch': { generated: 130_311, distinct: 32_342 },
+  ending: { generated: 168_959, distinct: 36_960 }
+};
 
 type LaneResult = {
   readonly lane: Lane;
@@ -34,6 +56,30 @@ const sha256Hex = (bytes: Buffer): string =>
 
 const isLane = (value: string): value is Lane =>
   (LANES as readonly string[]).includes(value);
+
+const stripTlaComments = (source: string): string =>
+  source.replaceAll(/\(\*[\s\S]*?\*\)/g, '').replaceAll(/\\\*[^\r\n]*/g, '');
+
+const validateConfigFile = async (
+  repoRoot: string,
+  lane: Lane,
+  configRelPath: string
+): Promise<void> => {
+  const raw = await readFile(join(repoRoot, configRelPath), 'utf8');
+  const cleaned = stripTlaComments(raw);
+  assert.ok(
+    !/^\s*SYMMETRY\b/im.test(cleaned),
+    `[${lane}] ${configRelPath} must not declare SYMMETRY`
+  );
+  assert.ok(
+    !/^\s*(?:ACTION_)?CONSTRAINT\b/im.test(cleaned),
+    `[${lane}] ${configRelPath} must not declare CONSTRAINT or ACTION_CONSTRAINT`
+  );
+  assert.ok(
+    /^\s*PROPERTY\s+\S+/m.test(cleaned),
+    `[${lane}] ${configRelPath} must declare a temporal PROPERTY`
+  );
+};
 
 const readFlag = (argv: readonly string[], flag: string): string | null => {
   const idx = argv.indexOf(flag);
@@ -127,7 +173,8 @@ const invokeTlc = (
   jarPath: string,
   configRelPath: string,
   localJavaBin: string | null,
-  metaDir: string
+  metaDir: string,
+  timeoutMs: number
 ): {
   readonly status: number | null;
   readonly signal: NodeJS.Signals | null;
@@ -156,7 +203,7 @@ const invokeTlc = (
       {
         cwd: repoRoot,
         encoding: 'utf8',
-        timeout: TIMEOUT_MS,
+        timeout: timeoutMs,
         maxBuffer: 16 * 1024 * 1024
       }
     );
@@ -197,7 +244,7 @@ const invokeTlc = (
     {
       cwd: repoRoot,
       encoding: 'utf8',
-      timeout: TIMEOUT_MS,
+      timeout: timeoutMs,
       maxBuffer: 16 * 1024 * 1024
     }
   );
@@ -283,25 +330,48 @@ console.log(`TLC backend: ${backend}`);
 const results: LaneResult[] = [];
 for (const lane of selectedLanes) {
   const configRelPath = `tla/KrabMultiplayer.${lane}.cfg`;
+  await validateConfigFile(repoRoot, lane, configRelPath);
+  const isGuest = GUEST_LANES.has(lane);
+  const timeoutMs = isGuest ? GUEST_THRESHOLD_MS : TIMEOUT_MS;
   const run = invokeTlc(
     repoRoot,
     jarPath,
     configRelPath,
     localJavaBin,
-    join(scratchDir, lane)
+    join(scratchDir, lane),
+    timeoutMs
   );
   if (reportDir !== null) {
     await writeFile(join(reportDir, `${lane}.log`), run.output, 'utf8');
   }
   assert.ok(
     !run.timedOut,
-    `[${lane}] TLC exceeded ${String(TIMEOUT_MS / 1000)}s hard timeout`
+    `[${lane}] TLC exceeded ${String(timeoutMs / 1000)}s hard timeout`
   );
   assert.ok(
     run.status === 0 && run.signal === null,
     `[${lane}] TLC exited with status=${String(run.status)} signal=${String(run.signal)}\n${run.output}`
   );
   const parsed = parseTlcOutput(lane, run.output, run.elapsedMs);
+  if (isGuest) {
+    assert.ok(
+      parsed.elapsedMs < GUEST_THRESHOLD_MS,
+      `[${lane}] Guest lane took ${(parsed.elapsedMs / 1000).toFixed(2)}s, exceeding ${String(GUEST_THRESHOLD_MS / 1000)}s limit`
+    );
+  }
+  const exactLegacy = LEGACY_EXACT_COUNTS[lane];
+  if (exactLegacy !== undefined) {
+    assert.equal(
+      parsed.generated,
+      exactLegacy.generated,
+      `[${lane}] Legacy generated state count drifted (got ${String(parsed.generated)}, expected ${String(exactLegacy.generated)})`
+    );
+    assert.equal(
+      parsed.distinct,
+      exactLegacy.distinct,
+      `[${lane}] Legacy distinct state count drifted (got ${String(parsed.distinct)}, expected ${String(exactLegacy.distinct)})`
+    );
+  }
   results.push(parsed);
   console.log(
     `PASS [${parsed.lane}] ${String(parsed.generated)} generated, ${String(parsed.distinct)} distinct, depth ${String(parsed.depth)}, ${(parsed.elapsedMs / 1000).toFixed(2)}s (${parsed.version})`

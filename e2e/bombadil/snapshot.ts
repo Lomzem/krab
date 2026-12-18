@@ -7,10 +7,10 @@ import {
 } from '@antithesishq/bombadil/browser';
 
 export const FICTIONAL_COORDS = {
-  latitude: 47.61,
-  longitude: -122.34,
-  latText: '47.61',
-  lngText: '-122.34'
+  latitude: -47.1234,
+  longitude: -128.6543,
+  latText: '-47.1234',
+  lngText: '-128.6543'
 } as const;
 
 export const ALLOWED_PREPARED_DEPTHS = ['0 ft', '45 ft', '60 ft'] as const;
@@ -85,6 +85,9 @@ export type ActionTargets = {
   crewReapply: ClickTarget | null;
   crewKeepLatest: ClickTarget | null;
   crewDismissRecovery: ClickTarget | null;
+  crewSaveName: ClickTarget | null;
+  crewLeaveTrip: ClickTarget | null;
+  joinConfirm: ClickTarget | null;
   accountButton: ClickTarget | null;
 };
 
@@ -96,6 +99,7 @@ export type UiSnapshot = {
   consoleErrorCount: number;
   consoleErrors: string[];
   leakedCoordUrls: string[];
+  clerkResourceUrls: string[];
   activeTab: string | null;
   visibleTabPanelCount: number;
   appUsable: boolean;
@@ -141,11 +145,15 @@ export type UiSnapshot = {
   pastTripListCount: number;
   pastTripDetailOpen: boolean;
   pastTripHasActiveOnlyControls: boolean;
+  pastDropHasDeleteDrop: boolean;
   toastText: string;
   hasUndoButton: boolean;
   crewButtonLabel: string | null;
   crewAlertAttr: string | null;
   crewSheetOpen: boolean;
+  crewNameSaved: boolean;
+  crewDisplayNameValue: string;
+  joinSheetOpen: boolean;
   hasConflictResolutionButtons: boolean;
   conflictDrafts: string[];
   conflictBaitDrafts: string[];
@@ -342,6 +350,22 @@ const readLeakedCoordUrls = (win: Window): string[] => {
   return leaked;
 };
 
+const readClerkResourceUrls = (win: Window): string[] => {
+  const entries = win.performance.getEntriesByType('resource');
+  const rawChunks: unknown = Reflect.get(win, '__krabClerkChunks');
+  const chunks = Array.isArray(rawChunks)
+    ? rawChunks.filter((item): item is string => typeof item === 'string')
+    : [];
+  const hits: string[] = [];
+  for (const entry of entries) {
+    const url = entry.name;
+    if (/clerk/i.test(url) || chunks.some((chunk) => url.includes(chunk))) {
+      hits.push(url);
+    }
+  }
+  return hits;
+};
+
 const isRunningAnimation = (doc: Document, el: Element): boolean =>
   el
     .getAnimations()
@@ -361,7 +385,7 @@ const collectClippedControls = (
   for (const button of buttons) {
     const label = accessibleLabel(doc, button);
     const isKeyAction =
-      /^(Close|Save|Save catch|Retry save|Done|Keep editing|Discard changes|Collect|Reapply|Keep latest|End trip|Leave trip|Join trip)$/.test(
+      /^(Close|Save|Save catch|Save name|Retry save|Done|Keep editing|Discard changes|Collect|Reapply|Keep latest|End trip|Leave trip|Join trip|Check code)$/.test(
         label
       );
     if (!isKeyAction) continue;
@@ -633,6 +657,7 @@ const readPastTrips = (
       listCount: 0,
       detailOpen: false,
       hasActiveOnlyControls: false,
+      pastDropHasDeleteDrop: false,
       tripRows: [] as ClickTarget[],
       dropRows: [] as ClickTarget[],
       backButton: null as ClickTarget | null
@@ -667,10 +692,15 @@ const readPastTrips = (
     detailOpen &&
     gearDialog !== null &&
     findButton(gearDialog, doc, win, (l) => activeOnlyPattern.test(l)) !== null;
+  const pastDropHasDeleteDrop =
+    detailOpen &&
+    gearDialog !== null &&
+    findButton(gearDialog, doc, win, (l) => l === 'Delete drop') !== null;
   return {
     listCount: tripButtons.length,
     detailOpen,
     hasActiveOnlyControls: activeInMain || activeInDialog,
+    pastDropHasDeleteDrop,
     tripRows,
     dropRows,
     backButton
@@ -694,6 +724,18 @@ const readCrewAndConflicts = (doc: Document, win: Window) => {
         d.getAttribute('role') === 'dialog' &&
         accessibleLabel(doc, d) === 'Crew'
     ) ?? null;
+  const joinDialog =
+    dialogs.find(
+      (d) =>
+        d.getAttribute('role') === 'dialog' &&
+        accessibleLabel(doc, d) === 'Join trip'
+    ) ?? null;
+  const crewNameSaved =
+    crewDialog !== null &&
+    cleanText(crewDialog.textContent).includes('Name saved');
+  const crewDisplayNameValue = crewDialog
+    ? valueByLabel(crewDialog, doc, /^Display name$/i)
+    : '';
   const conflictDrafts = crewDialog
     ? [...crewDialog.querySelectorAll('[data-conflict-draft]')].map((el) =>
         cleanText(el.textContent)
@@ -731,6 +773,9 @@ const readCrewAndConflicts = (doc: Document, win: Window) => {
     crewButtonLabel,
     crewAlertAttr,
     crewDialog,
+    crewNameSaved,
+    crewDisplayNameValue,
+    joinDialog,
     hasConflictResolutionButtons,
     conflictDrafts,
     conflictBaitDrafts,
@@ -744,6 +789,7 @@ const collectDialogTargets = (
   topDialog: HTMLElement | null,
   confirmDialog: HTMLElement | null,
   crewDialog: HTMLElement | null,
+  joinDialog: HTMLElement | null,
   doc: Document,
   win: Window
 ) => {
@@ -849,6 +895,23 @@ const collectDialogTargets = (
     crewDismissRecovery: crewDialog
       ? findTarget(crewDialog, doc, win, (l) => l === 'Dismiss')
       : null,
+    crewSaveName: crewDialog
+      ? findTarget(crewDialog, doc, win, (l) => l === 'Save name')
+      : null,
+    crewLeaveTrip: crewDialog
+      ? findTarget(crewDialog, doc, win, (l) => l === 'Leave trip')
+      : null,
+    joinConfirm: joinDialog
+      ? findTarget(
+          joinDialog,
+          doc,
+          win,
+          (l) =>
+            l === 'Join trip' ||
+            l === 'Switch trip' ||
+            l === 'End current trip and join'
+        )
+      : null,
     accountButton: findTarget(root, doc, win, (l) => /^Account/.test(l))
   };
 };
@@ -950,6 +1013,7 @@ export const ui = extract((state: State): UiSnapshot => {
     topDialog,
     confirmDialog,
     crew.crewDialog,
+    crew.joinDialog,
     doc,
     win
   );
@@ -972,6 +1036,7 @@ export const ui = extract((state: State): UiSnapshot => {
     consoleErrorCount: consoleErrors.length,
     consoleErrors: consoleErrors.slice(0, 3),
     leakedCoordUrls: readLeakedCoordUrls(win),
+    clerkResourceUrls: readClerkResourceUrls(win),
     activeTab,
     visibleTabPanelCount: visiblePanels.length,
     appUsable,
@@ -1022,11 +1087,15 @@ export const ui = extract((state: State): UiSnapshot => {
     pastTripListCount: pastTrips.listCount,
     pastTripDetailOpen: pastTrips.detailOpen,
     pastTripHasActiveOnlyControls: pastTrips.hasActiveOnlyControls,
+    pastDropHasDeleteDrop: pastTrips.pastDropHasDeleteDrop,
     toastText,
     hasUndoButton: undoTarget !== null,
     crewButtonLabel: crew.crewButtonLabel,
     crewAlertAttr: crew.crewAlertAttr,
     crewSheetOpen: crew.crewDialog !== null,
+    crewNameSaved: crew.crewNameSaved,
+    crewDisplayNameValue: crew.crewDisplayNameValue,
+    joinSheetOpen: crew.joinDialog !== null,
     hasConflictResolutionButtons: crew.hasConflictResolutionButtons,
     conflictDrafts: crew.conflictDrafts,
     conflictBaitDrafts: crew.conflictBaitDrafts,

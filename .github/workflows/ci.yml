@@ -142,7 +142,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [protocol, rebase, accounts-switch, ending]
+        lane:
+          [
+            protocol,
+            rebase,
+            accounts-switch,
+            ending,
+            guest-auth,
+            guest-identity
+          ]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -158,9 +166,9 @@ jobs:
   properties:
     name: test:properties ${{ matrix.scenario }}
     env:
-      PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ matrix.scenario == 'shared-393' && 'pk_test_ZmljdGlvbmFsLWNyZXctNDIuY2xlcmsuYWNjb3VudHMuZGV2JA==' || '' }}
-      PUBLIC_CONVEX_URL: ${{ matrix.scenario == 'shared-393' && 'https://fictional-crew-42.convex.cloud' || '' }}
-      PUBLIC_GOOGLE_SIGN_IN: ${{ matrix.scenario == 'shared-393' && 'true' || '' }}
+      PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393') && 'pk_test_ZmljdGlvbmFsLWNyZXctNDIuY2xlcmsuYWNjb3VudHMuZGV2JA==' || '' }}
+      PUBLIC_CONVEX_URL: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393') && 'https://fictional-crew-42.convex.cloud' || '' }}
+      PUBLIC_GOOGLE_SIGN_IN: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393') && 'true' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     container:
@@ -169,7 +177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [solo-320, solo-393, shared-393]
+        scenario: [solo-320, solo-393, shared-393, guest-393]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

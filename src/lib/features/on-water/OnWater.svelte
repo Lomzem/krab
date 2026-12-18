@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Result } from 'effect';
   import { Button } from '@ui-sdk/svelte/button';
   import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
   import { elementRef } from '#lib/shared/element-ref.js';
@@ -101,7 +102,7 @@
   let destroyed = false;
 
   const ensureShared = (): Promise<SharedSessionController | null> => {
-    if (!cloud.configured) return Promise.resolve(null);
+    if (!cloud.canJoin) return Promise.resolve(null);
     if (shared !== null) return Promise.resolve(shared);
     sharedLoading ??= Promise.all([
       loadSharedController(),
@@ -143,6 +144,21 @@
       });
     return sharedLoading;
   };
+  const unsubSignInBarrier = cloud.onBeforeSignIn(async (userId) => {
+    const summary = await water.peekGuestSummary();
+    if (Result.isFailure(summary)) {
+      return Promise.reject(new Error('guest-summary-read-failed'));
+    }
+    if (!summary.success.hasGuestWork) return;
+    const controller = shared ?? (await ensureShared());
+    if (!controller) {
+      return Promise.reject(new Error('shared-controller-unavailable'));
+    }
+    await controller.displaceGuestForSignIn(userId);
+    water.clearNotice();
+    endedTripId = null;
+    dismissPrincipalSheets();
+  });
   water.observeQueued((pending) => {
     cloud.wrote(pending);
   });
@@ -256,11 +272,11 @@
   let accountOpen = $state(cloud.returningProvider !== null);
   let accountButton = $state<HTMLButtonElement>();
   let crewOpen = $state(false);
-  let joinOpen = $state(
+  let autoOpenedJoin =
     initialPendingJoin !== null &&
-      cloud.configured &&
-      cloud.returningProvider === null
-  );
+    cloud.canJoin &&
+    cloud.returningProvider === null;
+  let joinOpen = $state(autoOpenedJoin);
   let shareConfirmOpen = $state(false);
   let shareBusy = $state(false);
   let pendingIntent = $state<'share' | 'join' | null>(
@@ -288,19 +304,22 @@
   const gearSheet = new GearSheetSession({
     trips: () => allTrips,
     prepared: () => preparedSetups,
-    save: (dropId, edit, nextKind, sharedBase) =>
-      water.save(dropId, edit, nextKind, sharedBase),
-    reassign: (dropId, code, swapId) => water.reassign(dropId, code, swapId),
-    collect: (dropId) => water.collect(dropId),
-    lift: (dropId) => water.lift(dropId),
-    undoLift: (dropId, name) => water.undoLift(dropId, name),
-    move: async (dropId) => {
-      const moved = await water.move(dropId);
+    save: (dropId, edit, nextKind, sharedBase, tripId) =>
+      water.save(dropId, edit, nextKind, sharedBase, tripId),
+    reassign: (dropId, code, swapId, tripId) =>
+      water.reassign(dropId, code, swapId, tripId),
+    collect: (dropId, tripId) => water.collect(dropId, tripId),
+    lift: (dropId, tripId) => water.lift(dropId, tripId),
+    undoLift: (dropId, name, tripId) =>
+      water.undoLift(dropId, name, undefined, tripId),
+    move: async (dropId, tripId) => {
+      const moved = await water.move(dropId, tripId);
       now = Date.now();
       return moved;
     },
-    remove: (dropId) => water.remove(dropId),
-    undoCollect: (dropId, name) => water.undoCollect(dropId, name),
+    remove: (dropId, tripId) => water.remove(dropId, tripId),
+    undoCollect: (dropId, name, tripId) =>
+      water.undoCollect(dropId, name, undefined, tripId),
     saving: (dropId) => water.saving(dropId),
     placementBlocked: (code, id) => water.placementBlocked(code, id),
     observeStored: (observer) => {
@@ -321,8 +340,8 @@
     showOnMap: (target) => {
       show(target);
     },
-    isSharedDrop: (dropId) => water.isSharedDrop(dropId),
-    sharedRevOf: (dropId) => water.sharedRevOf(dropId)
+    isSharedDrop: (dropId, tripId) => water.isSharedDrop(dropId, tripId),
+    sharedRevOf: (dropId, tripId) => water.sharedRevOf(dropId, tripId)
   });
   const rowStatus = $derived(explained ? readiness.status : null);
   const dockStatus = $derived(
@@ -354,7 +373,7 @@
   const dockShown = $derived(rowShown || panelShown);
   const sheetDirection = $derived.by(() => {
     const shown = gearSheet.subject;
-    if (!shown || !gear) return null;
+    if (!shown || !gear || shown.trip.endedAt !== null) return null;
     return (
       gear.inWater.find((row) => row.drop.id === shown.drop.id)?.direction ??
       null
@@ -370,6 +389,19 @@
   const clearMapSelection = () => {
     showOnMap = null;
     mapSelection = null;
+  };
+
+  const dismissPrincipalSheets = () => {
+    gearSheet.forceClose();
+    nextOpen = false;
+    nextTarget = null;
+    nextTargetRev = undefined;
+    crewOpen = false;
+    joinOpen = false;
+    autoOpenedJoin = false;
+    endOpen = false;
+    shareConfirmOpen = false;
+    clearMapSelection();
   };
 
   $effect(() => {
@@ -459,13 +491,36 @@
       clearTimeout(prefetchTimer);
       disconnectShared?.();
       disconnectShared = null;
+      unsubSignInBarrier();
       disconnectCloud();
     };
   });
 
+  let guestBootChecked = false;
   $effect(() => {
     if (
-      cloud.configured &&
+      !cloud.canJoin ||
+      shared !== null ||
+      cloud.hasPendingAccountBoot ||
+      guestBootChecked
+    ) {
+      return;
+    }
+    guestBootChecked = true;
+    void water.peekGuestSummary().then((summary) => {
+      if (destroyed || shared !== null || cloud.hasPendingAccountBoot) return;
+      if (
+        Result.isSuccess(summary) &&
+        (summary.success.hasGuestWork || summary.success.hasGuestRecovery)
+      ) {
+        void ensureShared();
+      }
+    });
+  });
+
+  $effect(() => {
+    if (
+      cloud.canJoin &&
       shared === null &&
       (initialPendingJoin !== null ||
         cloud.rememberedUserId !== null ||
@@ -488,14 +543,54 @@
     if (shared && !shared.active && crewOpen) crewOpen = false;
   });
 
-  let previousOwner: string | null = null;
+  let seenPreparedRecovery = 0;
   $effect(() => {
-    const currentOwner = cloud.userId ?? cloud.rememberedUserId;
-    if (previousOwner !== null && previousOwner !== currentOwner) {
+    const tickCount = shared?.preparedRecoveryTick ?? 0;
+    if (tickCount === seenPreparedRecovery) return;
+    seenPreparedRecovery = tickCount;
+    if (autoOpenedJoin && joinOpen) {
+      joinOpen = false;
+      autoOpenedJoin = false;
+    }
+  });
+
+  const activePrincipalKey = $derived.by((): string | null => {
+    const account = cloud.userId ?? cloud.rememberedUserId;
+    if (account !== null) return `account:${account}`;
+    const principal = shared?.activePrincipal ?? null;
+    if (principal === null) return null;
+    return principal.kind === 'account'
+      ? `account:${principal.userId}`
+      : `guest:${principal.guestId}`;
+  });
+
+  let previousPrincipal: string | null = null;
+  let lastNonNullPrincipal: string | null = null;
+  $effect(() => {
+    const current = activePrincipalKey;
+    const fencing = cloud.fencing;
+    if (previousPrincipal === current) return;
+    const accountSignedOut =
+      previousPrincipal !== null &&
+      previousPrincipal.startsWith('account:') &&
+      current === null;
+    const guestDisplaced =
+      previousPrincipal !== null &&
+      previousPrincipal.startsWith('guest:') &&
+      current === null &&
+      fencing;
+    const crossPrincipalSwitch =
+      current !== null &&
+      lastNonNullPrincipal !== null &&
+      lastNonNullPrincipal !== current;
+    if (accountSignedOut || guestDisplaced || crossPrincipalSwitch) {
       water.clearNotice();
       endedTripId = null;
+      dismissPrincipalSheets();
     }
-    previousOwner = currentOwner;
+    previousPrincipal = current;
+    if (current !== null) lastNonNullPrincipal = current;
+    else if (accountSignedOut || guestDisplaced) lastNonNullPrincipal = null;
   });
 
   $effect(() => {
@@ -643,6 +738,7 @@
     (from: SheetOrigin['from']) => (dropId: string, opener: HTMLElement) => {
       showSheet({
         dropId,
+        tripId: water.trip?.id,
         from,
         returnFocus: openerFocus(dropId, opener)
       });
@@ -706,7 +802,7 @@
   };
 
   const requestShareTrip = () => {
-    if (!cloud.configured || shareBusy) return;
+    if (!cloud.canShare || shareBusy) return;
     if (!cloud.verified) {
       pendingIntent = 'share';
       accountOpen = true;
@@ -725,13 +821,15 @@
   };
 
   const requestJoinTrip = () => {
-    if (!cloud.configured) return;
-    if (!cloud.verified) {
+    if (!cloud.canJoin) return;
+    if (!cloud.verified && !cloud.guestEligible) {
+      if (!cloud.canShare) return;
       pendingIntent = 'join';
       accountOpen = true;
       return;
     }
     void ensureShared();
+    autoOpenedJoin = false;
     joinOpen = true;
   };
 
@@ -1039,6 +1137,7 @@
       {#if water.load === 'ready' && (tab === 'map' || mapKept)}
         <MapTab
           {gear}
+          tripId={water.trip?.id ?? null}
           past={water.past}
           fix={readiness.fix}
           lastFix={readiness.lastFix}
@@ -1058,8 +1157,12 @@
           onshown={() => {
             showOnMap = null;
           }}
-          onopen={(dropId: string, returnFocus: () => HTMLElement | null) => {
-            showSheet({ dropId, from: 'map', returnFocus });
+          onopen={(
+            dropId: string,
+            returnFocus: () => HTMLElement | null,
+            tripId?: string
+          ) => {
+            showSheet({ dropId, tripId, from: 'map', returnFocus });
           }}
           newest={water.notice?.offer.action === 'undo-drop'
             ? water.notice.offer.dropId
@@ -1112,7 +1215,9 @@
           attachEndButton={elementRef<HTMLButtonElement>((element) => {
             endButton = element;
           })}
-          cloudConfigured={cloud.configured}
+          canShare={cloud.canShare}
+          canJoin={cloud.canJoin &&
+            (cloud.status.kind === 'signed-in' || cloud.guestEligible)}
           sharedActive={shared?.active ?? false}
           isHost={shared?.session?.role !== 'member'}
           crewCount={shared?.session?.memberCount ?? 0}
@@ -1175,9 +1280,10 @@
           onopen={(
             dropId: string,
             returnFocus: () => HTMLElement | null,
-            from: 'list' | 'map'
+            from: 'list' | 'map',
+            tripId: string
           ) => {
-            showSheet({ dropId, from, returnFocus });
+            showSheet({ dropId, tripId, from, returnFocus });
           }}
           ondelete={(tripId: string) => water.deleteTrip(tripId)}
           onretry={reload}
@@ -1282,13 +1388,16 @@
       soloTripId={!shared.active ? (water.trip?.id ?? null) : null}
       blockedByUnsaved={water.unsaved.length > 0 || busy}
       onclose={() => {
+        autoOpenedJoin = false;
         joinOpen = false;
       }}
       onsignin={() => {
+        autoOpenedJoin = false;
         pendingIntent = 'join';
         accountOpen = true;
       }}
       onjoined={(alreadyMember: boolean) => {
+        autoOpenedJoin = false;
         joinOpen = false;
         if (alreadyMember) crewOpen = true;
       }}

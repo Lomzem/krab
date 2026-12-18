@@ -50,7 +50,8 @@
     endedUncollected,
     onviewended,
     attachEndButton,
-    cloudConfigured = false,
+    canShare = false,
+    canJoin = false,
     sharedActive = false,
     isHost = true,
     crewCount = 0,
@@ -78,7 +79,8 @@
     endedUncollected: number | null;
     onviewended: () => void;
     attachEndButton: Attachment<HTMLButtonElement>;
-    cloudConfigured?: boolean;
+    canShare?: boolean;
+    canJoin?: boolean;
     sharedActive?: boolean;
     isHost?: boolean;
     crewCount?: number;
@@ -818,7 +820,7 @@
         </div>
       {/if}
     </header>
-    {#if cloudConfigured}
+    {#if sharedActive || canShare || canJoin}
       <div class="mt-2 flex min-h-11 items-center gap-2">
         {#if sharedActive}
           <UiButton
@@ -844,24 +846,28 @@
             {/if}
           </UiButton>
         {:else}
-          <UiButton
-            attach={attachShareButton}
-            size="compact"
-            variant="outline"
-            aria-haspopup="dialog"
-            onclick={() => {
-              onshare?.();
-            }}>Share trip</UiButton
-          >
-          <UiButton
-            attach={attachJoinButton}
-            size="compact"
-            variant="outline"
-            aria-haspopup="dialog"
-            onclick={() => {
-              onjoin?.();
-            }}>Join trip</UiButton
-          >
+          {#if canShare}
+            <UiButton
+              attach={attachShareButton}
+              size="compact"
+              variant="outline"
+              aria-haspopup="dialog"
+              onclick={() => {
+                onshare?.();
+              }}>Share trip</UiButton
+            >
+          {/if}
+          {#if canJoin}
+            <UiButton
+              attach={attachJoinButton}
+              size="compact"
+              variant="outline"
+              aria-haspopup="dialog"
+              onclick={() => {
+                onjoin?.();
+              }}>Join trip</UiButton
+            >
+          {/if}
         {/if}
       </div>
     {/if}

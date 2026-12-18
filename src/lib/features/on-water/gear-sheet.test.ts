@@ -202,7 +202,7 @@ it('keeps edits and blocks overlapping label changes, then lets a failed change 
   session.draft.details.notes = '';
   session.reassign(swap);
   session.reassign(swap);
-  expect(reassign.mock.calls).toEqual([['d2', 'Blue', 'd3']]);
+  expect(reassign.mock.calls).toEqual([['d2', 'Blue', 'd3', 'trip']]);
   expect(session.title).toEqual({ name: 'Blue', saving: true });
   expect(session.subject?.name).toBe('Red');
   change.resolve('label');
@@ -217,7 +217,7 @@ it('keeps edits and blocks overlapping label changes, then lets a failed change 
   session.show(red);
   expect(session.title).toEqual({ name: 'Red', saving: false });
   await settled();
-  expect(reassign).toHaveBeenLastCalledWith('d2', 'Johnny', null);
+  expect(reassign).toHaveBeenLastCalledWith('d2', 'Johnny', null, 'trip');
   expect(session.problem).toBeNull();
 });
 
@@ -724,4 +724,74 @@ it('asks before Move here discards an unsaved draft, moves nothing while editing
   expect(moved?.moves).toMatchObject([{ position: { lat: 0 } }]);
   expect(stored()).toEqual(kept.drop);
   expect(water.notice?.text).toBe('Pot 1 moved back');
+});
+
+it('scopes guest archive sheets by tripId when an active shared trip shares the same dropId and forceClose clears dirty frozen sheets', () => {
+  const archiveId =
+    'archive-guest-p1-sess_1-0123456789abcdef0123456789abcdef-local';
+  const liveTrip: Trip = {
+    ...TRIP,
+    id: 'sess_1',
+    endedAt: null
+  };
+  const archiveTrip: Trip = {
+    ...TRIP,
+    id: archiveId,
+    endedAt: T0 + 120_000
+  };
+  const { session, commands } = sessionWith({
+    trips: () => [liveTrip, archiveTrip],
+    isSharedDrop: (dropId, tripId) =>
+      dropId === 'd2' && (tripId === undefined || tripId === 'sess_1'),
+    sharedRevOf: (dropId, tripId) =>
+      dropId === 'd2' && (tripId === undefined || tripId === 'sess_1')
+        ? {
+            rev: 1,
+            fieldRevs: {
+              label: 1,
+              bait: 1,
+              depthFt: 1,
+              notes: 1,
+              catch: 0,
+              retrieval: 0,
+              placement: 1
+            },
+            kindRev: 1
+          }
+        : null
+  });
+
+  session.show({
+    dropId: 'd2',
+    tripId: archiveId,
+    from: 'list',
+    returnFocus: () => null
+  });
+  expect(session.subject?.trip.id).toBe(archiveId);
+  expect(session.readOnly).toBe(true);
+  expect(session.fieldsLocked).toBe(true);
+  session.collect();
+  session.deleteDrop();
+  session.save();
+  expect(commands.collect).not.toHaveBeenCalled();
+  expect(commands.remove).not.toHaveBeenCalled();
+  expect(commands.save).not.toHaveBeenCalled();
+
+  session.show({
+    dropId: 'd2',
+    tripId: 'sess_1',
+    from: 'list',
+    returnFocus: () => null
+  });
+  expect(session.subject?.trip.id).toBe('sess_1');
+  expect(session.readOnly).toBe(false);
+  assert(session.draft);
+  session.draft.details.bait = 'Private crew draft';
+  expect(session.dirty).toBe(true);
+
+  session.forceClose();
+  expect(session.open).toBe(false);
+  expect(session.subject).toBeNull();
+  expect(session.draft).toBeNull();
+  expect(session.asking).toBeNull();
 });
