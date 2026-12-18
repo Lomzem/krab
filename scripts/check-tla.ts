@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   TLA_MUTANTS,
@@ -21,6 +21,7 @@ const DOCKER_IMAGE =
   'eclipse-temurin:21-jre@sha256:29a28010cbba870b62ada5c495c258393aef8476c9ba886059de4901024bbd6b';
 const TIMEOUT_MS = 55_000;
 const GUEST_THRESHOLD_MS = 45_000;
+const TLC_WORKERS = String(Math.min(4, availableParallelism()));
 const JAR_RELATIVE_PATH = '.tools/tla2tools.jar';
 const SPEC_PATH = 'tla/KrabMultiplayer.tla';
 
@@ -345,7 +346,7 @@ const invokeTlc = (
         jarPath,
         'tlc2.TLC',
         '-workers',
-        '1',
+        TLC_WORKERS,
         '-metadir',
         metaDir,
         '-config',
@@ -388,7 +389,7 @@ const invokeTlc = (
       '/tla2tools.jar',
       'tlc2.TLC',
       '-workers',
-      '1',
+      TLC_WORKERS,
       '-metadir',
       '/tlc-work',
       '-config',
