@@ -59,6 +59,7 @@ export type ActionTargets = {
   crewButton: ClickTarget | null;
   endTrip: ClickTarget | null;
   inWaterRows: ClickTarget[];
+  revealCollected: ClickTarget | null;
   collectedRows: ClickTarget[];
   pastTripRows: ClickTarget[];
   pastDropRows: ClickTarget[];
@@ -1158,6 +1159,16 @@ export const ui = extract((state: State): UiSnapshot => {
         ? findTarget(main, doc, win, (l) => l === 'End trip')
         : null,
       inWaterRows: gearList.inWaterRows,
+      revealCollected: main
+        ? findTarget(
+            main,
+            doc,
+            win,
+            (label, element) =>
+              /^Collected\b/.test(label) &&
+              element.getAttribute('aria-expanded') === 'false'
+          )
+        : null,
       collectedRows: gearList.collectedRows,
       pastTripRows: pastTrips.tripRows,
       pastDropRows: pastTrips.dropRows,
