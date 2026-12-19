@@ -118,7 +118,9 @@
   let pointerReleaseFrame = 0;
   let scrollAnchorFrame = 0;
   const covered = $derived(modalOpen());
-  const holding = $derived(sharedActive && active && (pointerHeld || covered));
+  const holding = $derived(
+    active && (pointerHeld || (sharedActive && covered))
+  );
 
   $effect.pre(() => {
     const nextGear = gear;
@@ -158,8 +160,12 @@
 
   const watchPointerHold: Attachment<HTMLElement> = (panelNode) => {
     const onDown = (event: PointerEvent) => {
-      if (!sharedActive || !event.isPrimary || event.button !== 0) return;
-      if (!(event.target instanceof Element) || !event.target.closest('li'))
+      if (!event.isPrimary || event.button !== 0) return;
+      if (!(event.target instanceof Element)) return;
+      if (
+        !event.target.closest('#nearest-gear') &&
+        !(sharedActive && event.target.closest('li'))
+      )
         return;
       cancelAnimationFrame(pointerReleaseFrame);
       pointerReleaseFrame = 0;
@@ -452,6 +458,11 @@
           (liveGear?.aboard.length ?? 0) +
           collected.length >=
           10
+  );
+  const nearest = $derived(
+    searchable && !search && (filter === 'all' || filter === 'in-water')
+      ? liveGear?.inWater[0]
+      : null
   );
   const nothingMatches = $derived(
     (liveBoard.configured || Boolean(search)) &&
@@ -998,6 +1009,46 @@
             >
           {/if}
         </div>
+      {/if}
+      {#if nearest?.direction}
+        <section id="nearest-gear" aria-label="Nearest" class="mb-3">
+          {#key nearest.drop.id}
+            {@const row = nearest}
+            <UiButton
+              class="w-full flex-wrap text-left"
+              aria-haspopup="dialog"
+              onclick={(event: MouseEvent) => {
+                if (event.currentTarget instanceof HTMLElement)
+                  onopen(row.drop.id, event.currentTarget);
+              }}
+            >
+              <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <span class="block text-sm text-muted-foreground">Nearest</span>
+                <strong class="font-semibold">{row.name}</strong>
+                {#if row.drop.label}
+                  · {row.drop.label}{/if}
+                {#if row.rough}
+                  <span class="block text-sm text-destructive"
+                    >Rough position</span
+                  >
+                {/if}
+              </span>
+              {#if nearest.direction.atGear}
+                <span>At gear</span>
+              {:else}
+                <span aria-hidden="true"
+                  >{nearest.direction.distance}
+                  {nearest.direction.pointShort}</span
+                >
+                <span class="sr-only"
+                  >{nearest.direction.distanceSpoken}
+                  {nearest.direction.point}</span
+                >
+              {/if}
+              <Icon name="forward" size={16} />
+            </UiButton>
+          {/key}
+        </section>
       {/if}
       {#if slots.length}
         <ul aria-label="My gear" class={listClass}>

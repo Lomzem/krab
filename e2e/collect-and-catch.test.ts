@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { deliverFix, holdFixes } from './held-geolocation';
 import { animationsSettled } from './settled';
 import {
   crabs,
@@ -965,6 +966,7 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
   const collected = page.getByRole('region', { name: 'Collected' });
   const rows = collected.getByRole('listitem');
   await expect(rows).toHaveCount(20);
+  await expect(page.getByRole('region', { name: 'Nearest' })).toHaveCount(0);
   await collected.getByRole('button', { name: 'Show more' }).click();
   await expect(rows).toHaveCount(22);
   await expect(
@@ -1003,4 +1005,43 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
     page.getByRole('button', { name: 'Search', exact: true })
   ).toBeFocused();
   await expect(rows).toHaveCount(22);
+});
+
+test('on a long trip the nearest shortcut opens the right pot without duplicating or reordering the list', async ({
+  page
+}) => {
+  const fix = { latitude: -47.123456, longitude: -128.654321 };
+  const nearest = page.getByRole('region', { name: 'Nearest' });
+  const sheet = page.getByRole('dialog');
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, fix);
+  await positionReady(page);
+  for (let pot = 1; pot <= 10; pot += 1) {
+    if (pot === 10)
+      await deliverFix(page, { ...fix, latitude: fix.latitude + 0.001 });
+    await page.getByRole('button', { name: 'Drop pot' }).click();
+    await expect(toastOf(page)).toContainText(`Pot ${String(pot)} dropped`);
+  }
+
+  await gearTab(page).click();
+  await expect(nearest).toContainText('Pot 10');
+  await expect(nearest).toContainText('At gear');
+  const rows = page.getByRole('main').getByRole('listitem');
+  await expect(rows).toHaveCount(10);
+  await expect(rows.first().getByRole('button')).toHaveAccessibleName(
+    /^Pot 1\b/
+  );
+  await expect(rows.last()).toContainText('Pot 10');
+  const shortcut = nearest.getByRole('button');
+  await expect(shortcut).toBeInViewport({ ratio: 1 });
+  await shortcut.click();
+  await expect(sheet.getByRole('heading', { name: 'Pot 10' })).toBeVisible();
+  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+  await expect(sheet.getByText('Pot 10 collected')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(nearest).not.toContainText('Pot 10');
+  await expect(nearest).toContainText('ft');
 });
