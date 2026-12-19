@@ -652,21 +652,31 @@ const screenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
   return choices;
 };
 
+const targetAfterDiscard = (snap: UiSnapshot) => {
+  if (snap.dialogCount === 0) {
+    return snap.activeTab === 'Map' ? null : mapTarget(snap);
+  }
+  const keep = snap.targets.confirmKeep;
+  if (keep?.label === 'Keep catch') return keep;
+  if (snap.dialogCount === 1 && snap.gearSheetOpen && !snap.gearSheetDirty) {
+    return snap.targets.dialogClose;
+  }
+  return null;
+};
+
 let returningToMap = false;
 export const soloExplorer = actions(() => {
   const snap = ui.current;
   updateProgress(snap);
   if (snap.lastActionSummary === 'Click:Discard changes') returningToMap = true;
+  if (snap.dialogAnimating) return weighted([[1, 'Wait']]).generate();
   if (returningToMap) {
     if (dropReady()) returningToMap = false;
     else {
-      const map = mapTarget(snap);
-      return weighted([
-        [1, map && snap.activeTab !== 'Map' ? clickOf(map) : 'Wait']
-      ]).generate();
+      const target = targetAfterDiscard(snap);
+      return weighted([[1, target ? clickOf(target) : 'Wait']]).generate();
     }
   }
-  if (snap.dialogAnimating) return weighted([[1, 'Wait']]).generate();
   if (snap.topDialogRole === 'alertdialog') {
     return weighted(confirmActions(snap)).generate();
   }
