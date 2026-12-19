@@ -7,14 +7,14 @@ description: 'Formally verify Krab multiplayer sync protocol invariants with TLC
 
 Model-checks Krab's multiplayer and accountless guest sync protocol (`tla/KrabMultiplayer.tla`) across its 6 exhaustive TLC lanes.
 
-**Sync commit:** `ec9528db8942ed4c564f7155670de7984abfcacd`
+**Sync commit:** `bfb4ee8f838bd114f53abc467bd4cff839ef28ea`
 
 ## Workflow
 
 ### 1. Check scope against the sync commit
 
 ```sh
-git diff --stat ec9528db8942ed4c564f7155670de7984abfcacd -- \
+git diff --stat bfb4ee8f838bd114f53abc467bd4cff839ef28ea -- \
   convex/shared.ts convex/sharedReducer.ts \
   src/lib/features/trip/storage.ts src/lib/features/trip/sync.ts \
   src/lib/features/trip/shared-store.ts src/lib/features/trip/shared-projection.ts \
