@@ -223,8 +223,11 @@ test('Show on map follows the selected gear past nearer gear until cleared or co
   await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 1');
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
+  await off.getByRole('button', { name: 'Show steps' }).click();
+  await sheet.getByRole('button', { name: 'Try again' }).click();
   await deliverFix(page, MADE_UP_SEA);
   await expect(off).toBeHidden();
+  await expect(selected).toHaveAccessibleName(/0\.5 miles north/);
   await selected.tap();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await sheet.getByRole('button', { name: 'Done' }).click();

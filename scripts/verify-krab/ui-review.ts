@@ -755,7 +755,7 @@ test('a single newest drop and its time label stay clear of Undo as the map cred
     'Map'
   );
   await context.grantPermissions(['geolocation']);
-  await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
+  await holdFixes(page);
   const size = info.project.name.startsWith('narrow')
     ? { width: 320, height: 640 }
     : { width: 402, height: 681 };
@@ -765,6 +765,7 @@ test('a single newest drop and its time label stay clear of Undo as the map cred
   await page.clock.install();
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, { ...MADE_UP_SEA, accuracy: 8 });
   await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot', exact: true }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
