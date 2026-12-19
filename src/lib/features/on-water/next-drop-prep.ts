@@ -1,4 +1,13 @@
-import type { Drop, DropDetails } from '#lib/features/trip/index.js';
+import { Result } from 'effect';
+import {
+  checkedDetails,
+  isInWater,
+  NO_DETAILS,
+  type Drop,
+  type DropDetails,
+  type Kind,
+  type Trip
+} from '#lib/features/trip/index.js';
 import { baitKey, baitLabel } from './setup-options';
 import { checkDetails, type DetailsDraft } from './details-draft';
 
@@ -12,8 +21,9 @@ export type TimedSetup = {
   readonly at: number;
 };
 
-type DropSource = {
-  readonly drops: readonly Pick<Drop, 'id' | 'placedAt' | 'bait' | 'depthFt'>[];
+type SetupDrop = Pick<Drop, 'id' | 'placedAt' | 'bait' | 'depthFt'>;
+type DropSource<T extends SetupDrop = SetupDrop> = {
+  readonly drops: readonly T[];
 };
 
 export const setupOf = (
@@ -24,10 +34,10 @@ export const setupOf = (
   return { bait, depthFt: details.depthFt };
 };
 
-export const latestDropSetup = (
-  trips: readonly DropSource[]
-): TimedSetup | null => {
-  let latest: Pick<Drop, 'id' | 'placedAt' | 'bait' | 'depthFt'> | null = null;
+const latestDrop = <T extends SetupDrop>(
+  trips: readonly DropSource<T>[]
+): T | null => {
+  let latest: T | null = null;
   for (const trip of trips) {
     for (const drop of trip.drops) {
       if (
@@ -39,7 +49,31 @@ export const latestDropSetup = (
       }
     }
   }
+  return latest;
+};
+
+export const latestDropSetup = (
+  trips: readonly DropSource[]
+): TimedSetup | null => {
+  const latest = latestDrop(trips);
   return latest ? { setup: setupOf(latest), at: latest.placedAt } : null;
+};
+
+export const repeatableSetup = (
+  trip: Trip | null,
+  kind: Kind,
+  prior: PrepSetup | null
+) => {
+  if (!trip || !prior) return null;
+  const latest = latestDrop([trip]);
+  if (!latest || !isInWater(latest)) return null;
+  const gear = trip.gear.find((item) => item.id === latest.gearId);
+  if (!gear || gear.code || gear.kind !== kind) return null;
+  const setup = setupOf(latest);
+  if (!setup || setup.bait !== prior.bait || setup.depthFt !== prior.depthFt)
+    return null;
+  const checked = checkedDetails({ ...NO_DETAILS, ...setup });
+  return Result.isSuccess(checked) ? checked.success : null;
 };
 
 export const priorSetup = (

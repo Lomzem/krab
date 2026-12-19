@@ -5,6 +5,7 @@ import {
   positionReady,
   seedTrips,
   storedDrops,
+  storedPlacements,
   test,
   toastOf,
   withoutTabUpdates
@@ -412,4 +413,125 @@ test('while an older Krab tab holds storage, each screen asks to close it, and t
   });
   await expect(main).toContainText('No past trips');
   await expect(blocked).toHaveCount(0);
+});
+
+test('a drop whose write fails survives reloads with its tap time and fix until Retry saves it once or the user discards it', async ({
+  page
+}) => {
+  const recovery = page.getByRole('region', { name: 'Unsaved drops' });
+  const ask = page.getByRole('alertdialog', { name: 'Unsaved drop' });
+  await holdFixes(page);
+  await injectStorageFaults(page);
+  await page.clock.install({ time: MORNING });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, MADE_UP_SEA);
+  await positionReady(page);
+
+  await failStorage(page, 'writes');
+  const tapAt = await page.evaluate(() => Date.now());
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(recovery).toContainText('1 unsaved');
+  await failStorage(page, null);
+  await page.reload();
+  await expect(recovery).toContainText('1 unsaved');
+  await expect(recovery).toContainText('Pot');
+  await page.reload();
+  await expect(recovery).toContainText('1 unsaved');
+  await page.clock.fastForward(60_000);
+  await recovery.getByRole('button', { name: 'Retry' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await expect(recovery).toBeHidden();
+  const [saved] = await storedPlacements(page);
+  expect(saved).toMatchObject({ kind: 'pot', lat: MADE_UP_SEA.latitude });
+  expect(saved.placedAt).toBeGreaterThanOrEqual(tapAt);
+  expect(saved.placedAt).toBeLessThan(tapAt + 30_000);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+  await expect(recovery).toBeHidden();
+  expect(await storedDrops(page)).toBe(1);
+
+  await failStorage(page, 'writes');
+  await deliverFix(page, MADE_UP_SEA);
+  await positionReady(page);
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(recovery).toContainText('1 unsaved');
+  await failStorage(page, null);
+  await page.reload();
+  await recovery.getByRole('button', { name: 'Review' }).click();
+  await expect(ask).toContainText('Position captured');
+  await ask.getByRole('button', { name: 'Discard drop' }).click();
+  await expect(recovery).toBeHidden();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+  await expect(recovery).toBeHidden();
+  expect(await storedDrops(page)).toBe(1);
+});
+
+const refuseSettings = () => {
+  Reflect.set(Storage.prototype, 'setItem', () => {
+    AbortSignal.abort(
+      new DOMException('Full', 'QuotaExceededError')
+    ).throwIfAborted();
+  });
+};
+
+test('a failed drop warns of reload loss when both storage writes fail', async ({
+  page
+}) => {
+  const recovery = page.getByRole('region', { name: 'Unsaved drops' });
+  await startWithLocation(page);
+  await failStorage(page, 'writes');
+  await page.evaluate(refuseSettings);
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(recovery).toContainText('1 unsaved');
+  await expect(recovery).toContainText('Lost on reload');
+  await recovery.getByRole('button', { name: 'Review' }).click();
+  await expect(
+    page.getByRole('alertdialog', { name: 'Unsaved drop' })
+  ).toContainText('Reloading loses this drop');
+});
+
+test('independent failed drops in two tabs survive discard and retry in the other tab', async ({
+  page,
+  context
+}) => {
+  const recovery = (tab: Page) =>
+    tab.getByRole('region', { name: 'Unsaved drops' });
+  const failDrop = async (tab: Page, kind: string, count = 1) => {
+    await failStorage(tab, 'writes');
+    await tab.getByRole('button', { name: 'Drop ' + kind }).click();
+    await expect(recovery(tab)).toContainText(String(count) + ' unsaved');
+    await failStorage(tab, null);
+  };
+  await startWithLocation(page);
+  const other = await context.newPage();
+  await injectStorageFaults(other);
+  await other.goto('/');
+  await positionReady(other);
+  await failDrop(page, 'pot');
+  await other.getByRole('radio', { name: 'Net' }).click();
+  await failDrop(other, 'net');
+  await recovery(page).getByRole('button', { name: 'Review' }).click();
+  await page.getByRole('button', { name: 'Discard drop' }).click();
+  await expect(recovery(page)).toBeHidden();
+  await page.reload();
+  await expect(recovery(page)).toContainText('1 unsaved');
+  await expect(recovery(page)).toContainText('Net');
+
+  await positionReady(page);
+  await page.getByRole('radio', { name: 'Pot' }).click();
+  await failDrop(page, 'pot', 2);
+  await recovery(other).getByRole('button', { name: 'Retry' }).click();
+  await expect(toastOf(other)).toContainText('Net 1 dropped');
+  await other.close();
+  await page.reload();
+  await expect(recovery(page)).toContainText('1 unsaved');
+  await expect(recovery(page)).toContainText('Pot');
+  await recovery(page).getByRole('button', { name: 'Retry' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  expect((await storedPlacements(page)).map(({ kind }) => kind)).toEqual([
+    'net',
+    'pot'
+  ]);
 });

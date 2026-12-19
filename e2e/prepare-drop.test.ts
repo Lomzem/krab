@@ -598,3 +598,50 @@ test('generic kind is staged until save while dock selection stays immediate, an
     'Available'
   );
 });
+
+test('repeat and drop uses one tap for a new net with only the last bait and depth', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const sheet = sheetOf(page);
+  const bar = page.getByRole('region', { name: 'Drop gear' });
+  await start(page);
+  await nextDrop(page).click();
+  await sheet.getByRole('radio', { name: 'Net' }).click();
+  await sheet.getByLabel('Label').fill(PREPARED.Label);
+  await sheet.getByRole('combobox', { name: 'Bait' }).fill(PREPARED.Bait);
+  await sheet.getByLabel('Depth').fill(PREPARED.Depth);
+  await sheet.getByRole('button', { name: 'Add notes' }).click();
+  await sheet.getByLabel('Notes').fill(PREPARED.Notes);
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await bar.getByRole('button', { name: 'Drop net', exact: true }).tap();
+  await expect(toastOf(page)).toContainText('Net 1 dropped');
+  const quick = bar.getByRole('button', { name: /Repeat and drop/ });
+  await expect(quick).toContainText('Squid · 40 ft');
+  await bar.getByRole('radio', { name: 'Pot' }).click();
+  await expect(quick).toBeHidden();
+  await bar.getByRole('radio', { name: 'Net' }).click();
+  expect(
+    await tapsDuring(page, async () => {
+      await quick.tap();
+      await expect(toastOf(page)).toContainText('Net 2 dropped');
+    })
+  ).toBe(1);
+  await page.reload();
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page
+    .getByRole('main')
+    .getByRole('button', { name: /^Net 2 / })
+    .click();
+  await expect(sheet.getByLabel('Label')).toHaveValue('');
+  await sheet.getByRole('button', { name: 'Add notes' }).click();
+  await expect(sheet.getByLabel('Notes')).toHaveValue('');
+  await expect(sheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    PREPARED.Bait
+  );
+  await expect(sheet.getByLabel('Depth')).toHaveValue(PREPARED.Depth);
+  await page.keyboard.press('Escape');
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await prepare(page, 'another buoy');
+  await expect(quick).toBeHidden();
+});

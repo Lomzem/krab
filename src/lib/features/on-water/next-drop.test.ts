@@ -24,6 +24,8 @@ afterEach(() => {
 const phoneStorage = (entries: Record<string, string> = {}) => {
   const kept = new Map(Object.entries(entries));
   vi.stubGlobal('localStorage', {
+    ...entries,
+    removeItem: (key: string) => kept.delete(key),
     getItem: (key: string) => kept.get(key) ?? null,
     setItem: (key: string, value: string) => {
       kept.set(key, value);
@@ -37,8 +39,8 @@ const refuseWrites = () =>
     Effect.runSync(Effect.die(new DOMException('Full', 'QuotaExceededError')));
   });
 
-const onWater = async () => {
-  vi.stubGlobal('indexedDB', new IDBFactory());
+const onWater = async (idb = new IDBFactory()) => {
+  vi.stubGlobal('indexedDB', idb);
   const water = new OnWater({
     latest: () => ({ lat: 0, lon: -140, accuracyM: 5, at: Date.now() }),
     denied: () => false,
@@ -360,4 +362,85 @@ it('stores exactly the Drop again setup it previews for a moved drop with zero d
   expect(await againAfterLift()).toEqual(['No bait or depth', '', null]);
   water.next.saveFor('Red', { ...NOTHING, depthFt: 0 });
   expect(await againAfterLift()).toEqual(['0 ft', '', 0]);
+});
+
+it.each(['crew-a', 'guest:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'])(
+  'restores a failed preparation only for its original owner %s and consumes it once',
+  async (owner) => {
+    const kept = phoneStorage();
+    const idb = new IDBFactory();
+    const first = await onWater(idb);
+    await Effect.runPromise(first.sharedStore.setOwner(owner));
+    first.next.save(PREPARED);
+    abortNextTransaction();
+    await first.drop('pot');
+    expect(first.unsaved).toHaveLength(1);
+
+    const restored = phoneStorage(Object.fromEntries(kept));
+    const water = await onWater(idb);
+    expect(water.unsaved).toEqual([]);
+    await Effect.runPromise(water.sharedStore.setOwner('crew-b'));
+    expect(water.unsaved).toEqual([]);
+    await Effect.runPromise(water.sharedStore.setOwner(owner));
+    const capture = water.unsaved.at(0);
+    assert(capture);
+    expect(capture.name).toBe(PREPARED.label);
+    await Effect.runPromise(water.sharedStore.setOwner(null));
+    await water.retry(capture.key);
+    water.discard(capture.key);
+    expect(water.trip).toBeNull();
+    await Effect.runPromise(water.sharedStore.setOwner(owner));
+    expect(water.unsaved).toEqual([capture]);
+    await water.retry(capture.key);
+    expect(water.trip?.drops).toMatchObject([PREPARED]);
+    expect(water.next.ready).toBe(false);
+    phoneStorage(Object.fromEntries(restored));
+    const after = await onWater(idb);
+    await Effect.runPromise(after.sharedStore.setOwner(owner));
+    expect(after.unsaved).toEqual([]);
+    expect(after.trip?.drops).toHaveLength(1);
+  }
+);
+
+it('keeps a failed discard visible and ignores a recovery copy left behind after a successful retry', async () => {
+  const kept = phoneStorage();
+  const idb = new IDBFactory();
+  const water = await onWater(idb);
+  abortNextTransaction();
+  await water.drop('pot');
+  const capture = water.unsaved.at(0);
+  assert(capture);
+  refuseWrites();
+  vi.spyOn(localStorage, 'removeItem').mockImplementation(() => {
+    Effect.runSync(
+      Effect.die(new DOMException('Unavailable', 'SecurityError'))
+    );
+  });
+  water.discard(capture.key);
+  expect(water.unsaved).toEqual([capture]);
+  expect(water.notice?.text).toContain("Couldn't discard");
+  await water.retry(capture.key);
+  expect(water.trip?.drops).toHaveLength(1);
+  phoneStorage(Object.fromEntries(kept));
+  const after = await onWater(idb);
+  expect(after.unsaved).toEqual([]);
+  expect(after.trip?.drops).toHaveLength(1);
+});
+
+it('a stale Retry cannot recreate a drop discarded by another tab', async () => {
+  const kept = phoneStorage();
+  const idb = new IDBFactory();
+  const first = await onWater(idb);
+  abortNextTransaction();
+  await first.drop('net');
+  const stale = first.unsaved.at(0);
+  assert(stale);
+  phoneStorage(Object.fromEntries(kept));
+  const other = await onWater(idb);
+  const restored = other.unsaved.at(0);
+  assert(restored);
+  other.discard(restored.key);
+  await first.retry(stale.key);
+  expect(first.unsaved).toEqual([]);
+  expect(first.trip).toBeNull();
 });
