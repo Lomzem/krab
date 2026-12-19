@@ -8,9 +8,7 @@ import {
 } from './fixtures';
 
 type SessionConflict = 'none' | 'matching-id' | 'missing-id' | 'unresolved';
-const test = base.extend<{ sessionConflict: SessionConflict }>({
-  sessionConflict: 'none'
-});
+type Google = { completed?: Promise<undefined> };
 
 const email = 'crew@example.com';
 const code = '123456';
@@ -55,7 +53,8 @@ const crewSession = () => {
 
 const serveAccount = async (
   context: BrowserContext,
-  initialConflict: SessionConflict
+  initialConflict: SessionConflict,
+  google: Google
 ) => {
   let conflict = initialConflict;
   const session = crewSession();
@@ -130,7 +129,10 @@ const serveAccount = async (
     const fields = new URLSearchParams(request.postData() ?? '');
     if (path === '/v1/client/sign_ins') {
       if (fields.get('strategy') === 'oauth_google')
-        callback = fields.get('redirect_url') ?? '';
+        callback =
+          fields.get(
+            google.completed ? 'action_complete_redirect_url' : 'redirect_url'
+          ) ?? '';
       else if (fields.get('identifier') !== email) return route.abort();
       if (conflict !== 'none') {
         active = conflict !== 'unresolved';
@@ -181,6 +183,7 @@ const serveAccount = async (
       id: 'client_crew',
       sessions: active ? [session] : [],
       sign_in:
+        !(google.completed && active) &&
         conflict === 'none' &&
         (callback || active || path.includes('/sign_ins'))
           ? signIn
@@ -188,6 +191,8 @@ const serveAccount = async (
       last_active_session_id:
         active && conflict !== 'missing-id' ? session.id : null
     };
+    if (path === '/v1/client' && google.completed && active)
+      return google.completed.then(() => json({ response: client }));
     if (path === '/v1/client' || path === '/v1/client/sessions')
       return json({ response: client });
     if (path.includes('/sign_ins')) return json({ response: signIn, client });
@@ -247,14 +252,25 @@ const signInByEmail = async (page: Page) => {
   await expectCrew(page);
 };
 
+const test = base.extend<{
+  sessionConflict: SessionConflict;
+  google: Google;
+}>({
+  sessionConflict: 'none',
+  google: [
+    async ({ context, sessionConflict }, use) => {
+      const google: Google = {};
+      await serveAccount(context, sessionConflict, google);
+      await use(google);
+    },
+    { auto: true }
+  ]
+});
+
 test.skip(
   process.env.PUBLIC_CONVEX_URL !== convex,
   'Requires a build with fictional account services'
 );
-test.beforeEach(async ({ context, sessionConflict }) =>
-  serveAccount(context, sessionConflict)
-);
-
 for (const [sessionConflict, description] of [
   ['missing-id', 'without a last active ID'],
   ['matching-id', 'with a matching last active ID']
@@ -621,6 +637,29 @@ for (const newTab of [false, true]) {
     }
   );
 }
+
+test('Account shows a completed Google sign-in without another tap', async ({
+  page,
+  google
+}) => {
+  const verification = Promise.withResolvers<undefined>();
+  google.completed = verification.promise;
+  await page.goto('/');
+  await open(page);
+  const dialog = account(page);
+  await dialog.getByRole('button', { name: 'Continue with Google' }).click();
+  const link = page.getByRole('link', { name: 'Return to Krab' });
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(dialog.getByText('Checking account')).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: /email/i })).toHaveCount(0);
+  verification.resolve(undefined);
+  await expectCrew(page);
+  await expect(page).toHaveURL('/');
+  await page.reload();
+  await open(page);
+  await expectCrew(page);
+});
 
 test('Account keeps the email challenge through dismissal but clears the code', async ({
   page

@@ -216,7 +216,7 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
         loaded.client.signIn.authenticateWithRedirect({
           strategy: `oauth_${provider}`,
           redirectUrl: attempt.callback,
-          redirectUrlComplete: new URL('/', location.origin).href
+          redirectUrlComplete: attempt.callback
         })
       ),
       () =>
@@ -233,7 +233,15 @@ export const clerkAuth = (publishableKey: string): CloudAuth => {
 
   const finishSocial = (loaded: Loaded, provider: Provider) => {
     const { signIn, signUp } = loaded.client;
-    if (signIn.firstFactorVerification.strategy !== `oauth_${provider}`)
+    const expected = `oauth_${provider}`;
+    if (signIn.status === null && signUp.status === null) {
+      const strategy = loaded.client.lastAuthenticationStrategy;
+      if (strategy && strategy !== expected) return Effect.fail(fail(null));
+      return Effect.flatMap(resolveSession(loaded, false), (identity) =>
+        identity ? Effect.succeed(identity) : Effect.fail(fail(null))
+      );
+    }
+    if (signIn.firstFactorVerification.strategy !== expected)
       return Effect.fail(fail(null));
     if (signIn.firstFactorVerification.status !== 'transferable') {
       return complete(loaded, signIn);
