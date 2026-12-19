@@ -430,6 +430,7 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
     .click();
   await crewSheet.getByRole('button', { name: 'Save catch' }).click();
   await expect(crewSheet).toBeHidden();
+  await expect(toastOf(crewPage)).toHaveText('Catch saved');
 
   await expect(toastOf(hostPage)).toContainText('R2 dropped');
   await expect(
