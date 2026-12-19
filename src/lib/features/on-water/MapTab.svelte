@@ -121,7 +121,8 @@
     earlier: 'earlier days only',
     all: 'all days'
   } as const;
-  const hides = $derived(filterHides(filter, gear));
+  const dayFilterActive = $derived(multiDay && filter.days !== 'all');
+  const hidesPins = $derived(filterHides(filter, gear));
   const filterSummary = $derived(
     [
       gear && 'gear in the water',
@@ -297,12 +298,7 @@
       mapItemOf(drop.id, drop.position, inDays.has(drop.id))
     )
   ]);
-  const allHidden = $derived(
-    hides &&
-      mapItems.length === 0 &&
-      (rows.some(({ drop }) => drop.position) ||
-        gear?.collected.some(({ drop }) => drop.position))
-  );
+  const allHidden = $derived(hidesPins && mapItems.length === 0);
   const hasFilter = $derived(gear !== null || past.length > 0);
   const hasControls = $derived(hasFilter || compassShown || crew !== null);
   const wideControls = $derived(crew !== null && (hasFilter || compassShown));
@@ -340,7 +336,7 @@
         filterButton = element;
       })}
       class="relative {CAPSULE_BUTTON} data-active:bg-accent data-active:text-accent-foreground"
-      data-active={hides || undefined}
+      data-active={dayFilterActive || undefined}
       aria-haspopup="dialog"
       aria-label="Filter, showing {filterSummary}"
       onclick={() => {
@@ -348,7 +344,7 @@
       }}
     >
       <Icon name="filter" />
-      {#if hides}
+      {#if dayFilterActive}
         <span
           class="absolute top-2 right-2 size-2 rounded-full bg-action"
           aria-hidden="true"
@@ -426,7 +422,7 @@
   bind:selected
   {onshown}
   keepClear={newest}
-  fitLabel={hides ? 'Fit shown gear' : 'Show all gear'}
+  fitLabel={hidesPins ? 'Fit shown gear' : 'Show all gear'}
   controls={hasControls ? mapControls : undefined}
   {wideControls}
   crewShown={crew !== null}
@@ -434,23 +430,30 @@
   {active}
 >
   {#snippet frame(map: Snippet)}
-    <section class="flex flex-1 flex-col" aria-labelledby="map-title">
+    <section
+      class="flex flex-1 flex-col compact:landscape:flex-row"
+      aria-labelledby="map-title"
+    >
       <h1 id="map-title" class="sr-only">Map</h1>
       {#if allHidden}
         <div
-          class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1"
+          class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1 compact:landscape:max-w-42 compact:landscape:content-center compact:landscape:border-r compact:landscape:border-b-0"
         >
-          <p role="status" class="text-sm font-medium">No matching gear</p>
+          {#if dayFilterActive}
+            <p role="status" class="text-sm font-medium">No matching gear</p>
+          {/if}
           <UiButton
             size="compact"
             onclick={() => {
               filter = { ...filter, collected: true, days: 'all' };
               filterButton?.focus();
-            }}>Show all</UiButton
+            }}>{dayFilterActive ? 'Show all' : 'Show collected'}</UiButton
           >
         </div>
       {/if}
-      <div class="flex flex-1 flex-col">
+      <div
+        class={['flex flex-1 flex-col', allHidden && '[&_.chart-map]:min-h-30']}
+      >
         {@render map()}
       </div>
     </section>
