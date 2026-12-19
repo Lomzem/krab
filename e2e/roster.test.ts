@@ -1,3 +1,4 @@
+import { strict as assert } from 'node:assert';
 import type { Locator, Page } from '@playwright/test';
 import { MADE_UP_SEA } from '../playwright.config';
 import { contrastRatio, expectAccessibleInBothThemes } from './accessibility';
@@ -38,6 +39,32 @@ const addRosterGear = async (page: Page, name: string, kind: 'Pot' | 'Net') => {
     .getByRole('button', { name: `Add ${kind.toLowerCase()}`, exact: true })
     .click();
 };
+
+test('Share trip and Join trip split the width of the Gear list', async ({
+  page
+}) => {
+  test.skip(
+    !process.env.PUBLIC_CONVEX_URL || !process.env.PUBLIC_CLERK_PUBLISHABLE_KEY,
+    'Requires both trip actions'
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await addRosterGear(page, 'East', 'Pot');
+  const list = await page.getByRole('list', { name: 'My gear' }).boundingBox();
+  const share = await page
+    .getByRole('button', { name: 'Share trip' })
+    .boundingBox();
+  const join = await page
+    .getByRole('button', { name: 'Join trip' })
+    .boundingBox();
+  assert(share && join && list, 'Missing Gear list or trip actions');
+  expect(share.width).toBeCloseTo(join.width, 0);
+  expect(share.height).toBe(join.height);
+  expect(share.y).toBe(join.y);
+  expect(share.x).toBeCloseTo(list.x, 0);
+  expect(join.x + join.width).toBeCloseTo(list.x + list.width, 0);
+});
 
 test('Pot and Net selection stands out in both themes in Next drop and Gear', async ({
   page

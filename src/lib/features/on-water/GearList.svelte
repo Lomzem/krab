@@ -866,13 +866,13 @@
       {/if}
     </header>
     {#if sharedActive || canShare || canJoin}
-      <div class="mt-2 flex min-h-11 items-center gap-2">
+      <div class="mt-2 grid auto-cols-fr grid-flow-col gap-2">
         {#if sharedActive}
           <UiButton
             attach={attachCrewButton}
             size="compact"
             variant="outline"
-            class="shrink-0"
+            class="justify-self-start"
             aria-haspopup="dialog"
             aria-label={crewLabel}
             onclick={() => {
