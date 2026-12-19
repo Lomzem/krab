@@ -1217,11 +1217,15 @@ test.describe('with the clock paused', () => {
 
         await gearRow(page, 'Pot 1').click();
         let mark = await reached();
-        await pressTwice(
-          page,
-          sheet.getByRole('button', { name: 'Delete drop' }),
-          'mouse'
+        const remove = sheet.getByRole('button', { name: 'Delete drop' });
+        const box = await remove.boundingBox();
+        expect(box?.x).toBe((await sheet.getByLabel('Depth').boundingBox())?.x);
+        expect(box?.height).toBeGreaterThanOrEqual(44);
+        await expect(remove).not.toHaveCSS(
+          'background-color',
+          'rgba(0, 0, 0, 0)'
         );
+        await pressTwice(page, remove, 'mouse');
         await expect(toastOf(page)).toContainText('Pot 1 deleted');
         await expect(tab('Gear')).toHaveAttribute('aria-selected', 'true');
         await expect(

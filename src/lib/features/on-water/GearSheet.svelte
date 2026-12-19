@@ -296,9 +296,9 @@
     {/key}
     {#if !undoAction && !session.readOnly}
       <UiButton
-        variant="destructive-ghost"
+        variant="destructive"
         size="compact"
-        class="mt-6 -ml-3"
+        class="mt-6"
         aria-disabled={busy || session.saving || session.remoteDeleted}
         pending={session.pendingControl === 'delete'}
         onclick={() => {
