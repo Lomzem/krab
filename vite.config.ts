@@ -137,6 +137,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     sveltekit({
+      serviceWorker: { register: false },
       adapter: preloadPage(adapter({ fallback: 'index.html' })),
       preprocess: vitePreprocess()
     }),

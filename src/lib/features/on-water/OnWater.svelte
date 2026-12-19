@@ -4,7 +4,10 @@
   import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
   import { elementRef } from '#lib/shared/element-ref.js';
   import { onMount, tick } from 'svelte';
-  import { keepScreenAwakeWhile } from '#lib/features/app-shell/index.js';
+  import {
+    keepScreenAwakeWhile,
+    OfflineAccess
+  } from '#lib/features/app-shell/index.js';
   import {
     capturePendingJoin,
     CloudSync,
@@ -80,6 +83,7 @@
   const FONT_WAIT_MS = 120;
   const PREFETCH_MS = 1500;
   const INTER = 'Inter Variable Web';
+  const OFFLINE_FAILURE = 'Offline unavailable · Retry in Account';
   const TRIP_LOAD_FAILED = "Couldn't load the trip";
 
   const gearListView = lazyView(() => import('./GearList.svelte'));
@@ -90,6 +94,7 @@
   const joinTripView = lazyView(() => import('./JoinTripSheet.svelte'));
 
   const initialPendingJoin = capturePendingJoin();
+  const offline = new OfflineAccess();
   const watch = new PositionWatch();
   const water = new OnWater(watch);
   const roster = water.roster;
@@ -475,6 +480,17 @@
         : null;
     const prefetchTimer =
       idle === null ? setTimeout(prefetch, PREFETCH_MS) : undefined;
+    const stopOffline = offline.start(() => {
+      if (
+        destroyed ||
+        accountOpen ||
+        water.notice ||
+        water.pending ||
+        water.unsaved.length
+      )
+        return;
+      water.sayPassive(OFFLINE_FAILURE);
+    });
     const disconnectCloud = cloud.connect();
     if (shared && !disconnectShared) {
       disconnectShared = shared.connect();
@@ -488,6 +504,7 @@
       disconnectShared?.();
       disconnectShared = null;
       unsubSignInBarrier();
+      stopOffline?.();
       disconnectCloud();
     };
   });
@@ -622,6 +639,8 @@
     if (!accountOpen) return;
     void accountView.request().then((view) => {
       if (!view) accountOpen = false;
+      else if (water.notice?.text === OFFLINE_FAILURE)
+        water.dismiss(water.notice.key);
     });
   });
 
@@ -1581,6 +1600,7 @@
 {#if accountView.view}
   {@const AccountSheet = accountView.view}
   <AccountSheet
+    {offline}
     open={accountOpen && accountView.ready}
     {cloud}
     {shared}

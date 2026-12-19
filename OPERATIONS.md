@@ -25,7 +25,7 @@ After deployment, run [`bun scripts/check-deploy.ts`](scripts/check-deploy.ts).
 
 ## Recover phones from a broken worker
 
-1. Replace [the worker entry](src/service-worker/index.ts) with `import './kill-switch';`. In [vite.config.ts](vite.config.ts), add `serviceWorker: { register: false }` to the `sveltekit` options.
-2. Run `bun run ci` and `bun run build`. Confirm that `build/service-worker.js` contains the [kill switch](src/service-worker/kill-switch.ts) and `build/index.html` no longer registers a worker.
+1. Replace [the worker entry](src/service-worker/index.ts) with `import './kill-switch';`. In [OfflineAccess.start](src/lib/features/app-shell/offline.svelte.ts), disable registration by returning immediately. Leave Kit's automatic registration disabled.
+2. Run `bun run ci` and `bun run build`. Confirm that `build/service-worker.js` contains the [kill switch](src/service-worker/kill-switch.ts) and the built app no longer registers a worker.
 3. Deploy at the same worker URL with the same headers. On an affected phone, open Krab online and reload. Check that `await navigator.serviceWorker.getRegistration()` returns `undefined`, `await caches.keys()` contains no `krab-shell-` cache and the stored trip still appears. Never clear site data.
 4. To restore offline use, revert both edits and redeploy.

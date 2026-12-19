@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button } from '@ui-sdk/svelte/button';
   import { onMount, tick, untrack } from 'svelte';
+  import type { OfflineAccess } from '#lib/features/app-shell/index.js';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import type {
@@ -59,6 +60,7 @@
 
   let {
     open,
+    offline,
     cloud,
     shared = null,
     onshare,
@@ -68,6 +70,7 @@
     returnFocus
   }: {
     open: boolean;
+    offline: OfflineAccess;
     cloud: CloudSync;
     shared?: SharedSessionController | null;
     onshare?: () => void;
@@ -120,6 +123,7 @@
       return;
     }
     untrack(() => {
+      void offline.refresh();
       cloud.openAccount();
       if (shared && shared.pendingRevocationCount > 0) {
         void shared.drainPendingRevocations();
@@ -519,6 +523,26 @@
         {@render sharedSection(false)}
       </div>
     {/if}
+  {/if}
+  {#if offline.status}
+    <div
+      class="mx-auto mt-4 flex max-w-md flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
+    >
+      <p role="status" class="text-base text-muted-foreground">
+        {#if offline.status === 'ready'}
+          Krab opens offline
+        {:else if offline.status === 'failed'}
+          Can't reopen offline
+        {:else}
+          Preparing offline access
+        {/if}
+      </p>
+      {#if offline.status === 'failed'}
+        <UiButton size="compact" onclick={() => void offline.refresh(true)}
+          >Retry</UiButton
+        >
+      {/if}
+    </div>
   {/if}
   <Confirm
     open={signOutConfirm}
