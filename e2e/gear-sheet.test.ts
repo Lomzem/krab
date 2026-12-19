@@ -963,6 +963,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: 'Drop pot' }).click();
       await expect(toastOf(page)).toContainText(`${name} dropped`);
     }
+    await page.getByRole('button', { name: /^Filter/ }).click();
+    const filter = page.getByRole('dialog', { name: 'Map filter' });
+    await filter.getByRole('checkbox', { name: 'Collected gear' }).check();
+    await filter.getByRole('button', { name: 'Done' }).click();
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
     await gearRow(page, 'Pot 2').click();
