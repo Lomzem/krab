@@ -967,6 +967,8 @@ test('a toast never hides the end of the Gear list: its last row scrolls clear w
     'the last row starts under the toast'
   ).toBeGreaterThan((await edgesOf(toastOf(page))).top);
   await lastRow.focus();
+  await expect(lastRow).toBeInViewport({ ratio: 1 });
+  await expect(lastRow).toBeFocused();
   expect(
     (await edgesOf(lastRow)).bottom,
     'focus scrolls the row clear of the toast'
