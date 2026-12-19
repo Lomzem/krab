@@ -1954,29 +1954,34 @@ test('a large group can be searched by name or label and reopens unfiltered', as
   await expect(matches).toHaveCount(12);
 });
 
-test('Show all restores pins hidden by the filter in one tap and keeps time labels off', async ({
+test('Collect hides the last pin by default and Show collected reveals it in one tap', async ({
   page
 }) => {
   const map = mapArea(page);
   const sheet = page.getByRole('dialog');
   const filter = map.getByRole('button', { name: /^Filter/ });
+  const reveal = map.getByRole('button', {
+    name: 'Show collected',
+    exact: true
+  });
   await dropPotAndOpenMap(page);
   await potOnMap(page).click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await expect(sheet.getByRole('heading', { name: 'Catch' })).toBeVisible();
   await sheet.getByRole('button', { name: 'Close' }).click();
-  await filter.click();
-  await sheet.getByRole('checkbox', { name: 'Time in the water' }).uncheck();
-  await sheet.getByRole('checkbox', { name: 'Collected gear' }).uncheck();
-  await sheet.getByRole('button', { name: 'Done' }).click();
+  await expect(sheet).toBeHidden();
   await expect(potOnMap(page)).toHaveCount(0);
-  const explanation = map.getByText('No matching gear');
-  await expect(explanation).toBeVisible();
-  await map.getByRole('button', { name: 'Show all', exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Drop pot', exact: true })
+  ).toBeFocused();
+  await expect(map.getByText('No matching gear')).toHaveCount(0);
+  await expect(reveal).toBeInViewport({ ratio: 1 });
+  await reveal.tap();
+  await expect(potOnMap(page)).toHaveAccessibleName(/^Pot 1, collected/);
   await expect(potOnMap(page)).toBeInViewport();
-  await expect(explanation).toBeHidden();
+  await expect(reveal).toBeHidden();
   await expect(filter).toBeFocused();
-  await expect(filter).not.toHaveAccessibleName(/time in the water/);
+  await expect(filter).toHaveAccessibleName(/collected gear/);
 });
 
 test('a group led by collected gear says how many are in the water and collected, keeps Collect on its gear in the water, and hiding collected gear leaves only that gear', async ({
@@ -2007,10 +2012,9 @@ test('a group led by collected gear says how many are in the water and collected
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await gearRow(page, 'Pot 2').click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
-  await sheet.getByRole('button', { name: 'Done' }).click();
-  await expect(sheet).toHaveCount(0);
-  await gearRow(page, 'Pot 2').click();
+  await expect(sheet.getByRole('heading', { name: 'Catch' })).toBeVisible();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
+  await expect(group).toBeFocused();
   await expect(group).toHaveAccessibleName(
     'Pot 2 +2 more here; 2 in the water, 1 collected'
   );
@@ -2040,7 +2044,7 @@ test('a group led by collected gear says how many are in the water and collected
   expect(await othersBorder()).toBe('dashed');
 });
 
-test('a saved label shows in the group chooser and the sheet heading, and collecting the gear that leads a group returns focus to the group, now led by other gear', async ({
+test('a saved label shows in the group chooser and the sheet heading, and collecting the gear that leads a group returns focus to the remaining group or pin', async ({
   page
 }) => {
   const map = mapArea(page);
@@ -2049,29 +2053,36 @@ test('a saved label shows in the group chooser and the sheet heading, and collec
   await holdFixes(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
-  for (const number of [1, 2]) await dropAt(page, number);
+  for (const number of [1, 2, 3]) await dropAt(page, number);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-  await gearRow(page, 'Pot 2').click();
+  await gearRow(page, 'Pot 3').click();
   await sheet.getByLabel('Label').fill('Red float');
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(sheet).toHaveCount(0);
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
-  await expect(group).toHaveAccessibleName(/^Pot 2 \+1 more /);
+  await expect(group).toHaveAccessibleName(/^Pot 3 \+2 more /);
 
   await group.click();
-  const labelled = sheet.getByRole('button', { name: /^Pot 2, Red float,/ });
+  const labelled = sheet.getByRole('button', { name: /^Pot 3, Red float,/ });
   await expect(labelled).toContainText('Red float');
   await expectAccessibleInBothThemes(page);
   await expect(labelled).toHaveAccessibleName(/Red float, .* in the water/);
   await expect(labelled).toHaveAccessibleDescription(/in the water for/);
   await labelled.click();
-  await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 2');
+  await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 3');
   await expect(sheet.getByText('Red float', { exact: true })).toBeVisible();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
   await expect(group).toHaveAccessibleName(/^Pot 1 \+1 more /);
   await expect(group).toBeFocused();
+  await group.click();
+  await sheet.getByRole('button', { name: /^Pot 2,/ }).click();
+  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(group).toHaveCount(0);
+  await expect(potOnMap(page)).toBeFocused();
 });
 
 test('my position north of small collected gear shows whole when the map opens and after Show all gear', async ({
@@ -2085,6 +2096,9 @@ test('my position north of small collected gear shows whole when the map opens a
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await dropAt(page, 1);
+  await map.getByRole('button', { name: /^Filter/ }).click();
+  await sheet.getByRole('checkbox', { name: 'Collected gear' }).check();
+  await sheet.getByRole('button', { name: 'Done' }).click();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await gearRow(page, 'Pot 1').click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
@@ -2096,6 +2110,7 @@ test('my position north of small collected gear shows whole when the map opens a
   });
 
   await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await expect(potOnMap(page)).toHaveAccessibleName(/^Pot 1, collected/);
   await expect(myPosition(page)).toBeVisible();
   await expect.poll(meWhole, 'my position cut when the map opens').toBe(true);
   await map.getByRole('button', { name: 'Zoom in' }).click();
@@ -2566,7 +2581,7 @@ for (const [width, height] of [
 
     await map.getByRole('button', { name: /^Filter/ }).click();
     const sheet = page.getByRole('dialog');
-    await sheet.getByRole('checkbox', { name: 'Collected gear' }).uncheck();
+    await sheet.getByRole('checkbox', { name: 'Collected gear' }).check();
     await page.keyboard.press('Escape');
     await expect(sheet).toBeHidden();
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();

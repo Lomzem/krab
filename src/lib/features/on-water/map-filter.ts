@@ -12,7 +12,7 @@ export type MapFilter = {
 };
 
 export const DEFAULT_MAP_FILTER: MapFilter = {
-  collected: true,
+  collected: false,
   past: false,
   timeInWater: true,
   days: 'all'
@@ -30,5 +30,10 @@ export const filterToShow = (
 
 export const filterHides = (filter: MapFilter, gear: ActiveGear | null) =>
   gear !== null &&
-  ((filter.days !== 'all' && gear.multiDay) ||
-    (!filter.collected && gear.collectedCount > 0));
+  (gear.inWater.some(
+    ({ drop }) => drop.position && !gear.inDays.has(drop.id)
+  ) ||
+    gear.collected.some(
+      ({ drop }) =>
+        drop.position && (!filter.collected || !gear.inDays.has(drop.id))
+    ));
