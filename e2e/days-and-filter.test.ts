@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, positionReady, test, toastOf } from './fixtures';
 import { MADE_UP_SEA } from '../playwright.config';
+import { chooseDays } from './day-choices';
 import { deliverFix, holdFixes } from './held-geolocation';
 
 const LATE_EVENING = new Date('2031-06-10T23:40:00-04:00');
@@ -39,10 +40,11 @@ test('with Today chosen, an open Gear here chooser keeps its gear across midnigh
   await expect(toastOf(page)).toBeHidden();
 
   await mapArea.getByRole('button', { name: /^Filter/ }).click();
-  await sheet
-    .getByRole('radiogroup', { name: 'Days on this trip' })
-    .getByRole('radio', { name: 'Today', exact: true })
-    .check();
+  const days = sheet.getByRole('radiogroup', { name: 'Days on this trip' });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await chooseDays(days, 'Earlier days');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await chooseDays(days, 'Today');
   await sheet.getByRole('button', { name: 'Done' }).click();
   await expect(sheet).toBeHidden();
   await expect(mapArea.getByRole('button', { name: /^Pot 1,/ })).toHaveCount(0);

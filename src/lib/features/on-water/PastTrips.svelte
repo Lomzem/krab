@@ -37,7 +37,6 @@
   import ListTotal from './ListTotal.svelte';
   import GearListRow from './GearListRow.svelte';
   import LoadFailed from './LoadFailed.svelte';
-  import SelectedCheck from './SelectedCheck.svelte';
   import Confirm from './Confirm.svelte';
   import { tripsCsv } from './trip-csv';
   import { coordinatesLeftOut, rememberCoordinates } from './preferences';
@@ -424,9 +423,12 @@
                 }
               >
                 {#each DAY_CHOICES as choice (choice.days)}
-                  <Radio value={choice.days} class="{DAY_CHOICE} {FOCUS}">
-                    {choice.name}
-                    <SelectedCheck shown={selection === choice.days} />
+                  <Radio
+                    value={choice.days}
+                    aria-label={choice.name}
+                    class="{DAY_CHOICE} rounded-control bg-secondary text-secondary-foreground {FOCUS}"
+                  >
+                    {choice.days === 'earlier' ? 'Earlier' : choice.name}
                   </Radio>
                 {/each}
               </RadioGroup>
