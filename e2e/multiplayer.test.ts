@@ -144,6 +144,24 @@ const fillNotes = async (sheet: Locator, text: string) => {
   await sheet.getByLabel('Notes').fill(text);
 };
 
+const DRAFT_BAIT =
+  'Herring heads and salmon frames in a double bag for the north channel soak';
+const CREW_BAIT =
+  'Sardine and squid strips in the large cage, refilled after the morning haul';
+
+const hiddenWidth = (value: Locator) =>
+  value.evaluate((element) => element.scrollWidth - element.clientWidth);
+
+const shownWithoutScrolling = (target: Locator) =>
+  target.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.bottom - 2
+    );
+    return box.top >= 0 && hit !== null && element.contains(hit);
+  });
+
 const hasDropWithBait = (
   relay: ReturnType<typeof createConvexRelay>,
   bait: string
@@ -504,7 +522,7 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await crewPage
     .getByRole('dialog')
     .getByRole('combobox', { name: 'Bait' })
-    .fill('Herring');
+    .fill(DRAFT_BAIT);
   await crewPage
     .getByRole('dialog')
     .getByRole('button', { name: 'Save', exact: true })
@@ -515,13 +533,13 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await hostPage
     .getByRole('dialog')
     .getByRole('combobox', { name: 'Bait' })
-    .fill('Sardine');
+    .fill(CREW_BAIT);
   await hostPage
     .getByRole('dialog')
     .getByRole('button', { name: 'Save', exact: true })
     .click();
   await expect(hostPage.getByRole('dialog')).toBeHidden();
-  await expect.poll(() => hasDropWithBait(relay, 'Sardine')).toBe(true);
+  await expect.poll(() => hasDropWithBait(relay, CREW_BAIT)).toBe(true);
 
   crewHandle.setOffline(false);
   await crewContext.setOffline(false);
@@ -540,24 +558,27 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   const baitConflict = crewDialog(crewPage).locator(
     '[data-conflict-field="bait"]'
   );
-  await expect(baitConflict.locator('[data-conflict-draft]')).toHaveText(
-    'Herring'
-  );
-  await expect(baitConflict.locator('[data-conflict-crew]')).toHaveText(
-    'Sardine'
-  );
-  await crewDialog(crewPage)
-    .getByRole('button', { name: 'Keep latest', exact: true })
-    .click();
+  const draftValue = baitConflict.locator('[data-conflict-draft]');
+  const crewValue = baitConflict.locator('[data-conflict-crew]');
+  await expect(draftValue).toHaveText(DRAFT_BAIT);
+  await expect(crewValue).toHaveText(CREW_BAIT);
+  expect(await hiddenWidth(draftValue)).toBe(0);
+  expect(await hiddenWidth(crewValue)).toBe(0);
+  const keepLatest = crewDialog(crewPage).getByRole('button', {
+    name: 'Keep latest',
+    exact: true
+  });
+  await expect.poll(() => shownWithoutScrolling(keepLatest)).toBe(true);
+  await keepLatest.click();
   await expect(crewDialog(crewPage)).not.toContainText('Edit conflict');
   await closeSheet(crewDialog(crewPage));
 
   await tabOf(crewPage, 'Gear').click();
-  await expect(crewPage.getByRole('main')).toContainText('Sardine');
+  await expect(crewPage.getByRole('main')).toContainText(CREW_BAIT);
   await clickGearRow(crewPage, 'Pot 2');
   await expect(
     crewPage.getByRole('dialog').getByRole('combobox', { name: 'Bait' })
-  ).toHaveValue('Sardine');
+  ).toHaveValue(CREW_BAIT);
 
   await clickGearRow(hostPage, 'Pot 2');
   await hostPage
@@ -799,21 +820,35 @@ test('converges offline bursts, enforces host remove rotation with two-account i
 
   await crewPage.getByRole('button', { name: 'Share trip' }).click();
   await expect(crewDialog(crewPage)).toBeVisible();
-  await expect(crewDialog(crewPage)).toContainText('Unsent edits');
-  await expect(crewDialog(crewPage)).toContainText('2 unsent');
+  await expect(crewDialog(crewPage)).toContainText('Unsent edits · 2');
   const recoveryItems = crewDialog(crewPage).locator('[data-recovery-item]');
   await expect(recoveryItems).toHaveCount(2);
   await expect(
-    recoveryItems.filter({ hasText: 'Pot 1' }).filter({ hasText: 'Notes' })
+    recoveryItems
+      .filter({ hasText: 'Pot 1' })
+      .filter({ hasText: 'Unsent offline note' })
   ).toHaveCount(1);
   await expect(
     recoveryItems.filter({ hasText: 'Pot 2' }).filter({ hasText: 'Drop' })
   ).toHaveCount(1);
-  await crewDialog(crewPage)
-    .getByRole('button', { name: 'Dismiss', exact: true })
+  await recoveryItems
+    .filter({ hasText: 'Pot 1' })
+    .getByRole('button', { name: 'Discard', exact: true })
     .click();
-  await expect(recoveryItems).toHaveCount(0);
-  await expect(crewDialog(crewPage)).not.toContainText('Unsent edits');
+  const discard = crewPage.getByRole('alertdialog', {
+    name: 'Discard unsent edit?'
+  });
+  await expect(discard).toContainText('Unsent offline note');
+  await discard.getByRole('button', { name: 'Discard edit' }).click();
+  await expect(recoveryItems).toHaveCount(1);
+  await expect(recoveryItems).toContainText('Pot 2');
+  await crewDialog(crewPage)
+    .getByRole('button', { name: 'Undo', exact: true })
+    .click();
+  await expect(recoveryItems).toHaveCount(2);
+  await expect(recoveryItems.filter({ hasText: 'Pot 1' })).toContainText(
+    'Unsent offline note'
+  );
   await closeSheet(crewDialog(crewPage));
 });
 

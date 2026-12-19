@@ -225,12 +225,10 @@ export type SharedTripStore = {
     owner: string,
     conflictId: string
   ) => Effect.Effect<SharedLocalState, StorageFailed>;
-  dismissRecovery: (
-    owner: string,
-    recoveryId?: string
-  ) => Effect.Effect<SharedLocalState, StorageFailed>;
-  dismissGuestRecovery: (
-    recoveryId?: string
+  updateRecovery: (
+    account: string | null,
+    item: SharedRecoveryItem,
+    action: 'discard' | 'restore'
   ) => Effect.Effect<SharedLocalState, StorageFailed>;
   clearActiveForSignOut: (params: {
     readonly owner: string;
@@ -2111,34 +2109,22 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         result: next
       });
     }),
-  dismissRecovery: (owner, recoveryId) =>
-    storage.readModifyWrite((_trips, _sync, shared) => {
-      const next: SharedLocalState = {
-        ...shared,
-        recovery: shared.recovery.filter((item) =>
-          recoveryId === undefined
-            ? item.owner !== owner
-            : !(item.owner === owner && item.id === recoveryId)
-        )
-      };
-      return Result.succeed({
-        put: [],
-        remove: [],
-        shared: next,
-        result: next
-      });
-    }),
-  dismissGuestRecovery: (recoveryId) =>
+  updateRecovery: (account, item, action) =>
     storage.readModifyWrite((_trips, _sync, shared, _activeOwner, guest) => {
-      const owners = new Set(guest.guestOwners);
-      if (guest.credential !== null) owners.add(guest.credential.guestId);
-      const next: SharedLocalState = {
-        ...shared,
-        recovery: shared.recovery.filter((item) => {
-          if (!owners.has(item.owner)) return true;
-          return recoveryId !== undefined && item.id !== recoveryId;
-        })
-      };
+      const owned =
+        account !== null
+          ? item.owner === account
+          : item.owner === guest.credential?.guestId ||
+            guest.guestOwners.includes(item.owner);
+      if (!owned)
+        return Result.succeed({ put: [], remove: [], result: shared });
+      const recovery =
+        action === 'restore'
+          ? appendUniqueRecovery(shared.recovery, [item])
+          : shared.recovery.filter(
+              (row) => row.owner !== item.owner || row.id !== item.id
+            );
+      const next = { ...shared, recovery };
       return Result.succeed({
         put: [],
         remove: [],

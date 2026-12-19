@@ -1232,8 +1232,8 @@
           oncrew={() => {
             crewOpen = true;
           }}
-          ondismissrecovery={() => {
-            void shared?.dismissRecovery();
+          onreviewrecovery={() => {
+            accountOpen = true;
           }}
           attachCrewButton={elementRef<HTMLButtonElement>((element) => {
             gearCrewButton = element;

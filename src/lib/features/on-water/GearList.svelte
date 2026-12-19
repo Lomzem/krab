@@ -61,7 +61,7 @@
     onshare,
     onjoin,
     oncrew,
-    ondismissrecovery,
+    onreviewrecovery,
     attachCrewButton,
     attachShareButton,
     attachJoinButton,
@@ -90,7 +90,7 @@
     onshare?: () => void;
     onjoin?: () => void;
     oncrew?: () => void;
-    ondismissrecovery?: () => void;
+    onreviewrecovery?: () => void;
     attachCrewButton?: Attachment<HTMLButtonElement>;
     attachShareButton?: Attachment<HTMLButtonElement>;
     attachJoinButton?: Attachment<HTMLButtonElement>;
@@ -882,9 +882,10 @@
         <UiButton
           variant="outline"
           size="compact"
+          aria-haspopup="dialog"
           onclick={() => {
-            ondismissrecovery?.();
-          }}>Dismiss</UiButton
+            onreviewrecovery?.();
+          }}>Review</UiButton
         >
       </div>
     {/if}

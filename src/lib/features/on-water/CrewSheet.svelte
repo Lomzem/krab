@@ -7,21 +7,23 @@
   } from '#lib/features/cloud-sync/index.js';
   import {
     EDITABLE_FIELDS,
-    KIND_NAMES,
+    gearName,
     sanitizeDisplayName,
-    type Catch,
     type SharedConflict,
-    type SharedEditableField,
-    type SharedMember,
-    type SharedOp,
-    type SharedRecoveryItem
+    type SharedMember
   } from '#lib/features/trip/index.js';
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import Confirm from './Confirm.svelte';
-  import { PROBLEM } from './controls';
+  import {
+    FIELD_LABELS,
+    gearNameOf,
+    valueText,
+    writeClipboard
+  } from './crew-text';
   import type { Notice } from './on-water.svelte';
+  import RecoveryList from './RecoveryList.svelte';
   import Sheet from './Sheet.svelte';
 
   const NAME_ID = 'crew-display-name';
@@ -44,58 +46,7 @@
     idle: 'bg-muted-foreground'
   };
 
-  const FIELD_LABELS: Record<string, string> = {
-    label: 'Label',
-    bait: 'Bait',
-    depthFt: 'Depth',
-    notes: 'Notes',
-    catch: 'Catch',
-    kind: 'Gear type',
-    gearId: 'Gear label',
-    code: 'Gear name',
-    active: 'Status'
-  };
-
-  const OP_LABELS: Record<SharedOp['type'], string> = {
-    placeDrop: 'Drop',
-    editDrop: 'Details',
-    changeKind: 'Gear type',
-    reassignDrop: 'Gear label',
-    collectDrop: 'Collect',
-    bringAboard: 'Lift',
-    moveDrop: 'Move',
-    deleteDrop: 'Delete',
-    restoreDrop: 'Restore',
-    undoDrop: 'Undo',
-    undoRetrieval: 'Undo',
-    undoMove: 'Undo',
-    upsertRosterGear: 'Gear name',
-    renameRosterGear: 'Gear name',
-    removeRosterGear: 'Remove gear',
-    endSession: 'End trip'
-  };
-
   const BORDERED = 'border border-input';
-
-  type FieldValue = string | number | Catch | null | undefined;
-
-  const catchText = (value: Catch): string => {
-    const species = [value.dungeness, value.rock, value.unspecified];
-    let kept = 0;
-    let released = 0;
-    for (const item of species) {
-      kept += item?.kept ?? 0;
-      released += item?.released ?? 0;
-    }
-    return `${String(kept)} kept · ${String(released)} released`;
-  };
-
-  const valueText = (field: SharedEditableField, value: FieldValue): string => {
-    if (value === undefined || value === null || value === '') return 'Empty';
-    if (typeof value === 'object') return catchText(value);
-    if (field === 'depthFt') return `${String(value)} ft`;
-    return String(value);
-  };
 
   let {
     open,
@@ -117,6 +68,9 @@
   const isHost = $derived(session?.role === 'host');
   const formattedCode = $derived(
     session ? formatInviteCode(session.inviteCode) : ''
+  );
+  const showRecovery = $derived(
+    shared.recovery.length > 0 || shared.canUndoDiscard
   );
   const statusText = $derived(STATUS_TEXT[shared.status]);
   const statusDot = $derived(STATUS_DOT[shared.status]);
@@ -182,14 +136,6 @@
     const code = session?.inviteCode ?? '';
     return `${location.origin}/?join=${encodeURIComponent(code)}`;
   };
-
-  const writeClipboard = (value: string): Promise<boolean> =>
-    Promise.resolve()
-      .then(() => navigator.clipboard.writeText(value))
-      .then(
-        () => true,
-        () => false
-      );
 
   const copyCode = async () => {
     if (!formattedCode) return;
@@ -311,21 +257,10 @@
     };
   };
 
-  const gearNameFor = (dropId: string | undefined): string | null => {
-    if (dropId === undefined) return null;
-    const view = shared.replayed;
-    const gear = view?.gear[view.drops[dropId]?.gearId ?? ''];
-    if (!gear) return null;
-    return gear.code ?? `${KIND_NAMES[gear.kind]} ${String(gear.number)}`;
-  };
-
-  const conflictGearName = (conflict: SharedConflict): string => {
-    const gear = conflict.serverGear;
-    if (gear) {
-      return gear.code ?? `${KIND_NAMES[gear.kind]} ${String(gear.number)}`;
-    }
-    return gearNameFor(conflict.dropId) ?? 'Gear';
-  };
+  const conflictGearName = (conflict: SharedConflict): string =>
+    (conflict.serverGear
+      ? gearName(conflict.serverGear)
+      : gearNameOf(shared.replayed, conflict.dropId)) ?? 'Gear';
 
   const conflictValues = (conflict: SharedConflict) => {
     const dropId = conflict.dropId;
@@ -343,20 +278,6 @@
       draft: valueText(field, patch[field]),
       crew: valueText(field, crewDrop[field])
     }));
-  };
-
-  const recoveryName = (item: SharedRecoveryItem): string =>
-    item.dropName ??
-    gearNameFor('dropId' in item.op ? item.op.dropId : undefined) ??
-    'Gear';
-
-  const recoveryAction = (item: SharedRecoveryItem): string => {
-    const op = item.op;
-    if (op.type !== 'editDrop') return OP_LABELS[op.type];
-    const fields = EDITABLE_FIELDS.filter(
-      (field) => op.patch[field] !== undefined
-    ).map((field) => FIELD_LABELS[field] ?? 'Field');
-    return fields.length > 0 ? fields.join(', ') : OP_LABELS.editDrop;
   };
 
   const conflictFieldSummary = (conflict: SharedConflict): string => {
@@ -411,7 +332,88 @@
         </p>
       </div>
 
-      <section aria-labelledby="crew-invite-heading" class="grid gap-2">
+      {#if shared.conflicts.length > 0}
+        <section aria-labelledby="crew-conflicts-heading" class="grid gap-2">
+          <h3 id="crew-conflicts-heading" class="text-base font-semibold">
+            Edit conflict
+          </h3>
+          <ul class="grid gap-2">
+            {#each shared.conflicts as conflict (conflict.id)}
+              {@const values = conflictValues(conflict)}
+              <li
+                class="grid gap-2 rounded-panel border border-border bg-card p-3"
+              >
+                <div class="flex items-baseline justify-between gap-2">
+                  <p
+                    class="min-w-0 text-base font-semibold [overflow-wrap:anywhere]"
+                  >
+                    {conflictGearName(conflict)}
+                  </p>
+                  <p class="shrink-0 text-sm text-muted-foreground">
+                    {conflictFieldSummary(conflict)}
+                  </p>
+                </div>
+                {#each values as value (value.field)}
+                  {#if values.length > 1}
+                    <p class="text-sm font-semibold">{value.label}</p>
+                  {/if}
+                  <dl
+                    class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-sm"
+                    data-conflict-field={value.field}
+                  >
+                    <dt class="text-muted-foreground">Draft</dt>
+                    <dd
+                      class="font-medium [overflow-wrap:anywhere] whitespace-pre-wrap"
+                      data-conflict-draft
+                    >
+                      {value.draft}
+                    </dd>
+                    <dt class="text-muted-foreground">Crew</dt>
+                    <dd
+                      class="font-medium [overflow-wrap:anywhere] whitespace-pre-wrap"
+                      data-conflict-crew
+                    >
+                      {value.crew}
+                    </dd>
+                  </dl>
+                {/each}
+                <div class="grid grid-cols-2 gap-2">
+                  <UiButton
+                    size="compact"
+                    variant="outline"
+                    class={BORDERED}
+                    aria-disabled={conflictBusyId !== null}
+                    onclick={() => void reapply(conflict.id)}>Reapply</UiButton
+                  >
+                  <UiButton
+                    size="compact"
+                    variant="primary"
+                    aria-disabled={conflictBusyId !== null}
+                    onclick={() => void keepLatest(conflict.id)}
+                    >Keep latest</UiButton
+                  >
+                </div>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+      {#if conflictFeedback}
+        <p role="status" class="text-sm font-medium text-muted-foreground">
+          {conflictFeedback}
+        </p>
+      {/if}
+
+      <RecoveryList {shared} />
+
+      <section
+        aria-labelledby="crew-invite-heading"
+        class={[
+          'grid gap-2',
+          (shared.conflicts.length > 0 || showRecovery) &&
+            'border-t border-border pt-3'
+        ]}
+      >
         <div class="flex min-h-6 items-baseline justify-between gap-2">
           <h3 id="crew-invite-heading" class="text-base font-semibold">
             Invite code
@@ -565,111 +567,6 @@
           {/each}
         </ul>
       </section>
-
-      {#if shared.conflicts.length > 0}
-        <section
-          aria-labelledby="crew-conflicts-heading"
-          class="grid gap-2 border-t border-border pt-3"
-        >
-          <h3 id="crew-conflicts-heading" class="text-base font-semibold">
-            Edit conflict
-          </h3>
-          <ul class="grid gap-2">
-            {#each shared.conflicts as conflict (conflict.id)}
-              {@const values = conflictValues(conflict)}
-              <li
-                class="grid gap-2 rounded-panel border border-border bg-card p-3"
-              >
-                <div class="flex items-baseline justify-between gap-2">
-                  <p class="truncate text-base font-semibold">
-                    {conflictGearName(conflict)}
-                  </p>
-                  <p class="shrink-0 text-sm text-muted-foreground">
-                    {conflictFieldSummary(conflict)}
-                  </p>
-                </div>
-                {#each values as value (value.field)}
-                  {#if values.length > 1}
-                    <p class="text-sm font-semibold">{value.label}</p>
-                  {/if}
-                  <dl
-                    class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-sm"
-                    data-conflict-field={value.field}
-                  >
-                    <dt class="text-muted-foreground">Draft</dt>
-                    <dd class="truncate font-medium" data-conflict-draft>
-                      {value.draft}
-                    </dd>
-                    <dt class="text-muted-foreground">Crew</dt>
-                    <dd class="truncate font-medium" data-conflict-crew>
-                      {value.crew}
-                    </dd>
-                  </dl>
-                {/each}
-                <div class="grid grid-cols-2 gap-2">
-                  <UiButton
-                    size="compact"
-                    variant="outline"
-                    class={BORDERED}
-                    aria-disabled={conflictBusyId !== null}
-                    onclick={() => void reapply(conflict.id)}>Reapply</UiButton
-                  >
-                  <UiButton
-                    size="compact"
-                    variant="primary"
-                    aria-disabled={conflictBusyId !== null}
-                    onclick={() => void keepLatest(conflict.id)}
-                    >Keep latest</UiButton
-                  >
-                </div>
-              </li>
-            {/each}
-          </ul>
-        </section>
-      {/if}
-      {#if conflictFeedback}
-        <p role="status" class="text-sm font-medium text-muted-foreground">
-          {conflictFeedback}
-        </p>
-      {/if}
-
-      {#if shared.recovery.length > 0}
-        <section
-          aria-labelledby="crew-recovery-heading"
-          class="grid gap-2 border-t border-border pt-3"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <h3 id="crew-recovery-heading" class="text-base font-semibold">
-              Unsent edits
-            </h3>
-            <UiButton
-              size="compact"
-              variant="outline"
-              class={BORDERED}
-              onclick={() => void shared.dismissRecovery()}>Dismiss</UiButton
-            >
-          </div>
-          <p role="status" class={PROBLEM}>
-            {shared.recovery.length} unsent
-          </p>
-          <ul
-            class="max-h-40 divide-y divide-border overflow-y-auto rounded-panel border border-border bg-card"
-          >
-            {#each shared.recovery as item (item.id)}
-              <li
-                class="flex min-h-10 items-center gap-2 px-3 py-1.5 text-sm"
-                data-recovery-item
-              >
-                <span class="truncate font-semibold">{recoveryName(item)}</span>
-                <span class="text-muted-foreground" aria-hidden="true">·</span>
-                <span class="truncate text-muted-foreground"
-                  >{recoveryAction(item)}</span
-                >
-              </li>
-            {/each}
-          </ul>
-        </section>
-      {/if}
     </div>
   {/if}
 

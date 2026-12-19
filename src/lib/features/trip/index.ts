@@ -551,13 +551,9 @@ const lazySharedTripStore = (storage: TripStorage): SharedTripStore => {
       Effect.flatMap(ensure(), (store) =>
         store.dismissConflict(owner, conflictId)
       ),
-    dismissRecovery: (owner, recoveryId) =>
+    updateRecovery: (account, item, action) =>
       Effect.flatMap(ensure(), (store) =>
-        store.dismissRecovery(owner, recoveryId)
-      ),
-    dismissGuestRecovery: (recoveryId) =>
-      Effect.flatMap(ensure(), (store) =>
-        store.dismissGuestRecovery(recoveryId)
+        store.updateRecovery(account, item, action)
       ),
     clearActiveForSignOut: (params) =>
       Effect.flatMap(ensure(), (store) => store.clearActiveForSignOut(params))
