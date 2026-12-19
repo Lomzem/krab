@@ -1017,15 +1017,18 @@ test('on a long trip the nearest shortcut opens the right pot without duplicatin
   const fix = { latitude: -47.123456, longitude: -128.654321 };
   const nearest = page.getByRole('region', { name: 'Nearest' });
   const sheet = page.getByRole('dialog');
-  await page.clock.install();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.clock.install({ time: new Date('2031-03-04T12:00:00Z') });
   await holdFixes(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await deliverFix(page, fix);
   await positionReady(page);
   for (let pot = 1; pot <= 10; pot += 1) {
-    if (pot === 10)
+    if (pot === 10) {
+      await page.clock.fastForward('30:00');
       await deliverFix(page, { ...fix, latitude: fix.latitude + 0.001 });
+    }
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(`Pot ${String(pot)} dropped`);
   }
@@ -1035,12 +1038,17 @@ test('on a long trip the nearest shortcut opens the right pot without duplicatin
   await expect(nearest).toContainText('Within accuracy');
   const rows = page.getByRole('main').getByRole('listitem');
   await expect(rows).toHaveCount(10);
+  expect((await rows.first().boundingBox())?.height).toBeLessThanOrEqual(64);
   await expect(rows.first().getByRole('button')).toHaveAccessibleName(
-    /^Pot 1\b/
+    /^Pot 1\b.*30 minutes.*360 feet south, North up/
   );
+  const frame = page.getByText('North up', { exact: true });
+  await expect(frame).toBeInViewport({ ratio: 1 });
   await expect(rows.last()).toContainText('Pot 10');
   const shortcut = nearest.getByRole('button');
   await expect(shortcut).toBeInViewport({ ratio: 1 });
+  await rows.last().scrollIntoViewIfNeeded();
+  await expect(frame).toBeInViewport({ ratio: 1 });
   await shortcut.click();
   await expect(sheet.getByRole('heading', { name: 'Pot 10' })).toBeVisible();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
@@ -1055,6 +1063,7 @@ test('on a long trip the nearest shortcut opens the right pot without duplicatin
   const before = await first.boundingBox();
   await page.clock.fastForward(6000);
   await expect(first).not.toContainText('ft');
+  await expect(frame).toBeHidden();
   await expect(shortcut).toHaveCount(0);
   expect(await first.boundingBox()).toEqual(before);
 });

@@ -63,7 +63,7 @@
 <li class="@container flex min-w-0 items-center">
   <Button
     class="flex min-h-15 min-w-0 flex-1 touch-manipulation items-center gap-x-2 gap-y-1 px-2 py-2 text-left [overflow-wrap:anywhere] hover:bg-muted active:bg-secondary @max-[16rem]:flex-wrap @sm:px-3 {positioned
-      ? '@container flex-wrap'
+      ? '@container flex-wrap @max-[20rem]:gap-x-1 @max-[20rem]:pr-1'
       : ''} {FOCUS_INSET} {PRESS}"
     data-drop={drop?.id}
     data-roster-code={drop ? undefined : name}
@@ -120,7 +120,7 @@
     >
       {#if positioned}
         <span
-          class="flex min-h-11 w-34 min-w-0 items-center justify-end"
+          class="flex min-h-11 w-28 min-w-0 items-center justify-end"
           bind:clientHeight={directionHeight}
           style:min-height={directionUnavailable && directionHeight
             ? `${String(directionHeight)}px`
@@ -131,7 +131,13 @@
       {:else}
         {@render trailing?.()}
       {/if}
-      {#if drop}<Icon name="forward" size={16} />{/if}
+      {#if drop}
+        <Icon
+          name="forward"
+          size={16}
+          class={positioned ? '@max-[20rem]:hidden' : ''}
+        />
+      {/if}
     </span>
   </Button>
   {@render action?.()}

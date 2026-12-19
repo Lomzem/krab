@@ -436,6 +436,16 @@
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
+  const shownInWater = (matchesRow: (row: GearRow) => boolean) =>
+    extras.some(matchesRow) ||
+    slots.some((slot) => slot.state === 'in-water' && matchesRow(slot.row));
+  const hasPositions = $derived(
+    shownInWater((row) => Boolean(row.drop.position))
+  );
+  const northUp = $derived(compass.kind !== 'usable');
+  const showNorthUp = $derived(
+    northUp && shownInWater((row) => row.direction?.bearingDeg != null)
+  );
   const COLLECTED_SHOWN = 20;
   let collectedExpanded = $state(false);
   const matchingCollected = $derived(
@@ -708,7 +718,7 @@
           <Proximity direction={row.direction} />
         {:else}
           <span
-            class="flex flex-wrap items-center justify-end gap-1 text-foreground"
+            class="flex flex-wrap items-center justify-end gap-px text-foreground"
           >
             <BearingArrow
               degrees={arrowDeg(row.direction.bearingDeg, compass)}
@@ -718,13 +728,12 @@
                 >{row.direction.distance}</strong
               >
               <span class="font-semibold text-muted-foreground"
-                >{row.direction.pointShort}{#if compass.kind !== 'usable'}
-                  · North up{/if}</span
+                >{row.direction.pointShort}</span
               >
             </span>
             <span class="sr-only"
               >{row.direction.distanceSpoken}
-              {row.direction.point}{#if compass.kind !== 'usable'}, North up{/if}</span
+              {row.direction.point}{#if northUp}, North up{/if}</span
             >
           </span>
         {/if}
@@ -1013,6 +1022,19 @@
               >Clear search</UiButton
             >
           {/if}
+        </div>
+      {/if}
+      {#if hasPositions}
+        <div
+          aria-hidden="true"
+          class:invisible={!showNorthUp}
+          class="pointer-events-none sticky top-0 z-10 mb-1 ml-auto w-fit rounded-tag bg-background px-2 text-sm font-semibold text-muted-foreground {!nearest &&
+          !liveBoard.configured &&
+          inWaterByDay.length
+            ? '@min-[15rem]:float-right @min-[15rem]:mt-2'
+            : ''}"
+        >
+          North up
         </div>
       {/if}
       {#if nearest?.direction}
