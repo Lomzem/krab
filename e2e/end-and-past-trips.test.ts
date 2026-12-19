@@ -678,9 +678,11 @@ test('two past trips on the same day show their start times, and Delete trip nam
 }) => {
   const ask = page.getByRole('alertdialog');
   const main = page.getByRole('main');
+  await holdFixes(page);
   await page.clock.install({ time: MORNING });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, { ...MADE_UP_SEA, accuracy: 8 });
   await positionReady(page);
   await dropOf(page, 'Pot', 'Pot 1');
   await dropOf(page, 'Net', 'Net 1');
