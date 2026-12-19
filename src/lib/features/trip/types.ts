@@ -138,7 +138,11 @@ export type TripOptions = {
   positions: PositionSource;
   clock?: Clock;
   idb?: IDBFactory;
-  stored: (trips: Trips) => void;
+  stored: (
+    trips: Trips,
+    recovery: { records: readonly unknown[]; activeUnreadable: boolean }
+  ) => void;
+  blocked?: (waiting: boolean) => void;
   queued?: (pending: number) => void;
   owner?: string | null;
 };

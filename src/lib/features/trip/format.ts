@@ -79,6 +79,12 @@ const SHORT_DATE = inUtc({ month: 'short', day: 'numeric', year: 'numeric' });
 
 const SHORT_TIME = inUtc({ hour: 'numeric', minute: '2-digit' });
 
+const EXACT_TIME = inUtc({
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit'
+});
+
 const FULL_DATE = inUtc({
   weekday: 'long',
   month: 'long',
@@ -98,8 +104,8 @@ export const shortDateRange = (first: number, last: number) => {
   return SHORT_DATE.formatRange(start, Math.max(start, wallClock(last)));
 };
 
-export const shortTime = (at: number) =>
-  formatted(SHORT_TIME, at).replace(/\u202f/g, ' ');
+export const shortTime = (at: number, seconds = false) =>
+  formatted(seconds ? EXACT_TIME : SHORT_TIME, at).replace(/\u202f/g, ' ');
 
 export const fullDate = (at: number) => formatted(FULL_DATE, at);
 

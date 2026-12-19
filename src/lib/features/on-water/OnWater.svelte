@@ -52,6 +52,7 @@
   import SavingDrop from './SavingDrop.svelte';
   import LocationIntro from './LocationIntro.svelte';
   import LoadFailed from './LoadFailed.svelte';
+  import LoadWaiting from './LoadWaiting.svelte';
   import LocationSteps from './LocationSteps.svelte';
   import { setupChoices } from './setup-options';
   import { DEFAULT_MAP_FILTER, filterToShow } from './map-filter';
@@ -1213,7 +1214,7 @@
           class="mx-auto w-full max-w-2xl px-4 pt-5"
         >
           <h1 id="map-title" class="sr-only">Map</h1>
-          <p class="text-base text-muted-foreground">Loading trip</p>
+          <LoadWaiting text="Loading trip" blocked={water.blocked} />
         </section>
       {/if}
     </TabsPanel>
@@ -1285,11 +1286,9 @@
         <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
           <h1 class="text-display font-semibold">Gear</h1>
         </header>
-        <p
-          class="mx-auto w-full max-w-2xl px-4 text-base text-muted-foreground"
-        >
-          Loading trip
-        </p>
+        <div class="mx-auto w-full max-w-2xl px-4">
+          <LoadWaiting text="Loading trip" blocked={water.blocked} />
+        </div>
       {/if}
     </TabsPanel>
     <TabsPanel value="trips" keepMounted class="flex min-h-0 flex-1 flex-col">
@@ -1299,6 +1298,7 @@
           bind:this={pastTrips}
           active={water.trip}
           past={water.past}
+          unreadable={water.unreadable}
           failed={water.load === 'failed'}
           bind:selected={pastTripId}
           show={pastShow}
@@ -1317,6 +1317,11 @@
           onretry={reload}
           notice={water.notice}
         />
+      {:else if tab === 'trips' && water.load === 'opening'}
+        <section class="mx-auto w-full max-w-2xl px-4 pt-4 sm:px-5 sm:pt-6">
+          <h1 class="mb-3 text-display font-semibold">Past trips</h1>
+          <LoadWaiting text="Loading trips" blocked={water.blocked} />
+        </section>
       {:else if tab === 'trips' && pastTripsView.failed}
         <LoadFailed
           text="Couldn't load past trips"

@@ -18,3 +18,11 @@ export const locationExplained = () => read(EXPLAINED_KEY) === 'yes';
 export const rememberLocationExplained = () => {
   write(EXPLAINED_KEY, 'yes');
 };
+
+const COORDINATES_KEY = 'krab.export-coordinates';
+
+export const coordinatesLeftOut = () => read(COORDINATES_KEY) === 'omit';
+
+export const rememberCoordinates = (included: boolean) => {
+  write(COORDINATES_KEY, included ? 'include' : 'omit');
+};

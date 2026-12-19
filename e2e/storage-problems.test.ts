@@ -1,7 +1,9 @@
+import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import {
   expect,
   positionReady,
+  seedTrips,
   storedDrops,
   test,
   toastOf,
@@ -311,4 +313,103 @@ test('a failed End trip write keeps the unsaved drop and its setup available for
   );
   await expect(setup.getByLabel('Depth')).toHaveValue('70');
   expect(await storedDrops(page)).toBe(2);
+});
+
+test('one unreadable trip record leaves the other trips listed and exportable, and downloads unchanged for recovery', async ({
+  page
+}) => {
+  const day = 24 * 60 * 60 * 1000;
+  const startedAt = Date.parse('2031-05-01T08:00:00-04:00');
+  const main = page.getByRole('main');
+  const unreadable = main.getByRole('region', { name: '1 trip unreadable' });
+  await page.goto('/');
+  await seedTrips(
+    page,
+    Array.from({ length: 30 }, (_, index) => ({
+      id: `past-${String(index + 1)}`,
+      startedAt: startedAt + index * day,
+      endedAt: startedAt + index * day + 4 * 60 * 60 * 1000,
+      pots: 2,
+      collected: 1
+    }))
+  );
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        const request = indexedDB.open('krab');
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('trips', 'readwrite');
+          const store = tx.objectStore('trips');
+          const row = store.get('past-1');
+          row.onsuccess = () => {
+            store.put({ ...row.result, endedAt: 'not a time' });
+          };
+          tx.oncomplete = () => {
+            db.close();
+            done();
+          };
+        };
+      })
+  );
+  await page.reload();
+  await tab(page, 'Past trips').click();
+
+  await expect(unreadable).toBeVisible();
+  await expect(main).not.toContainText(PAST_LOAD_FAILED);
+  await expect(
+    main.getByRole('group', { name: 'Past trip totals' })
+  ).toContainText('29 trips');
+
+  const raw = page.waitForEvent('download');
+  await unreadable.getByRole('button', { name: 'Download record' }).click();
+  const rawFile = await raw;
+  expect(rawFile.suggestedFilename()).toBe('krab-unreadable-trips.json');
+  const records: unknown = JSON.parse(
+    await readFile(await rawFile.path(), 'utf8')
+  );
+  expect(records).toMatchObject([{ id: 'past-1', endedAt: 'not a time' }]);
+
+  await main.getByRole('button', { name: 'Export CSV' }).click();
+  const csv = page.waitForEvent('download');
+  await page
+    .getByRole('alertdialog', { name: 'Download all trips' })
+    .getByRole('button', { name: 'Download CSV' })
+    .click();
+  const lines = (await readFile(await (await csv).path(), 'utf8'))
+    .trim()
+    .split('\r\n');
+  expect(lines).toHaveLength(1 + 29 * 2);
+  expect(lines.join()).not.toContain('past-1,');
+});
+
+test('while an older Krab tab holds storage, each screen asks to close it, and the trip loads as soon as it closes', async ({
+  page
+}) => {
+  const main = page.getByRole('main');
+  const blocked = main
+    .getByRole('alert')
+    .filter({ hasText: 'Close other Krab tabs' });
+  await page.addInitScript(() => {
+    const older = indexedDB.open('krab', 1);
+    older.onsuccess = () => {
+      Object.assign(window, {
+        closeOlderKrab: () => {
+          older.result.close();
+        }
+      });
+    };
+  });
+  await page.goto('/');
+  await expect(blocked).toBeVisible();
+  await tab(page, 'Gear').click();
+  await expect(blocked).toBeVisible();
+  await tab(page, 'Past trips').click();
+  await expect(blocked).toBeVisible();
+
+  await page.evaluate(() => {
+    (window as unknown as { closeOlderKrab: () => void }).closeOlderKrab();
+  });
+  await expect(main).toContainText('No past trips');
+  await expect(blocked).toHaveCount(0);
 });

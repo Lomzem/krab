@@ -8,6 +8,7 @@ import {
 import { afterEach, assert, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   activeGear,
+  archiveTripIdFor,
   canDropAgain,
   checkedDetails,
   canUndoCollect,
@@ -2411,6 +2412,103 @@ it('ends the trip once, keeping its gear in the water as uncollected drops, and 
   expect(nextPot.trip.id).not.toBe(pot1.trip.id);
 });
 
+it('queues a resumed trip once and refuses a stale Undo after another tab ends it again or starts a trip', async () => {
+  const { open, advance } = withoutLocation();
+  const a = await open();
+  const b = await open();
+  const { trip } = await place(a, 'pot');
+  const first = await run(a.endTrip(trip.id));
+  assert(first.endedAt !== null);
+  const [sent] = (await run(a.sync.readSyncState())).outbox;
+  assert(sent);
+  await run(a.undoEnd(trip.id, first.endedAt));
+  const resumed = await run(a.sync.readSyncState());
+  expect(resumed.outbox).toMatchObject([{ trip }]);
+  await run(a.undoEnd(trip.id, first.endedAt));
+  await run(
+    a.sync.ackSyncBatch([
+      { tripId: trip.id, generation: sent.generation, serverRevision: 1 }
+    ])
+  );
+  expect((await run(a.sync.readSyncState())).outbox).toEqual([
+    { ...resumed.outbox[0], expectedRevision: 1 }
+  ]);
+  advance(60_000);
+  const second = await run(b.endTrip(trip.id));
+  assert(second.endedAt !== null);
+  expect((await flip(a.undoEnd(trip.id, first.endedAt)))._tag).toBe(
+    'TripNotFound'
+  );
+  const next = await place(b, 'net');
+  expect((await flip(a.undoEnd(trip.id, second.endedAt)))._tag).toBe(
+    'AnotherTripActive'
+  );
+  expect(await run(a.trips())).toEqual({ active: next.trip, past: [second] });
+});
+
+it('reports good history and the damaged active record without allowing a new trip or exposing another account’s archive', async () => {
+  const { idb, open } = withoutLocation();
+  const reports: unknown[] = [];
+  const book = await open({
+    stored: (trips, recovery) => reports.push({ trips, recovery })
+  });
+  const { trip } = await place(book, 'pot');
+  const ended = await run(book.endTrip(trip.id));
+  const damaged = { id: 'broken', endedAt: null };
+  const archive = {
+    ...ended,
+    id: archiveTripIdFor('fictional-session', 'ana')
+  };
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(archive));
+  assert(archive.endedAt !== null);
+  expect((await flip(book.undoEnd(archive.id, archive.endedAt)))._tag).toBe(
+    'TripNotFound'
+  );
+  await withStoredTrips(idb, 'readwrite', (store) =>
+    store.put({ ...archive, gear: null })
+  );
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(damaged));
+  expect((await flip(book.trips()))._tag).toBe('StorageFailed');
+  expect(reports.at(-1)).toEqual({
+    trips: { active: null, past: [ended] },
+    recovery: { records: [damaged], activeUnreadable: true }
+  });
+  expect((await flip(book.placeDrop({ kind: 'net' }).result))._tag).toBe(
+    'DropNotSaved'
+  );
+  expect(await withStoredTrips(idb, 'readonly', (store) => store.count())).toBe(
+    3
+  );
+});
+
+it('preserves unreadable records when a cloud copy arrives with the same id', async () => {
+  const { idb, open } = withoutLocation();
+  const book = await open();
+  const { trip } = await place(book, 'pot');
+  const ended = await run(book.endTrip(trip.id));
+  const recovery = { ...ended, id: 'unreadable', endedAt: 'broken' };
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(recovery));
+  expect(await run(pastIn(book))).toEqual([ended]);
+  const result = await flip(
+    book.sync.applyRemoteSync({
+      changes: [
+        {
+          tripId: recovery.id,
+          trip: { ...ended, id: recovery.id },
+          serverRevision: 2
+        }
+      ],
+      cursor: 2,
+      merge: (local) => local
+    })
+  );
+  expect(result._tag).toBe('StorageFailed');
+  expect(
+    await withStoredTrips(idb, 'readonly', (store) => store.get(recovery.id))
+  ).toEqual(recovery);
+  expect((await run(book.sync.readSyncState())).cursor).toBe(0);
+});
+
 it('refuses to end a trip that is gone, such as one whose only drop was undone', async () => {
   const { open } = withoutLocation();
   const book = await open();
@@ -2742,6 +2840,12 @@ it('shows past trip dates and start times on the phone’s wall clock across mid
     ])
   ).toEqual([['Sunday, November 2, 2031', 'Nov 2, 2031']]);
   expect(
+    startingAt('2031-06-10T05:00:00-04:00', '2031-06-10T05:00:30-04:00')
+  ).toEqual([
+    ['Tuesday, June 10, 2031', 'Jun 10, 2031', '5:00:00 AM'],
+    ['Tuesday, June 10, 2031', 'Jun 10, 2031', '5:00:30 AM']
+  ]);
+  expect(
     startingAt('2031-06-11T00:00:00-04:00', '2031-06-11T23:59:00-04:00')
   ).toEqual([
     ['Wednesday, June 11, 2031', 'Jun 11, 2031', '12:00 AM'],
@@ -3049,7 +3153,9 @@ it('applies remote trips, a tombstone and the cursor in one write and shows only
   merge.mockClear();
   await run(apply);
   const committed = { active: null, past: [ended, past] };
-  expect(shown.mock.calls).toEqual([[committed]]);
+  expect(shown.mock.calls).toEqual([
+    [committed, { records: [], activeUnreadable: false }]
+  ]);
   expect(merge.mock.calls).toEqual([[trip, ended]]);
   expect(await run(book.sync.readSyncState())).toMatchObject({
     cursor: 4,
@@ -3161,7 +3267,8 @@ it('read cost: a change scans every trip before trips are shown or once another 
   const cold = attach();
   const unshown = await reads(cold.collect(first.drop.id));
   const shown = await reads(tabA.undoCollect(first.drop.id));
-  await run(cold.endTrip(first.trip.id));
+  const finish = await reads(cold.endTrip(first.trip.id));
+  expect(finish.reads).toBe(0);
   advance(60_000);
   const started = await place(cold, 'net');
   const ended = await reads(tabA.placeDrop({ kind: 'pot' }).result);
