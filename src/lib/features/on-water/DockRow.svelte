@@ -30,7 +30,8 @@
     restore: 8000,
     'undo-collect': 8000,
     'undo-lift': 8000,
-    'undo-move': 8000
+    'undo-move': 8000,
+    'undo-end': 8000
   };
   const STEP_MS = 1000;
   const ACTION =
@@ -117,6 +118,10 @@
     })
   );
 
+  const undoCovered = $derived(
+    covered && notice !== null && notice.offer.action !== 'none'
+  );
+
   $effect(() => {
     if (!covered) return;
     untrack(() => {
@@ -124,6 +129,14 @@
       release('touch')();
       release('pointer')();
     });
+  });
+
+  $effect(() => {
+    if (!undoCovered) return;
+    untrack(() => {
+      hold('covered')();
+    });
+    return release('covered');
   });
 
   $effect(() => {

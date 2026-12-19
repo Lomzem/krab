@@ -5,6 +5,7 @@ import {
   decodeGuestStorageState,
   EMPTY_GUEST_STATE,
   EMPTY_SHARED_STATE,
+  isForeignArchive,
   isGuestArchiveTripId,
   projectVisibleTrips,
   summarizeGuestStorage,
@@ -13,7 +14,7 @@ import {
 } from './shared-projection';
 import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
 import type { SharedLocalState } from './shared-types';
-import { SpeciesCatch, Trip, type Trips } from './types';
+import { SpeciesCatch, Trip, type TripOptions, type Trips } from './types';
 
 export class StorageFailed extends Data.TaggedError('StorageFailed')<{
   readonly cause: unknown;
@@ -52,7 +53,6 @@ export const NO_SYNC: SyncState = {
   pending: {}
 };
 
-const parseTrips = Schema.decodeUnknownResult(Schema.Array(Trip));
 const parseTrip = Schema.decodeUnknownResult(Trip);
 const parseSync = Schema.decodeUnknownResult(SyncState);
 
@@ -103,9 +103,20 @@ const upgrade = (request: IDBOpenDBRequest, oldVersion: number) =>
     if (!stores.contains(SYNC)) request.result.createObjectStore(SYNC);
   });
 
-const awaitOpen = (request: IDBOpenDBRequest) =>
+const awaitOpen = (
+  request: IDBOpenDBRequest,
+  blocked: (waiting: boolean) => void
+) =>
   Effect.callback<IDBDatabase, StorageFailed>((resume) => {
     let upgradeFailure: unknown = null;
+    let waiting = false;
+    const settled = () => {
+      if (waiting) blocked(false);
+    };
+    request.onblocked = () => {
+      waiting = true;
+      blocked(true);
+    };
     request.onupgradeneeded = ({ oldVersion }) => {
       const upgraded = upgrade(request, oldVersion);
       if (Result.isSuccess(upgraded)) return;
@@ -113,17 +124,19 @@ const awaitOpen = (request: IDBOpenDBRequest) =>
       abortQuietly(request.transaction);
     };
     request.onsuccess = () => {
+      settled();
       resume(Effect.succeed(request.result));
     };
     request.onerror = () => {
+      settled();
       resume(Effect.fail(failed(upgradeFailure ?? request.error)));
     };
   });
 
-const openConnection = (idb: IDBFactory) =>
+const openConnection = (idb: IDBFactory, blocked: (waiting: boolean) => void) =>
   Effect.flatMap(
     Effect.try({ try: () => idb.open(DATABASE, VERSION), catch: failed }),
-    awaitOpen
+    (request) => awaitOpen(request, blocked)
   );
 
 export type Change<A> = {
@@ -149,17 +162,22 @@ export type SyncPlan<A> = (sync: SyncState) => {
   result: A;
 };
 
+type Unreadable = { readonly id: string; readonly endedAt?: unknown };
+
+const mayBeActive = (row: Unreadable) => row.endedAt == null;
+
 type Loaded = {
   trips: readonly Trip[];
+  unreadable: readonly Unreadable[] | null;
   sync: SyncState;
   shared: SharedLocalState;
   guest: GuestStorageState;
-  all: boolean;
 };
 
 type Written<A> = {
   result: A;
   all: readonly Trip[] | null;
+  unreadable: readonly Unreadable[] | null;
   put: readonly Trip[];
   remove: readonly string[];
   queued: number | null;
@@ -216,8 +234,17 @@ const hasSyncableTripChange = <A>(change: Change<A>) =>
 const isLocal = <A>(change: Change<A>) =>
   change.sync === undefined && hasSyncableTripChange(change);
 
-const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
-  Result.try({
+const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) => {
+  if (tx.mode === 'readwrite' && loaded.unreadable?.some(mayBeActive))
+    return Result.fail(failed('Unreadable active trip'));
+  if (
+    loaded.unreadable?.some(
+      ({ id }) =>
+        change.put.some((trip) => trip.id === id) || change.remove.includes(id)
+    )
+  )
+    return Result.fail(failed('Cannot replace an unreadable trip'));
+  return Result.try({
     try: (): Written<A> => {
       const local = isLocal(change);
       const nextSync = local ? queuedLocally(loaded.sync, change) : change.sync;
@@ -234,7 +261,8 @@ const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
         (change.notifyQueued === true && nextSync !== undefined);
       return {
         result: change.result,
-        all: loaded.all ? loaded.trips : null,
+        all: loaded.unreadable === null ? null : loaded.trips,
+        unreadable: loaded.unreadable,
         put: change.put,
         remove: change.remove,
         queued: shouldNotifyQueued
@@ -251,6 +279,7 @@ const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
     },
     catch: failed
   });
+};
 
 const decide = <A, E>(
   plan: Plan<A, E>,
@@ -294,25 +323,40 @@ const storedGuest = (
     ? Result.succeed(EMPTY_GUEST_STATE)
     : Result.mapError(decodeGuestStorageState(row), failed);
 
+const hasTripId = Schema.is(Schema.Struct({ id: Schema.String }));
+
+const readable = (
+  rows: readonly unknown[]
+): Result.Result<Pick<Loaded, 'trips' | 'unreadable'>, StorageFailed> => {
+  const trips: Trip[] = [];
+  const unreadable: Unreadable[] = [];
+  for (const row of rows) {
+    const trip = parseTrip(row);
+    if (Result.isSuccess(trip)) trips.push(trip.success);
+    else if (hasTripId(row)) unreadable.push(row);
+    else return Result.fail(failed(trip.failure));
+  }
+  return Result.succeed({ trips, unreadable });
+};
+
 const loadedAll = (
-  trips: unknown,
+  rows: readonly unknown[],
   sync: unknown,
   shared: unknown,
   guest: unknown
 ): Result.Result<Loaded, StorageFailed | NeedsSharedRuntime> =>
   Result.map(
     Result.all([
-      Result.mapError(parseTrips(trips), failed),
+      readable(rows),
       storedSync(sync),
       storedShared(shared),
       storedGuest(guest)
     ]),
-    ([all, state, sharedState, guestState]): Loaded => ({
-      trips: all,
+    ([found, state, sharedState, guestState]): Loaded => ({
+      ...found,
       sync: state,
       shared: sharedState,
-      guest: guestState,
-      all: true
+      guest: guestState
     })
   );
 
@@ -326,10 +370,10 @@ const loadedKeyed = (
     Result.all([storedSync(sync), storedShared(shared), storedGuest(guest)]),
     ([state, sharedState, guestState]): Loaded => ({
       trips: [trip],
+      unreadable: null,
       sync: state,
       shared: sharedState,
-      guest: guestState,
-      all: false
+      guest: guestState
     })
   );
 
@@ -473,7 +517,10 @@ const writeStep =
     else loadAll(tx, write);
   };
 
-const resultOf = <A>(written: Written<A>) => written.result;
+const resultOf = <A>(written: Written<A>) =>
+  written.unreadable?.some(mayBeActive)
+    ? Effect.fail(failed('Unreadable active trip'))
+    : Effect.succeed(written.result);
 
 type SyncWritten<A> = {
   readonly result: A;
@@ -590,11 +637,10 @@ const isolated =
     if (Result.isFailure(told)) reportError(told.failure);
   };
 
-export type StorageObservers = {
-  stored: (trips: Trips) => void;
-  queued?: (pending: number) => void;
-  owner?: string | null;
-};
+export type StorageObservers = Pick<
+  TripOptions,
+  'stored' | 'blocked' | 'queued' | 'owner'
+>;
 
 const askToPersist = async () => {
   if (!('storage' in navigator)) return;
@@ -606,6 +652,7 @@ export const tripStorage = (
   observers: StorageObservers
 ): TripStorage => {
   const tell = isolated(observers.stored);
+  const blocked = isolated(observers.blocked ?? (() => undefined));
   const queued = isolated(observers.queued ?? (() => undefined));
   let sharedListeners: readonly ((state: SharedLocalState) => void)[] = [];
   let guestListeners: readonly ((state: GuestStorageState) => void)[] = [];
@@ -618,6 +665,7 @@ export const tripStorage = (
   let created = 0;
   let shown = 0;
   let rawMirror: readonly Trip[] | null = null;
+  let unreadableMirror: readonly Unreadable[] = [];
   let sharedMirror: SharedLocalState = EMPTY_SHARED_STATE;
   let guestMirror: GuestStorageState = EMPTY_GUEST_STATE;
   let syncOwnerMirror: string | null = null;
@@ -642,14 +690,20 @@ export const tripStorage = (
 
   const notifyVisible = () => {
     if (!rawMirror) return;
+    const owner = effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror);
+    const records = unreadableMirror.filter(
+      ({ id }) =>
+        !isForeignArchive(sharedMirror, owner, id, guestMirror.guestOwners)
+    );
     tell(
       projectVisibleTrips(
         rawMirror,
         sharedMirror,
-        effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror),
+        owner,
         getSharedRuntime()?.projectActive,
         guestMirror.guestOwners
-      )
+      ),
+      { records, activeUnreadable: unreadableMirror.some(mayBeActive) }
     );
   };
 
@@ -671,6 +725,7 @@ export const tripStorage = (
     if (!base || (written.all && order <= shown)) return;
     shown = Math.max(shown, order);
     rawMirror = changed(base, written);
+    if (written.unreadable) unreadableMirror = written.unreadable;
     sharedMirror = written.shared;
     guestMirror = written.guest;
     syncOwnerMirror = written.syncOwner;
@@ -707,7 +762,9 @@ export const tripStorage = (
     return db;
   };
   const connection = Effect.suspend(() =>
-    current ? Effect.succeed(current) : Effect.map(openConnection(idb), keep)
+    current
+      ? Effect.succeed(current)
+      : Effect.map(openConnection(idb, blocked), keep)
   );
   const forgetIfClosed = (db: IDBDatabase) => (failure: unknown) =>
     Effect.sync(() => {
@@ -737,7 +794,7 @@ export const tripStorage = (
         (sync, shared, guest) => effectiveOwner(sync.owner, shared, guest)
       );
       let order = 0;
-      return Effect.map(
+      return Effect.flatMap(
         opened<Written<A>, E | NeedsSharedRuntime>(
           [TRIPS, SYNC],
           mode,

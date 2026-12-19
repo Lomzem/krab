@@ -9,7 +9,7 @@ import {
   type PlacedDrop
 } from './drop';
 import {
-  type AnotherTripActive,
+  AnotherTripActive,
   DropChanged,
   DropNotFound,
   type DroppedAgain,
@@ -44,7 +44,9 @@ import {
   type Retrieval
 } from './rules';
 import {
+  archiveOwnerOf,
   guestArchiveOwnerOf,
+  isArchiveTripId,
   isForeignArchive,
   isGuestArchiveTripId,
   soloWriteBlocker
@@ -371,6 +373,13 @@ export type TripBook = {
   endTrip: (
     tripId: string
   ) => Effect.Effect<Trip, TripNotFound | SharedSessionActive | StorageFailed>;
+  undoEnd: (
+    tripId: string,
+    endedAt: number
+  ) => Effect.Effect<
+    Trip,
+    TripNotFound | AnotherTripActive | SharedSessionActive | StorageFailed
+  >;
   deleteTrip: (
     tripId: string
   ) => Effect.Effect<void, TripNotEnded | StorageFailed>;
@@ -746,8 +755,32 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
               ? { put: [ended], remove: [], result: ended }
               : { put: [], remove: [], result: trip }
           );
-        }
+        },
+        (trip) => trip.id === tripId
       );
+    }),
+  undoEnd: (tripId, endedAt) =>
+    storage.readModifyWrite<
+      Trip,
+      TripNotFound | AnotherTripActive | SharedSessionActive
+    >((trips, _sync, shared, activeOwner) => {
+      const blocked = sharedActiveError(shared, activeOwner);
+      if (blocked) return Result.fail(blocked);
+      const trip = tripIn(trips, tripId);
+      if (
+        !trip ||
+        isArchiveTripId(tripId) ||
+        archiveOwnerOf(shared, tripId) !== null ||
+        (trip.endedAt !== null && trip.endedAt !== endedAt)
+      )
+        return Result.fail(new TripNotFound({ tripId }));
+      if (trip.endedAt === null)
+        return Result.succeed({ put: [], remove: [], result: trip });
+      const active = activeOf(trips);
+      if (active)
+        return Result.fail(new AnotherTripActive({ tripId: active.id }));
+      const resumed = { ...trip, endedAt: null };
+      return Result.succeed({ put: [resumed], remove: [], result: resumed });
     }),
   deleteTrip: (tripId) =>
     storage.readModifyWrite<undefined, TripNotEnded>(
@@ -793,6 +826,7 @@ const browserClock: Clock = {
 export const tripBook = ({
   positions,
   stored,
+  blocked,
   queued,
   clock = browserClock,
   idb = indexedDB,
@@ -802,6 +836,7 @@ export const tripBook = ({
     { positions, clock },
     tripStorage(idb, {
       stored,
+      blocked,
       queued,
       owner
     })

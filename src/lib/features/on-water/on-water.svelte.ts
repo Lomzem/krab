@@ -53,6 +53,7 @@ export type Offer =
       failed?: true;
     }
   | { action: 'undo-lift'; dropId: string; name: string; opId?: string }
+  | { action: 'undo-end'; tripId: string; endedAt: number }
   | {
       action: 'undo-move';
       move: Move;
@@ -175,6 +176,8 @@ const resultOf = <A, E>(
 export class OnWater {
   #trips = $state.raw<Trips>({ active: null, past: [] });
   load = $state<Load>('opening');
+  unreadable = $state.raw<readonly unknown[]>([]);
+  blocked = $state(false);
   #notice = $state.raw<Notice | null>(null);
   #unsaved = $state.raw<readonly Unsaved[]>([]);
   #retrying = $state(false);
@@ -196,11 +199,15 @@ export class OnWater {
     this.#positions = positions;
     this.#book = tripBook({
       positions,
-      stored: (trips) => {
+      stored: (trips, recovery) => {
         this.#trips = trips;
-        this.load = 'ready';
+        this.unreadable = recovery.records;
+        this.load = recovery.activeUnreadable ? 'failed' : 'ready';
         this.#shown += 1;
         for (const observer of this.#observers) observer();
+      },
+      blocked: (waiting) => {
+        this.blocked = waiting;
       },
       queued: (pending) => {
         for (const observer of this.#queuedObservers) observer(pending);
@@ -521,7 +528,21 @@ export class OnWater {
       return this.undoCollect(undo.dropId, undo.name, undo.opId);
     if (undo.action === 'undo-move') return this.#undoMove(undo);
     if (undo.action === 'undo-drop') return this.#undoDrop(undo);
+    if (undo.action === 'undo-end') return this.#resumeTrip(undo);
     return this.#restoreDrop(undo);
+  }
+
+  async #resumeTrip(undo: Extract<Offer, { action: 'undo-end' }>) {
+    const resumed = await resultOf(
+      this.#book.undoEnd(undo.tripId, undo.endedAt)
+    );
+    if (Result.isSuccess(resumed)) this.#say('Trip resumed');
+    else if (resumed.failure._tag === 'AnotherTripActive')
+      this.#say("Couldn't undo, another trip active");
+    else if (resumed.failure._tag === 'StorageFailed')
+      this.#say("Couldn't undo", undo);
+    else this.#say("Couldn't resume trip");
+    return true;
   }
 
   async #undoMove(undo: Extract<Offer, { action: 'undo-move' }>) {
@@ -789,7 +810,17 @@ export class OnWater {
     }
     if (Result.isFailure(ended)) void this.reload();
     this.#unsaved = [];
-    this.#say('Trip ended');
+    if (
+      unsaved === 'keep' &&
+      Result.isSuccess(ended) &&
+      ended.success.endedAt !== null
+    )
+      this.#say('Trip ended', {
+        action: 'undo-end',
+        tripId,
+        endedAt: ended.success.endedAt
+      });
+    else this.#say('Trip ended');
     return true;
   }
 

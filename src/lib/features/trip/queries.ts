@@ -407,13 +407,20 @@ export const pastTripSummaries = (
     };
   });
   const byDate = new Map<string, number>();
+  const byMinute = new Map<string, number>();
+  const minuteOf = (row: (typeof rows)[number]) =>
+    row.dates + String(Math.floor(row.trip.startedAt / 60_000));
   for (const row of rows) {
     byDate.set(row.dates, (byDate.get(row.dates) ?? 0) + 1);
+    const minute = minuteOf(row);
+    byMinute.set(minute, (byMinute.get(minute) ?? 0) + 1);
   }
   return rows.map((row) => ({
     ...row,
     startTime:
-      (byDate.get(row.dates) ?? 0) > 1 ? shortTime(row.trip.startedAt) : null
+      byDate.get(row.dates) === 1
+        ? null
+        : shortTime(row.trip.startedAt, byMinute.get(minuteOf(row)) !== 1)
   }));
 };
 

@@ -112,7 +112,7 @@ const leaveOutCoordinates = async (ask: Locator) => {
   );
 };
 
-test('Export CSV downloads active and ended trips offline only after confirming the locations, and can leave out coordinates for that download', async ({
+test('Export CSV downloads active and ended trips offline only after confirming the locations, and remembers leaving out coordinates', async ({
   page,
   context
 }) => {
@@ -188,8 +188,15 @@ test('Export CSV downloads active and ended trips offline only after confirming 
   expect(bareLines.join()).toContain('Fictional Cove');
   expect(bareLines.join()).not.toMatch(/47\.12|128\.65|accuracy|latitude/);
   await open.click();
-  await expect(ask.getByRole('checkbox')).not.toBeChecked();
+  await expect(ask.getByRole('checkbox')).toBeChecked();
+  await ask.getByRole('button', { name: 'Cancel' }).click();
   expect(requests).toEqual([]);
+
+  await context.setOffline(false);
+  await page.reload();
+  await tab(page, 'Past trips').click();
+  await open.click();
+  await expect(ask.getByRole('checkbox')).toBeChecked();
 });
 
 test('a trip moved overnight keeps its first date, counts only recorded catches as recorded, and downloads alone from its page, with or without coordinates', async ({
@@ -630,6 +637,34 @@ test('ending a trip with gear in the water says it is kept in Past trips and Vie
   await expect(viewEnded).toHaveCount(0);
 });
 
+test('Undo right after End trip resumes the trip with its gear still in the water, so that gear can be collected', async ({
+  page
+}) => {
+  const sheet = page.getByRole('dialog');
+  const main = page.getByRole('main');
+  const viewEnded = main.getByRole('button', { name: 'View ended trip' });
+  const net = main
+    .getByRole('button')
+    .filter({ hasText: 'Net 1' })
+    .filter({ hasText: 'in the water' });
+
+  await startMixedTrip(page);
+  await endTheTrip(page, '1 uncollected');
+  await expect(viewEnded).toBeVisible();
+  await toastOf(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(toastOf(page)).toContainText('Trip resumed');
+  await expect(viewEnded).toHaveCount(0);
+  await expect(main.getByRole('button', { name: 'End trip' })).toBeVisible();
+
+  await page.reload();
+  await tab(page, 'Past trips').click();
+  await expect(main).toContainText('No past trips');
+  await tab(page, 'Gear').click();
+  await net.click();
+  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+  await expect(toastOf(page)).toContainText('Net 1 collected');
+});
+
 test('two past trips on the same day show their start times, and Delete trip names the trip it removes', async ({
   page
 }) => {
@@ -767,4 +802,58 @@ test('a long trip history lists 25 past trips first, and Show more lists the res
   await expect(trips).toHaveCount(27);
   await expect(page.getByRole('button', { name: 'Show more' })).toHaveCount(0);
   await expect(trips.nth(25).getByRole('button')).toBeFocused();
+});
+
+test('a long trip history jumps to one month, so the oldest of 300 trips opens without Show more', async ({
+  page
+}) => {
+  const day = 24 * 60 * 60 * 1000;
+  const newest = Date.parse('2031-06-09T08:00:00-04:00');
+  const main = page.getByRole('main');
+  const month = main.getByRole('combobox', { name: 'Month' });
+  const trips = main.getByRole('listitem');
+  await page.goto('/');
+  await seedTrips(
+    page,
+    Array.from({ length: 300 }, (_, index) => ({
+      id: `past-${String(index + 1)}`,
+      startedAt: newest - index * day,
+      endedAt: newest - index * day + 4 * 60 * 60 * 1000,
+      pots: 1,
+      collected: 1
+    }))
+  );
+  await tab(page, 'Past trips').click();
+  await expect(trips).toHaveCount(25);
+  await month.click();
+  await expect(page.getByRole('option')).toHaveText([
+    'All months',
+    'June 2031',
+    'May 2031',
+    'April 2031',
+    'March 2031',
+    'February 2031',
+    'January 2031',
+    'December 2030',
+    'November 2030',
+    'October 2030',
+    'September 2030',
+    'August 2030'
+  ]);
+  await page.getByRole('option', { name: 'August 2030' }).click();
+  await expect(trips).toHaveCount(18);
+  await expect(main.getByRole('button', { name: 'Show more' })).toHaveCount(0);
+  await trips.last().getByRole('button').click();
+  await expect(
+    main.getByRole('heading', {
+      level: 1,
+      name: /^Wednesday, August 14, 2030/
+    })
+  ).toBeFocused();
+
+  await main.getByRole('button', { name: 'All past trips' }).click();
+  await expect(month).toHaveText('August 2030');
+  await month.click();
+  await page.getByRole('option', { name: 'All months' }).click();
+  await expect(trips).toHaveCount(25);
 });

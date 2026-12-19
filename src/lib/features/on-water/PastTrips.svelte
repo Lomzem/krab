@@ -2,6 +2,15 @@
   import { Button } from '@ui-sdk/svelte/button';
   import { Checkbox } from '@ui-sdk/svelte/checkbox';
   import { Radio, RadioGroup } from '@ui-sdk/svelte/radio';
+  import {
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectItemIndicator,
+    SelectLabel,
+    SelectTrigger,
+    SelectValue
+  } from '@ui-sdk/svelte/select';
   import { elementRef } from '#lib/shared/element-ref.js';
   import Icon from '#lib/shared/Icon.svelte';
   import { tick } from 'svelte';
@@ -29,6 +38,7 @@
   import SelectedCheck from './SelectedCheck.svelte';
   import Confirm from './Confirm.svelte';
   import { tripsCsv } from './trip-csv';
+  import { coordinatesLeftOut, rememberCoordinates } from './preferences';
   import type { Notice } from './on-water.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
 
@@ -44,6 +54,7 @@
   let {
     active,
     past,
+    unreadable,
     failed,
     selected = $bindable(null),
     show,
@@ -55,6 +66,7 @@
   }: {
     active: Trip | null;
     past: readonly Trip[];
+    unreadable: readonly unknown[];
     failed: boolean;
     selected?: string | null;
     show: string | null;
@@ -87,9 +99,26 @@
   );
   const allTrips = $derived(active ? [active, ...past] : past);
   const summaries = $derived(pastTripSummaries(past));
+  const monthFormat = new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    year: 'numeric'
+  });
+  const monthOf = (trip: Trip) => monthFormat.format(trip.startedAt);
+  const months = $derived([...new Set(past.map(monthOf))]);
+  const ALL_MONTHS = 'all';
+  const monthItems = $derived([
+    { value: ALL_MONTHS, label: 'All months' },
+    ...months.map((label) => ({ value: label, label }))
+  ]);
+  let month = $state<string | null>(ALL_MONTHS);
+  const inMonth = $derived(
+    month === ALL_MONTHS || month === null
+      ? summaries
+      : summaries.filter(({ trip }) => monthOf(trip) === month)
+  );
   const TRIPS_SHOWN = 25;
   let tripsShown = $state(TRIPS_SHOWN);
-  const listed = $derived(summaries.slice(0, tripsShown));
+  const listed = $derived(inMonth.slice(0, tripsShown));
   const summaryById = $derived(
     new Map(summaries.map((item) => [item.trip.id, item]))
   );
@@ -104,6 +133,11 @@
   const rowsById = $derived(new Map(rows.map((row) => [row.drop.id, row])));
   const byDay = $derived(dayGroups(rows));
   const mapShow = $derived(show !== null && rowsById.has(show) ? show : null);
+
+  $effect(() => {
+    if (month !== null && month !== ALL_MONTHS && !months.includes(month))
+      month = ALL_MONTHS;
+  });
 
   $effect(() => {
     if (selected !== null && !trip) {
@@ -134,7 +168,7 @@
 
   const backToList = async () => {
     const from = selected;
-    const index = summaries.findIndex((item) => item.trip.id === from);
+    const index = inMonth.findIndex((item) => item.trip.id === from);
     if (index >= tripsShown) tripsShown = index + 1;
     selected = null;
     await tick();
@@ -145,7 +179,7 @@
   };
 
   const showMoreTrips = async () => {
-    const next = summaries.at(tripsShown);
+    const next = inMonth.at(tripsShown);
     tripsShown += TRIPS_SHOWN;
     await tick();
     if (next)
@@ -160,21 +194,41 @@
     if (!deleting) deleteOpen = false;
   };
 
-  const download = () => {
-    const one = exporting === 'trip' ? trip : null;
-    const csv = tripsCsv(one ? [one] : allTrips, coordinates);
-    const file = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' });
+  const save = (file: Blob, name: string) => {
     const link = document.createElement('a');
     link.href = URL.createObjectURL(file);
-    const scope = one
-      ? `trip-${new Date(one.startedAt).toLocaleDateString('en-CA')}`
-      : 'trips';
-    link.download = `krab-${scope}${coordinates ? '' : '-no-coordinates'}.csv`;
+    link.download = name;
     link.click();
     setTimeout(() => {
       URL.revokeObjectURL(link.href);
     }, 60_000);
+  };
+
+  const download = () => {
+    const one = exporting === 'trip' ? trip : null;
+    const csv = tripsCsv(one ? [one] : allTrips, coordinates);
+    const scope = one
+      ? `trip-${new Date(one.startedAt).toLocaleDateString('en-CA')}`
+      : 'trips';
+    save(
+      new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }),
+      `krab-${scope}${coordinates ? '' : '-no-coordinates'}.csv`
+    );
+    rememberCoordinates(coordinates);
     exporting = null;
+  };
+
+  const downloadUnreadable = () => {
+    const json = JSON.stringify(
+      unreadable,
+      (_key, value: unknown) =>
+        typeof value === 'bigint' ? String(value) : value,
+      2
+    );
+    save(
+      new Blob([json], { type: 'application/json' }),
+      'krab-unreadable-trips.json'
+    );
   };
 
   const confirmDelete = async () => {
@@ -270,7 +324,7 @@
     size="compact"
     aria-haspopup="dialog"
     onclick={() => {
-      coordinates = true;
+      coordinates = !coordinatesLeftOut();
       exporting = scope;
     }}
     ><svg
@@ -414,15 +468,41 @@
   >
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h1 id={LIST_TITLE_ID} tabindex="-1" class={headingClass}>Past trips</h1>
-      {#if !failed && (active || past.length > 0)}
+      {#if (!failed || unreadable.length > 0) && (active || past.length > 0)}
         {@render exportCsv('all')}
       {/if}
     </div>
     {#if failed}
-      <LoadFailed text="Couldn't load past trips" {onretry} />
+      <LoadFailed
+        text={unreadable.length
+          ? "Couldn't load active trip"
+          : "Couldn't load past trips"}
+        {onretry}
+      />
+    {/if}
+    {#if unreadable.length > 0}
+      <section
+        aria-labelledby="past-unreadable-title"
+        class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-panel border border-border bg-card p-4"
+      >
+        <h2
+          id="past-unreadable-title"
+          class="flex items-center gap-2.5 text-control font-semibold"
+        >
+          <Icon name="alert" size={20} class="flex-none text-destructive" />
+          {unreadable.length}
+          {unreadable.length === 1 ? 'trip' : 'trips'} unreadable
+        </h2>
+        <p class="text-sm text-muted-foreground">May contain GPS coordinates</p>
+        <UiButton size="compact" onclick={downloadUnreadable}
+          >{unreadable.length === 1
+            ? 'Download record'
+            : 'Download records'}</UiButton
+        >
+      </section>
     {/if}
     {#if past.length === 0}
-      {#if !failed}
+      {#if !failed && !unreadable.length}
         <div
           class="flex flex-col items-center gap-4 pt-16 text-center compact:pt-4"
         >
@@ -460,6 +540,44 @@
         />
         <ListTotal count={collected} label="collected" />
       </div>
+      {#if months.length > 1}
+        <Select
+          bind:value={month}
+          items={monthItems}
+          onValueChange={() => {
+            tripsShown = TRIPS_SHOWN;
+          }}
+        >
+          <div class="mb-3 flex items-center gap-3">
+            <SelectLabel class="text-control font-semibold">Month</SelectLabel>
+            <SelectTrigger
+              class="flex min-h-11 min-w-0 flex-1 touch-manipulation items-center justify-between gap-2 rounded-control border border-input bg-card px-3 text-left text-base font-medium text-foreground {FOCUS} {PRESS}"
+            >
+              <SelectValue />
+              <Icon
+                name="forward"
+                size={18}
+                class="flex-none rotate-90 text-muted-foreground"
+              />
+            </SelectTrigger>
+          </div>
+          <SelectContent
+            class="z-50 max-h-[min(24rem,var(--available-height))] w-(--anchor-width) overflow-y-auto overscroll-contain rounded-panel border border-border bg-card p-1 shadow-lg"
+          >
+            {#each monthItems as item (item.value)}
+              <SelectItem
+                value={item.value}
+                class="flex min-h-11 touch-manipulation items-center justify-between gap-2 rounded-control px-3 text-base font-medium text-foreground data-highlighted:bg-muted"
+              >
+                {item.label}
+                <SelectItemIndicator class="text-primary-ink">
+                  <Icon name="check" size={18} />
+                </SelectItemIndicator>
+              </SelectItem>
+            {/each}
+          </SelectContent>
+        </Select>
+      {/if}
       <ul bind:this={list} class={listClass}>
         {#each listed as item (item.trip.id)}
           <li>
@@ -483,7 +601,7 @@
           </li>
         {/each}
       </ul>
-      {#if summaries.length > listed.length}
+      {#if inMonth.length > listed.length}
         <UiButton
           size="compact"
           class="mt-3 w-full"
