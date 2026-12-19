@@ -24,7 +24,8 @@
     type Trip
   } from '#lib/features/trip/index.js';
   import GearMap from './GearMap.svelte';
-  import type { HereItem, MapItem } from './gear-here';
+  import type { SheetOrigin } from './gear-sheet.svelte';
+  import { pastPinId, type HereItem, type MapItem } from './gear-here';
   import {
     DEFAULT_MAP_FILTER,
     filterHides,
@@ -67,11 +68,7 @@
     show: string | null;
     selected?: string | null;
     onshown: () => void;
-    onopen: (
-      dropId: string,
-      returnFocus: () => HTMLElement | null,
-      tripId?: string
-    ) => void;
+    onopen: (origin: SheetOrigin) => void;
     newest: string | null;
     ongear: () => void;
     crew?: {
@@ -111,7 +108,7 @@
           return pastGear(ended, 'all').rows.map((row): PastPin => ({
             ...row,
             tripId: ended.id,
-            pinId: `past:${ended.id}:${row.drop.id}`,
+            pinId: pastPinId(ended.id, row.drop.id),
             dates
           }));
         })
@@ -202,8 +199,7 @@
         (row.direction.atGear
           ? 'At gear'
           : `${row.direction.distanceSpoken} ${row.direction.point}`),
-      `in the water for ${row.timeInWater.spoken}`,
-      row.rough && `rough position, within about ${row.rough.spoken}`
+      `in the water for ${row.timeInWater.spoken}`
     ]);
 
   const pinSummary = (row: GearRow) =>
@@ -213,8 +209,7 @@
         (row.direction.atGear
           ? 'At gear'
           : `${row.direction.distance} ${row.direction.pointShort}`),
-      `${row.timeInWater.short} in the water`,
-      row.rough && `rough, within ${row.rough.short}`
+      `${row.timeInWater.short} in the water`
     ]).join(', ');
 
   const pastDetails = (row: PastPin) => ['past trip', row.dates, row.status];
@@ -233,6 +228,7 @@
           mark: row.gear.code ?? row.gear.number,
           day: row.day,
           uncollected: false,
+          rough: row.rough,
           name: row.name,
           label: row.drop.label,
           details: pinDetails(row),
@@ -250,6 +246,7 @@
           mark: done.gear.code ?? done.gear.number,
           day: done.day,
           uncollected: false,
+          rough: roughness(done.drop.position),
           name: done.name,
           label: done.drop.label,
           details: collectedDetails(done),
@@ -267,6 +264,7 @@
           mark: ended.gear.code ?? null,
           day: null,
           uncollected: isInWater(ended.drop),
+          rough: roughness(ended.drop.position),
           name: ended.name,
           label: ended.drop.label,
           details: pastDetails(ended),
@@ -301,6 +299,12 @@
       mapItemOf(drop.id, drop.position, inDays.has(drop.id))
     )
   ]);
+  const allHidden = $derived(
+    hides &&
+      mapItems.length === 0 &&
+      (rows.some(({ drop }) => drop.position) ||
+        gear?.collected.some(({ drop }) => drop.position))
+  );
   const hasFilter = $derived(gear !== null || past.length > 0);
   const hasControls = $derived(hasFilter || compassShown || crew !== null);
   const wideControls = $derived(crew !== null && (hasFilter || compassShown));
@@ -414,13 +418,13 @@
   status={motionDenied ? 'Motion access off' : null}
   items={mapItems}
   {itemOf}
-  onopen={(id: string, returnFocus: () => HTMLElement | null) => {
-    const ended = pastById.get(id);
-    if (ended) {
-      onopen(ended.drop.id, returnFocus, ended.tripId);
-      return;
-    }
-    onopen(id, returnFocus, tripId ?? undefined);
+  onopen={(origin) => {
+    const ended = pastById.get(origin.dropId);
+    onopen({
+      ...origin,
+      dropId: ended?.drop.id ?? origin.dropId,
+      tripId: ended?.tripId ?? tripId ?? undefined
+    });
   }}
   bind:camera
   {me}
@@ -439,6 +443,20 @@
   {#snippet frame(map: Snippet)}
     <section class="flex flex-1 flex-col" aria-labelledby="map-title">
       <h1 id="map-title" class="sr-only">Map</h1>
+      {#if allHidden}
+        <div
+          class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1"
+        >
+          <p role="status" class="text-sm font-medium">No matching gear</p>
+          <UiButton
+            size="compact"
+            onclick={() => {
+              filter = { ...filter, collected: true, days: 'all' };
+              filterButton?.focus();
+            }}>Show all</UiButton
+          >
+        </div>
+      {/if}
       <div class="flex flex-1 flex-col">
         {@render map()}
       </div>

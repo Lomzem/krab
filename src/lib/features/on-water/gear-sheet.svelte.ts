@@ -42,7 +42,7 @@ export type SheetSubject = {
 export type SheetOrigin = {
   dropId: string;
   tripId?: string;
-  from: 'list' | 'map';
+  from: 'list' | 'map' | 'area';
   returnFocus: () => HTMLElement | null;
 };
 

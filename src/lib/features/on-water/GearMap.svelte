@@ -17,8 +17,7 @@
   import GroupPin from './GroupPin.svelte';
   import PinChip from './PinChip.svelte';
   import { chipPlaces, pinItems } from './pin-chip';
-
-  type ReturnFocus = () => HTMLElement | null;
+  import type { SheetOrigin } from './gear-sheet.svelte';
 
   let {
     items,
@@ -43,7 +42,7 @@
   }: {
     items: MapItem[];
     itemOf?: (id: string) => HereItem[];
-    onopen: (dropId: string, returnFocus: ReturnFocus) => void;
+    onopen: (origin: SheetOrigin) => void;
     camera?: Camera | null;
     me?: MyPosition | null;
     locate?: boolean;
@@ -124,7 +123,11 @@
 
   const activate = (spot: Spot) => {
     if (spot.ids.length === 1) {
-      onopen(spot.lead, focusOn([spot.lead]));
+      onopen({
+        dropId: spot.lead,
+        returnFocus: focusOn([spot.lead]),
+        from: 'map'
+      });
       return;
     }
     chosenFrom = spot.ids;
@@ -133,9 +136,10 @@
   };
 
   const pick = (id: string) => {
+    const from = chooser?.apart ? 'area' : 'map';
     closedBy = 'pick';
     chooser = null;
-    onopen(id, focusOn([id, ...chosenFrom]));
+    onopen({ dropId: id, returnFocus: focusOn([id, ...chosenFrom]), from });
   };
 </script>
 
