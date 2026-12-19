@@ -427,8 +427,14 @@ test('a damaged running trip blocks drops until it is set aside in Past trips, a
   await expect(main).toContainText('Set aside in Past trips');
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(recovery).toContainText('1 unsaved');
+  await expect(recovery.getByRole('button', { name: 'Retry' })).toBeVisible();
 
+  const reload = main.getByRole('button', { name: 'Reload trip' });
+  await expect(reload).toBeVisible();
+  await tab(page, 'Gear').click();
+  await expect(reload).toBeVisible();
   await tab(page, 'Past trips').click();
+  await expect(reload).toBeVisible();
   await expect(unreadable).toContainText('Blocks new drops');
   const setAside = unreadable.getByRole('button', { name: 'Set aside' });
   await setAside.click();

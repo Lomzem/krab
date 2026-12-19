@@ -1227,6 +1227,7 @@
           <LoadFailed
             text={TRIP_LOAD_FAILED}
             detail={damagedDetail}
+            damaged={water.damaged}
             onretry={reload}
           />
         </section>
@@ -1248,6 +1249,7 @@
         <LoadFailed
           text={TRIP_LOAD_FAILED}
           detail={damagedDetail}
+          damaged={water.damaged}
           onretry={reload}
         />
       {:else if water.load === 'ready' && gearKept && gearListView.view}

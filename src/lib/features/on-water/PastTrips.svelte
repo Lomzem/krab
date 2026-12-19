@@ -486,6 +486,7 @@
         text={unreadable.length
           ? "Couldn't load active trip"
           : "Couldn't load past trips"}
+        {damaged}
         {onretry}
       />
     {/if}

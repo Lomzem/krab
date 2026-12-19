@@ -5,10 +5,17 @@
   let {
     text,
     detail,
+    damaged = false,
     onretry
-  }: { text: string; detail?: string; onretry: () => Promise<void> } = $props();
+  }: {
+    text: string;
+    detail?: string;
+    damaged?: boolean;
+    onretry: () => Promise<void>;
+  } = $props();
 
   let retrying = $state(false);
+  const retryLabel = $derived(damaged ? 'Reload trip' : 'Retry');
 
   const retry = async () => {
     if (retrying) return;
@@ -30,11 +37,11 @@
       <p class="text-sm text-muted-foreground">{detail}</p>
     {/if}
     <UiButton
-      variant="primary"
+      variant={damaged ? 'outline' : 'primary'}
       size="compact"
       aria-disabled={retrying}
       onclick={() => void retry()}
-      >{retrying ? 'Loading trip' : 'Retry'}</UiButton
+      >{retrying ? 'Loading trip' : retryLabel}</UiButton
     >
   </div>
 </div>
