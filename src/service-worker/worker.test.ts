@@ -173,7 +173,7 @@ const served = (path: string, type: string) =>
 const typeOf = (path: string) =>
   path === '/' ? 'text/html' : 'text/javascript';
 
-const storage = (initial: Record<string, string[]>) => {
+const storage = (initial: Record<string, string[]>, rejectedPath?: string) => {
   const stores = new Map(
     Object.entries(initial).map(([name, paths]) => [
       name,
@@ -188,6 +188,7 @@ const storage = (initial: Record<string, string[]>) => {
     return Promise.resolve({
       match: (path: string) => Promise.resolve(store.get(path)),
       put: (path: string, response: Response) => {
+        if (path === rejectedPath) return Promise.reject(unusable);
         writes.push(`${name} ${path}`);
         store.set(path, response);
         return Promise.resolve();
@@ -279,6 +280,24 @@ test('an update copies unchanged hashed files from the last finished build, down
   expect(cached.writes.at(-1)).toBe('krab-shell-test /');
   expect(cached.stores.get('krab-shell-old')?.size).toBe(2);
   expect(cached.deleted).toEqual([]);
+});
+
+test('a failed icon cache write still leaves the offline shell and its scripts available', async () => {
+  const icon = 'icons/google.svg';
+  const cached = storage({}, `/${icon}`);
+  network();
+  const { dispatch } = await worker(() => import('./index'), undefined, {
+    immutable: [immutablePath('app')],
+    assets: [icon],
+    onlineOnly: []
+  });
+
+  await dispatch('install', {});
+
+  const installed = cached.stores.get('krab-shell-test');
+  expect(installed?.has('/')).toBe(true);
+  expect(installed?.has(`/${immutablePath('app')}`)).toBe(true);
+  expect(installed?.has(`/${icon}`)).toBe(false);
 });
 
 test('a first install downloads at most six files at once', async () => {

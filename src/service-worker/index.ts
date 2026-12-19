@@ -14,12 +14,12 @@ const online = new Set(onlineOnly);
 const hashed = immutable
   .map(({ path }) => `/${path}`)
   .filter((path) => !online.has(path));
-const optional = assets
+const unhashed = assets
   .map(({ path }) => path)
   .filter((path) => !isDeploymentMetadata(path))
   .map((path) => `/${path}`);
-const required = new Set(hashed);
-const precached = new Set([...hashed, ...optional]);
+const reusable = new Set(hashed);
+const precached = new Set([...hashed, ...unhashed]);
 
 const isHtml = (response: Response) =>
   (response.headers.get('content-type') ?? '').startsWith('text/html');
@@ -89,15 +89,16 @@ const fill = (cache: Cache, prior: Cache | null) => {
             cache.put(path, response)
           )
     );
-  const refresh = (path: string) =>
-    download(path, 'no-cache').then(
-      (response) => cache.put(path, response),
-      () => undefined
+  const refresh = (path: string) => {
+    const stored = download(path, 'no-cache').then((response) =>
+      cache.put(path, response)
     );
+    return path.startsWith('/icons/') ? stored.catch(() => undefined) : stored;
+  };
   const one = (path: string) =>
-    required.has(path) ? store(path) : refresh(path);
+    reusable.has(path) ? store(path) : refresh(path);
   return download(SHELL, 'no-cache').then((shell) =>
-    inTurn([...hashed, ...optional], one).then(() => cache.put(SHELL, shell))
+    inTurn([...hashed, ...unhashed], one).then(() => cache.put(SHELL, shell))
   );
 };
 
