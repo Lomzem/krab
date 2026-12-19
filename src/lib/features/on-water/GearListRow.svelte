@@ -14,13 +14,14 @@
   let {
     kind,
     name,
-    state,
+    state: gearState,
     drop,
     prepared,
     soak,
     children,
     trailing,
     action,
+    directionUnavailable = false,
     next = false,
     onopen
   }: {
@@ -39,10 +40,15 @@
     children: Snippet;
     trailing?: Snippet;
     action?: Snippet;
+    directionUnavailable?: boolean;
     next?: boolean;
     onopen: (opener: HTMLElement) => void;
   } = $props();
 
+  const positioned = $derived(
+    gearState === 'in-water' && Boolean(drop?.position)
+  );
+  let directionHeight = $state(0);
   const summary = $derived(prepared ?? (drop ? setupSummary(drop) : ''));
   const marks = {
     'in-water': 'border-action text-action',
@@ -56,7 +62,9 @@
 
 <li class="@container flex min-w-0 items-center">
   <Button
-    class="flex min-h-15 min-w-0 flex-1 touch-manipulation items-center gap-x-2 gap-y-1 px-2 py-2 text-left [overflow-wrap:anywhere] hover:bg-muted active:bg-secondary @max-[16rem]:flex-wrap @sm:px-3 {FOCUS_INSET} {PRESS}"
+    class="flex min-h-15 min-w-0 flex-1 touch-manipulation items-center gap-x-2 gap-y-1 px-2 py-2 text-left [overflow-wrap:anywhere] hover:bg-muted active:bg-secondary @max-[16rem]:flex-wrap @sm:px-3 {positioned
+      ? '@container flex-wrap'
+      : ''} {FOCUS_INSET} {PRESS}"
     data-drop={drop?.id}
     data-roster-code={drop ? undefined : name}
     aria-description={next
@@ -73,7 +81,7 @@
     >
       <span
         class="grid h-9 flex-none place-items-center border-l-3 pl-1 @max-[13rem]:hidden {marks[
-          state
+          gearState
         ]}"
       >
         <GearIcon {kind} size={20} />
@@ -110,7 +118,19 @@
     <span
       class="ml-auto flex max-w-full items-center gap-1 text-sm font-medium text-muted-foreground"
     >
-      {@render trailing?.()}
+      {#if positioned}
+        <span
+          class="flex min-h-11 w-34 min-w-0 items-center justify-end"
+          bind:clientHeight={directionHeight}
+          style:min-height={directionUnavailable && directionHeight
+            ? `${String(directionHeight)}px`
+            : undefined}
+        >
+          {@render trailing?.()}
+        </span>
+      {:else}
+        {@render trailing?.()}
+      {/if}
       {#if drop}<Icon name="forward" size={16} />{/if}
     </span>
   </Button>

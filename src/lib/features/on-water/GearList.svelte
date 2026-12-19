@@ -462,9 +462,10 @@
   );
   const nearest = $derived(
     searchable && !search && (filter === 'all' || filter === 'in-water')
-      ? liveGear?.inWater[0]
+      ? liveGear?.inWater.find((row) => row.drop.position)
       : null
   );
+  let nearestHeight = $state(0);
   const nothingMatches = $derived(
     (liveBoard.configured || Boolean(search)) &&
       slots.length === 0 &&
@@ -668,6 +669,7 @@
     kind={row.gear.kind}
     drop={row.drop}
     state="in-water"
+    directionUnavailable={row.direction === null}
     onopen={(opener) => {
       onopen(row.drop.id, opener);
     }}
@@ -1014,11 +1016,16 @@
         </div>
       {/if}
       {#if nearest?.direction}
-        <section id="nearest-gear" aria-label="Nearest" class="mb-3">
+        <section
+          id="nearest-gear"
+          aria-label="Nearest"
+          class="mb-3"
+          bind:clientHeight={nearestHeight}
+        >
           {#key nearest.drop.id}
             {@const row = nearest}
             <UiButton
-              class="w-full flex-wrap text-left"
+              class="min-h-15 w-full flex-wrap text-left"
               aria-haspopup="dialog"
               onclick={(event: MouseEvent) => {
                 if (event.currentTarget instanceof HTMLElement)
@@ -1052,6 +1059,15 @@
             </UiButton>
           {/key}
         </section>
+      {:else if nearest}
+        <p
+          class="mb-3 flex min-h-15 items-center px-4 text-sm text-muted-foreground"
+          style:min-height={nearestHeight
+            ? `${String(nearestHeight)}px`
+            : undefined}
+        >
+          Nearest gear unavailable
+        </p>
       {/if}
       {#if slots.length}
         <ul aria-label="My gear" class={listClass}>

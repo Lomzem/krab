@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { deliverFix, holdFixes } from './held-geolocation';
+import { deliverFix, holdFixes, letFixAge } from './held-geolocation';
 import { animationsSettled } from './settled';
 import {
   crabs,
@@ -1017,6 +1017,7 @@ test('on a long trip the nearest shortcut opens the right pot without duplicatin
   const fix = { latitude: -47.123456, longitude: -128.654321 };
   const nearest = page.getByRole('region', { name: 'Nearest' });
   const sheet = page.getByRole('dialog');
+  await page.clock.install();
   await holdFixes(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
@@ -1048,4 +1049,12 @@ test('on a long trip the nearest shortcut opens the right pot without duplicatin
   await expect(sheet).toBeHidden();
   await expect(nearest).not.toContainText('Pot 10');
   await expect(nearest).toContainText('ft');
+
+  await letFixAge(page);
+  const first = rows.first();
+  const before = await first.boundingBox();
+  await page.clock.fastForward(6000);
+  await expect(first).not.toContainText('ft');
+  await expect(shortcut).toHaveCount(0);
+  expect(await first.boundingBox()).toEqual(before);
 });
