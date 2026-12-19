@@ -481,6 +481,7 @@ test('while Drop again waits for a position, another gear can save its catch and
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await page.clock.runFor(5001);
   await sheet.getByRole('button', { name: 'Drop pot again here' }).click();
+  await page.clock.runFor(500);
   await expect(sheet).toBeHidden();
   await expect(
     page.getByRole('heading', { name: 'Waiting for position' })

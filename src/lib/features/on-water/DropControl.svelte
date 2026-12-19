@@ -27,7 +27,7 @@
     attachPrepare,
     denied,
     busy = false,
-    pending = false,
+    pending,
     repeat,
     ondrop,
     onprepare,
@@ -40,7 +40,7 @@
     attachPrepare: Attachment<HTMLButtonElement>;
     denied: boolean;
     busy?: boolean;
-    pending?: boolean;
+    pending: string | null;
     repeat: PrepSetup | null;
     ondrop: (repeat?: boolean) => void;
     onprepare: () => void;
@@ -276,8 +276,8 @@
       <Button
         {@attach attachButton}
         aria-disabled={busy || undefined}
-        aria-busy={pending || undefined}
-        data-pending={pending || undefined}
+        aria-busy={pending ? true : undefined}
+        data-pending={pending ? true : undefined}
         aria-describedby={summary ? 'drop-summary' : undefined}
         class={[
           'relative flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-control bg-action px-3 py-1.5 text-title leading-tight font-semibold text-action-foreground active:brightness-95 aria-disabled:opacity-60 data-pending:opacity-100 @max-[21rem]/dock:px-2 compact:min-h-14 compact:py-1',
@@ -310,7 +310,7 @@
           <span
             aria-hidden="true"
             class="absolute inset-0 flex items-center justify-center rounded-control bg-action px-1 text-base"
-            >Saving drop</span
+            >{pending}</span
           >
         {/if}
         <span class="flex max-w-full items-center gap-2">
