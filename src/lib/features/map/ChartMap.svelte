@@ -852,7 +852,9 @@
     });
     if (cameraCapsule) refit.observe(cameraCapsule);
     const sized = new ResizeObserver(() => {
-      if (active) fitCanvas();
+      if (!active) return;
+      fitCanvas();
+      created.triggerRepaint();
     });
     sized.observe(host);
     online = navigator.onLine;

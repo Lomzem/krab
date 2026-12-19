@@ -2183,6 +2183,68 @@ const shareInColour = async (page: Page, clip: Box, colour: string) =>
     }
   );
 
+test('Show on map moves the Street layer with the selected pot when returning from Gear', async ({
+  page,
+  providers
+}) => {
+  const east = 0.0002;
+  const landmark = 'rgb(255, 0, 255)';
+  providers.serve({
+    version: 8,
+    sources: {
+      street: {
+        type: 'geojson',
+        data: {
+          type: 'Point',
+          coordinates: [
+            MADE_UP_SEA.longitude + east - 0.0006,
+            MADE_UP_SEA.latitude
+          ]
+        }
+      }
+    },
+    layers: [
+      {
+        id: 'landmark',
+        type: 'circle',
+        source: 'street',
+        paint: { 'circle-radius': 8, 'circle-color': landmark }
+      }
+    ]
+  });
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await dropAt(page, 1, 0, east);
+  await dropAt(page, 2, 0.001, east);
+  await mapArea(page).getByRole('button', { name: 'Show all gear' }).click();
+  await letFixAge(page);
+  const view = await boxOf(drawnView(page));
+  const landmarkWestOfPot = async () => {
+    const pot = await boxOf(potOnMap(page));
+    return shareInColour(
+      page,
+      {
+        x: view.x,
+        y: pot.y + pot.height / 2 - 4,
+        width: pot.x - view.x,
+        height: 8
+      },
+      landmark
+    );
+  };
+  await expect.poll(landmarkWestOfPot).toBeGreaterThan(0);
+  await expect.poll(() => offCentre(page, potOnMap(page))).toBeGreaterThan(50);
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await gearRow(page, 'Pot 1').click();
+  await page.getByRole('button', { name: 'Show on map' }).click();
+  await expect(potOnMap(page)).toBeFocused();
+  await expect
+    .poll(() => offCentre(page, potOnMap(page)))
+    .toBeLessThan(CENTRED_PX);
+  await expect.poll(landmarkWestOfPot, { timeout: 1500 }).toBeGreaterThan(0);
+});
+
 test('uncollected gear from past trips grouped at the east edge of the map shows whole, its mark and full count included, at +99 and at +100', async ({
   page
 }) => {
