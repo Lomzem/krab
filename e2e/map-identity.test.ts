@@ -18,6 +18,7 @@ const addGear = async (page: Page, names: string[]) => {
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await positionReady(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).click();
   await page.getByRole('button', { name: 'Add several' }).click();
   await page
     .getByRole('textbox', { name: 'Gear names' })

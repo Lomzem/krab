@@ -37,9 +37,8 @@ test('change a label to available gear and swap two in-water labels without movi
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await gear.click();
   const field = page.getByRole('textbox', { name: 'Gear name', exact: true });
-  for (const [index, name] of ['Johnny', 'Charlie', 'Greg'].entries()) {
-    if (index > 0)
-      await page.getByRole('button', { name: 'Add gear', exact: true }).click();
+  for (const name of ['Johnny', 'Charlie', 'Greg']) {
+    await page.getByRole('button', { name: 'Add gear', exact: true }).click();
     await expect(field).toHaveValue('');
     await field.fill(name);
     await page.getByRole('button', { name: 'Add pot', exact: true }).click();

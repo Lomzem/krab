@@ -22,6 +22,7 @@ test('Drop and Undo commit when next drop changes last for this session only', a
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await positionReady(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   await page.getByRole('button', { name: 'Add several' }).tap();
   await page.getByLabel('Gear names').fill('West\nNorth\nSouth');
   await page.getByRole('button', { name: 'Add 3 pots' }).tap();
@@ -68,15 +69,17 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   await context.setOffline(true);
   const gear = page.getByRole('tab', { name: 'Gear', exact: true });
   const main = page.getByRole('main');
-  const add = main.getByRole('button', { name: 'Add net', exact: true });
-  const name = main.getByLabel('Gear name', { exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Add gear' });
+  const add = dialog.getByRole('button', { name: 'Add net', exact: true });
+  const name = dialog.getByLabel('Gear name', { exact: true });
   const rows = main.getByRole('listitem');
   await gear.click();
-  await main.getByRole('radio', { name: 'Net' }).tap();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
+  await dialog.getByRole('radio', { name: 'Net' }).tap();
   await name.fill('North');
   await refuseWrite(page);
   await add.tap();
-  await expect(main.getByRole('alert')).toContainText("Couldn't save");
+  await expect(dialog.getByRole('alert')).toContainText("Couldn't save");
   await expect(name).toHaveValue('North');
   await expect(rows).toHaveCount(0);
   await add.tap();
@@ -142,6 +145,8 @@ test('offline roster edits stay open for retry when device storage refuses a wri
   await expect(rows).toHaveCount(0);
   await page.reload();
   await gear.click();
+  await expect(page.getByText('Nothing in the water')).toBeVisible();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   await expect(name).toBeVisible();
 });
 
@@ -164,6 +169,7 @@ test('offline, gear prepared one at a time and by Repeat setup stays ready after
   const row = (name: string) =>
     board.getByRole('button', { name: new RegExp(`^${name} `) });
   await gear.click();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   await page.getByRole('button', { name: 'Add several' }).tap();
   await page.getByLabel('Gear names').fill('Alder\nBirch\nCedar');
   await page.getByRole('button', { name: 'Add 3 pots' }).tap();
