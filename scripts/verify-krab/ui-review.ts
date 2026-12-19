@@ -277,7 +277,6 @@ test('supplemental UI review with live maps and accessibility observations', asy
     if (message.type() === 'error') log(`console: ${message.text()}`);
   });
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
-  await page.clock.install();
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   for (let number = 1; number <= 8; number += 1) {
@@ -300,9 +299,9 @@ test('supplemental UI review with live maps and accessibility observations', asy
   });
   expect(overlap(toastBox, creditsBox)).toBe(false);
   await expect(credits).toBeInViewport();
-  await capture('01a-toast-above-credits');
+  await capture('01a-toast-above-credits', toastOf(page));
   await page.mouse.move(0, 0);
-  await page.clock.fastForward(8000);
+  await toastOf(page).waitFor({ state: 'hidden' });
   await expect(toastOf(page)).toBeHidden();
   const map = page.getByRole('region', { name: 'Map', exact: true });
   const spots = map.locator('[data-place]').getByRole('button');
@@ -358,10 +357,10 @@ test('supplemental UI review with live maps and accessibility observations', asy
   ).toBeVisible();
   const choices = sheet.getByRole('list').getByRole('button');
   await expect(choices).toHaveCount(8);
-  await capture('03b-group-list');
+  await capture('03b-group-list', sheet);
   await choices.nth(whole.gear.indexOf('Pot 5')).click();
   await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 5');
-  await capture('03c-group-member-sheet');
+  await capture('03c-group-member-sheet', sheet);
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
   await expect(group).toBeFocused();

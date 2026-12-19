@@ -1,5 +1,10 @@
 #!/usr/bin/env bun
-import { expect, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect,
+  type Locator,
+  type Page,
+  type TestInfo
+} from '@playwright/test';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import type { Trip } from '../../src/lib/features/trip/index';
 
@@ -59,6 +64,30 @@ export const readTrips = (page: Page) =>
       })
   );
 
+const visibleAtRest = (element: Element) =>
+  element.checkVisibility({
+    opacityProperty: true,
+    visibilityProperty: true
+  }) &&
+  !element
+    .getAnimations()
+    .some(
+      (animation) =>
+        animation.timeline === document.timeline &&
+        animation.playState === 'running' &&
+        Number.isFinite(animation.effect?.getComputedTiming().endTime)
+    );
+
+const waitForPaint = async (page: Page) => {
+  for (let frame = 0; frame < 2; frame++) {
+    const previous = await page.evaluate(() => document.timeline.currentTime);
+    await page.waitForFunction(
+      (time) => document.timeline.currentTime !== time,
+      previous
+    );
+  }
+};
+
 export const recorder = (
   page: Page,
   info: TestInfo,
@@ -76,8 +105,13 @@ export const recorder = (
       }) + '\n'
     );
   },
-  capture: async (name: string) => {
+  capture: async (name: string, target?: Locator) => {
+    if (target) {
+      await expect(target).toBeInViewport();
+      await expect.poll(() => target.evaluate(visibleAtRest)).toBe(true);
+    }
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await waitForPaint(page);
     await page.screenshot({
       path: info.outputPath(`${name}.png`),
       animations: 'disabled'
