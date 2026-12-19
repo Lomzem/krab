@@ -1014,6 +1014,7 @@
       code: input.code,
       kind: input.kind,
       identityChanged: input.identityChanged,
+      also: input.also,
       details: input.details,
       select: !board.prepared,
       currentSelected: board.selected,
@@ -1399,6 +1400,7 @@
     shared={roster.shared}
     target={nextTarget}
     liveTarget={nextLiveTarget}
+    {board}
     {kind}
     details={nextPrep.details}
     prepared={nextPrep.prepared}
