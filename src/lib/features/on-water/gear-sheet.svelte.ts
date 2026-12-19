@@ -18,6 +18,7 @@ import {
 import { compareGearNames } from './gear-order';
 import { setupChoices, savedBait, type SetupChoices } from './setup-options';
 import {
+  catchChanged,
   catchDraftOf,
   checkDraft,
   draftChanged,
@@ -148,6 +149,13 @@ const failedKey = (tripId: string, dropId: string) => `${tripId}:${dropId}`;
 
 const DETAILS = ['label', 'bait', 'depth', 'notes'] as const;
 
+const SHARED_FIELD = {
+  label: 'label',
+  bait: 'bait',
+  depth: 'depthFt',
+  notes: 'notes'
+} as const;
+
 type Recovery = {
   expected: NonNullable<DropEdit['expected']>;
   value: GearDraft;
@@ -156,7 +164,7 @@ type Recovery = {
 export class SheetDraft {
   readonly details = {} as DetailsDraft;
   readonly recovered: boolean;
-  readonly sharedBase: SharedEditBase | undefined;
+  sharedBase: SharedEditBase | undefined;
   expected: DropEdit['expected'];
   #base: () => SheetSubject;
   #edits = $state.raw<Partial<DetailsDraft>>({});
@@ -234,6 +242,38 @@ export class SheetDraft {
     const { drop, gear } = this.#base();
     if (!this.expected || !draftChanged(drop, gear.kind, this.of(drop)))
       this.expected = { drop, gear };
+  }
+
+  keepTypedFields(older: SheetDraft) {
+    const typedOn = older.expected;
+    const olderRevs = older.sharedBase;
+    if (!typedOn || !olderRevs || !this.sharedBase) return;
+    const saved = draftOf(typedOn.drop);
+    const fieldRevs = { ...this.sharedBase.fieldRevs };
+    let kindRev = this.sharedBase.kindRev;
+    let kept = false;
+    for (const field of DETAILS) {
+      const value = older.#edits[field];
+      if (value === undefined || value === saved[field]) continue;
+      this.#edits = { ...this.#edits, [field]: value };
+      fieldRevs[SHARED_FIELD[field]] = olderRevs.fieldRevs[SHARED_FIELD[field]];
+      kept = true;
+    }
+    const typedCatch = older.#typedCatch;
+    if (typedCatch && catchChanged(typedOn.drop, typedCatch.value)) {
+      this.#typedCatch = typedCatch;
+      fieldRevs.catch = olderRevs.fieldRevs.catch;
+      kept = true;
+    }
+    if (older.#kind !== null && older.#kind !== typedOn.gear.kind) {
+      this.#kind = older.#kind;
+      kindRev = olderRevs.kindRev;
+      kept = true;
+    }
+    if (!kept) return;
+    const { drop, gear } = this.#base();
+    this.expected = { drop, gear };
+    this.sharedBase = { fieldRevs, kindRev };
   }
 
   of(drop: Drop): GearDraft {
@@ -467,11 +507,13 @@ export class GearSheetSession {
   refreshFromRemote() {
     const live = this.#liveSubject;
     if (!this.#isShared || !live) return;
+    const typed = this.#draft;
     this.#frozenSubject = live;
     this.#frozenRev =
       this.#commands.sharedRevOf?.(live.drop.id, live.trip.id)?.rev ?? 0;
     this.#remoteUpdated = false;
     this.#startDraft();
+    if (typed) this.#draft?.keepTypedFields(typed);
   }
 
   returnFocus() {

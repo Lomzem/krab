@@ -131,17 +131,21 @@ export const checkDraft = (draft: GearDraft, stored: Kind): CheckedDraft => {
   };
 };
 
+export const catchChanged = (drop: Drop, typed: CatchDraft | null) => {
+  const recorded = catchDraftOf(drop.catch);
+  return (
+    FATES.some(
+      (fate) => typed?.unspecified?.[fate] !== recorded?.unspecified?.[fate]
+    ) || CATCH_COUNTS.some(({ key }) => typed?.[key] !== recorded?.[key])
+  );
+};
+
 export const draftChanged = (drop: Drop, stored: Kind, draft: GearDraft) => {
   const details = draftOf(drop);
-  const recorded = catchDraftOf(drop.catch);
   const fields = Object.keys(details) as (keyof DetailsDraft)[];
   return (
     draft.kind !== stored ||
     fields.some((field) => details[field] !== draft.details[field]) ||
-    FATES.some(
-      (fate) =>
-        draft.catch?.unspecified?.[fate] !== recorded?.unspecified?.[fate]
-    ) ||
-    CATCH_COUNTS.some(({ key }) => draft.catch?.[key] !== recorded?.[key])
+    catchChanged(drop, draft.catch)
   );
 };
