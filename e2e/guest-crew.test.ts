@@ -390,7 +390,16 @@ test('joins from Gear tab without Clerk JS, collaborates live, renames self, rel
   await expect(crewButton(guestPage)).toHaveAccessibleName('Crew 2, live');
   await tabOf(guestPage, 'Gear').click();
   await expect(guestPage.getByRole('main')).toContainText('Pot 1');
+  const collected = guestPage.getByRole('region', { name: 'Collected' });
+  const collectedToggle = collected.getByRole('button', {
+    name: 'Collected 1'
+  });
+  await expect(collectedToggle).toHaveAttribute('aria-expanded', 'false');
+  await collectedToggle.tap();
   await expect(guestPage.getByRole('main')).toContainText('Pot 2');
+  await expect(
+    collected.getByRole('button', { name: /^Pot 2\b/ })
+  ).toBeVisible();
 
   await crewButton(hostPage).click();
   await crewDialog(hostPage).getByRole('button', { name: 'End trip' }).click();
