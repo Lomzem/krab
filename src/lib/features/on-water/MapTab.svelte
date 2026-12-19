@@ -298,6 +298,7 @@
       mapItemOf(drop.id, drop.position, inDays.has(drop.id))
     )
   ]);
+  const allHidden = $derived(hidesPins && mapItems.length === 0);
   const hasFilter = $derived(gear !== null || past.length > 0);
   const hasControls = $derived(hasFilter || compassShown || crew !== null);
   const wideControls = $derived(crew !== null && (hasFilter || compassShown));
@@ -429,11 +430,14 @@
   {active}
 >
   {#snippet frame(map: Snippet)}
-    <section class="flex flex-1 flex-col" aria-labelledby="map-title">
+    <section
+      class="flex flex-1 flex-col compact:landscape:flex-row"
+      aria-labelledby="map-title"
+    >
       <h1 id="map-title" class="sr-only">Map</h1>
-      {#if hidesPins && mapItems.length === 0}
+      {#if allHidden}
         <div
-          class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1"
+          class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1 compact:landscape:max-w-42 compact:landscape:content-center compact:landscape:border-r compact:landscape:border-b-0"
         >
           {#if dayFilterActive}
             <p role="status" class="text-sm font-medium">No matching gear</p>
@@ -447,7 +451,9 @@
           >
         </div>
       {/if}
-      <div class="flex flex-1 flex-col">
+      <div
+        class={['flex flex-1 flex-col', allHidden && '[&_.chart-map]:min-h-30']}
+      >
         {@render map()}
       </div>
     </section>

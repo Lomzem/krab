@@ -1957,6 +1957,7 @@ test('a large group can be searched by name or label and reopens unfiltered', as
 test('Collect hides the last pin by default and Show collected reveals it in one tap', async ({
   page
 }) => {
+  await page.setViewportSize({ width: 640, height: 320 });
   const map = mapArea(page);
   const sheet = page.getByRole('dialog');
   const filter = map.getByRole('button', { name: /^Filter/ });
@@ -1976,6 +1977,10 @@ test('Collect hides the last pin by default and Show collected reveals it in one
   ).toBeFocused();
   await expect(map.getByText('No matching gear')).toHaveCount(0);
   await expect(reveal).toBeInViewport({ ratio: 1 });
+  await expect(toastOf(page)).toContainText('Pot 1 collected');
+  for (const control of [reveal, filter, mapControl(page, 'Zoom out')]) {
+    expect(await control.evaluate(missedInterior)).toEqual([]);
+  }
   await reveal.tap();
   await expect(potOnMap(page)).toHaveAccessibleName(/^Pot 1, collected/);
   await expect(potOnMap(page)).toBeInViewport();
