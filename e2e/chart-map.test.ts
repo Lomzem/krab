@@ -1229,6 +1229,77 @@ function shownWhole(credits: Element) {
 const creditsDialog = (page: Page) =>
   page.getByRole('dialog', { name: 'Map credits' });
 
+test('on a 320 by 568 screen with two named pots and Catch saved, the map credits leave every camera button tappable before and after folding', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.clock.install();
+  await page.goto('/');
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+  const button = (name: string) =>
+    page.getByRole('button', { name, exact: true });
+  await button('Turn on location').tap();
+  await positionReady(page);
+  await tab('Gear').tap();
+  for (const name of ['Amber', 'Birch']) {
+    if (name === 'Birch') await button('Add gear').tap();
+    await page
+      .getByRole('textbox', { name: 'Gear name', exact: true })
+      .fill(name);
+    await button('Add pot').tap();
+  }
+  await tab('Map').tap();
+  await button('Drop Amber').tap();
+  await expect(mapControl(page, /^Amber,/)).toBeVisible();
+  await tab('Gear').tap();
+  await page
+    .getByRole('list', { name: 'My gear' })
+    .getByRole('button', { name: /^Amber/ })
+    .tap();
+  await button('Collect').tap();
+  await page.getByRole('textbox', { name: 'Dungeness kept' }).fill('2');
+  await button('Save catch').tap();
+  await expect(toastOf(page)).toHaveText('Catch saved');
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 500);
+  await tab('Map').tap();
+  await positionReady(page);
+  await expect(mapControl(page, 'Show collected')).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Birch' })).toBeVisible();
+
+  const credits = creditsOf(page);
+  const centre = mapControl(page, 'Centre on my position');
+  const active = [
+    centre,
+    mapControl(page, 'Zoom in'),
+    mapControl(page, 'Zoom out')
+  ];
+  const controls = [mapControl(page, 'Fit shown gear'), ...active];
+  const checkTargets = async () => {
+    await expect(toastOf(page)).toHaveText('Catch saved');
+    expect(await credits.evaluate(shownWhole)).toBe(true);
+    for (const control of active) await expect(control).toBeEnabled();
+    const boxes = await Promise.all([credits, ...controls].map(boxOf));
+    for (const box of boxes) {
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+    }
+    const missed = await Promise.all(
+      controls.map((control) => control.evaluate(missedInterior))
+    );
+    expect(missed.flat()).toEqual([]);
+    expect(overlapping(boxes.map(asFootprint))).toEqual([]);
+  };
+
+  await expect(credits).toHaveText(CREDIT_LINE);
+  await checkTargets();
+  await centre.tap();
+  await expect(credits).toHaveAccessibleName('Map credits');
+  await checkTargets();
+  const folded = await boxOf(credits);
+  const row = await boxOf(centre);
+  expect(Math.abs(folded.y - row.y)).toBeLessThanOrEqual(1);
+});
+
 test('the map credits show OpenMapTiles and OpenStreetMap as the map opens, fold to a Map credits button after 5 seconds and stay folded, and open all three credit links', async ({
   page
 }) => {

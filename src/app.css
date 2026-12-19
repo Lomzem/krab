@@ -14,6 +14,7 @@
 @custom-variant short-map (@container map (max-height: 26rem));
 @custom-variant landscape-map (@container map (max-height: 18.5rem));
 @custom-variant tiny-map (@container map (max-height: 13rem));
+@custom-variant stacked-credits (@container map (max-height: 18.5rem) and (width < 27.5rem) and ((height > 13rem) or (12rem <= width < 21rem)));
 
 @theme inline {
   --font-sans: var(--font-body);
