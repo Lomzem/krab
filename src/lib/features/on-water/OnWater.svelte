@@ -62,6 +62,7 @@
   import {
     latestDropSetup,
     priorSetup,
+    repeatableSetup,
     setupOf,
     type PrepSetup
   } from './next-drop-prep';
@@ -701,12 +702,16 @@
     restingFocus()?.focus();
   };
 
-  const drop = () => {
-    if (busy || board.allInWater) return;
+  const drop = (repeat = false) => {
+    if (busy || board.allInWater || (repeat && !quickSetup)) return;
     const { selected } = board;
     now = Date.now();
     void water
-      .drop(selected?.kind ?? kind, selected?.code)
+      .drop(
+        selected?.kind ?? kind,
+        selected?.code,
+        repeat ? (quickSetup ?? undefined) : undefined
+      )
       .then(focusDropAfterSave);
   };
 
@@ -921,6 +926,15 @@
 
   const nextPrior = $derived(
     priorSetup(lastPrepared, latestDropSetup(allTrips))
+  );
+
+  const quickSetup = $derived(
+    board.configured ||
+      board.prepared ||
+      water.next.sharedMode ||
+      water.unsaved.length
+      ? null
+      : repeatableSetup(water.trip, kind, nextPrior)
   );
 
   const openPrepare = (
@@ -1465,6 +1479,7 @@
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
                 prepareButton = element;
               })}
+              repeat={quickSetup}
               ondrop={drop}
               onprepare={() => {
                 openPrepare(board.selected, prepareButton ?? null, true);

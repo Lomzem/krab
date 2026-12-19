@@ -13,6 +13,7 @@
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import { KIND_NAMES, KINDS, type Kind } from '#lib/features/trip/index.js';
   import { KIND_CHOICE } from './controls';
+  import { setupSummary, type PrepSetup } from './next-drop-prep';
   import { doublePressGuard } from './double-press';
   import DropChoices from './DropChoices.svelte';
   import { gearMarks } from './pin-chip';
@@ -27,6 +28,7 @@
     denied,
     busy = false,
     pending = false,
+    repeat,
     ondrop,
     onprepare,
     onselect,
@@ -39,7 +41,8 @@
     denied: boolean;
     busy?: boolean;
     pending?: boolean;
-    ondrop: () => void;
+    repeat: PrepSetup | null;
+    ondrop: (repeat?: boolean) => void;
     onprepare: () => void;
     onselect: (code: string) => boolean;
     onopengear: () => void;
@@ -56,6 +59,7 @@
   );
   const presses = doublePressGuard();
   let pressed: RosterGear | Kind | null = null;
+  let pressedSetup: PrepSetup | null = null;
   let feedback = $state('');
 
   const select = (code: string) => {
@@ -128,6 +132,33 @@
     <p role="alert" class="pb-1 text-sm font-semibold text-foreground">
       {feedback}
     </p>
+  {/if}
+  {#if repeat}
+    <UiButton
+      size="compact"
+      class="mb-2 w-full flex-wrap justify-between gap-y-0.5 text-left"
+      aria-disabled={busy || undefined}
+      onpointerdown={(event: PointerEvent) => {
+        pressedSetup = repeat;
+        presses.note(event);
+      }}
+      onpointercancel={presses.forget}
+      onkeydown={presses.forget}
+      onclick={(event: MouseEvent) => {
+        if (busy) return;
+        if (event.detail > 0 && pressedSetup !== repeat) {
+          feedback = 'Setup changed, Drop canceled';
+          return;
+        }
+        feedback = '';
+        presses.absorb();
+        ondrop(true);
+      }}
+    >
+      <span class="font-semibold text-primary-ink">Repeat and drop</span>
+      <span class="min-w-0 truncate tabular-nums">{setupSummary(repeat)}</span>
+      {#if denied}<span class="text-sm">without position</span>{/if}
+    </UiButton>
   {/if}
   <div
     class={['@container/dock', selected && 'flex flex-wrap gap-x-1 gap-y-2']}

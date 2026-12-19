@@ -7,6 +7,7 @@ import {
   KIND_NAMES,
   roughness,
   tripBook,
+  type CheckedDetails,
   type Deletion,
   type DropAttempt,
   type DropCapture,
@@ -369,9 +370,11 @@ export class OnWater {
     this.#queuedObservers = [...this.#queuedObservers, observer];
   }
 
-  drop(kind: Kind, code?: string) {
+  drop(kind: Kind, code?: string, repeat?: CheckedDetails) {
     const details =
-      code === undefined ? this.next.details : this.next.detailsFor(code);
+      code === undefined
+        ? (repeat ?? this.next.details)
+        : this.next.detailsFor(code);
     return this.#place({ kind, details, code }, kind);
   }
 
