@@ -1270,16 +1270,20 @@
     </div>
 
     <div
-      class="relative z-10 col-start-1 row-span-2 row-start-1 m-3 max-w-[calc(100%-5.5rem)] self-end justify-self-start landscape-map:max-w-[calc(100%-13.5rem)]"
+      class={[
+        'relative z-10 col-start-1 row-span-2 row-start-1 m-3 max-w-[calc(100%-5.5rem)] self-end justify-self-start landscape-map:max-w-[max(7.5rem,100%-13.5rem)]',
+        !creditsFolded &&
+          'stacked-credits:mb-15.5 stacked-credits:max-w-[calc(100%-4.5rem)] stacked-credits:tiny-map:self-start'
+      ]}
     >
       <Popover onOpenChange={foldCredits}>
         <PopoverTrigger
           {@attach (node: HTMLButtonElement) => {
             chip = node;
           }}
-          class="grid h-11 min-w-11 touch-manipulation place-items-center rounded-control border border-input bg-card text-xs font-medium whitespace-nowrap text-muted-foreground shadow-xs {creditsFolded
+          class="grid min-h-11 max-w-full min-w-11 touch-manipulation place-items-center rounded-control border border-input bg-card text-xs font-medium text-balance wrap-anywhere text-muted-foreground shadow-xs {creditsFolded
             ? 'w-11'
-            : 'px-3'} {FOCUS_INSET} {PRESS} active:bg-muted"
+            : 'px-3 @max-[22rem]/map:tiny-map:px-1'} {FOCUS_INSET} {PRESS} active:bg-muted"
           aria-label={creditsFolded ? 'Map credits' : undefined}
         >
           {#if creditsFolded}

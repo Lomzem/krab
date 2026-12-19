@@ -541,7 +541,7 @@ test.describe('offline relaunch', () => {
     await open(relaunched);
     await expect(account(relaunched)).toContainText(email);
     await expect(tripBackup(relaunched)).toHaveText('Offline');
-    await expect(offlineAccess(relaunched)).toHaveText('Krab opens offline');
+    await expect(offlineAccess(relaunched)).toHaveCount(0);
     const after = await syncState(relaunched);
     expect(after).toMatchObject({
       owner: before.owner,
@@ -558,6 +558,9 @@ test('Trip backup shows a new drop as not backed up until Back up now succeeds, 
 }) => {
   await signInByEmail(page);
   const dialog = account(page);
+  await expect(
+    dialog.getByRole('button', { name: /^(Share trip|Join trip)$/ })
+  ).toHaveCount(0);
   const status = tripBackup(page);
   const rowHeight = async () =>
     (await status.locator('xpath=..').boundingBox())?.height;

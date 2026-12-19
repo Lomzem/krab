@@ -497,7 +497,9 @@ test('while Drop again waits for a position, another gear can save its catch and
   await expect(kept).toHaveValue('3');
   await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
-  await expect(gearRow(page, 'Pot 2')).toBeFocused();
+  const collected = page.getByRole('button', { name: 'Collected 2' });
+  await expect(collected).toBeFocused();
+  await collected.click();
   await expect(gearRow(page, 'Pot 2')).toContainText('3 Rock kept');
   await gearRow(page, 'Pot 2').click();
   await page.keyboard.press('Escape');
@@ -564,6 +566,10 @@ for (const target of ['Pot 2', 'Pot 1']) {
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();
     await gearRow(page, 'Pot 1').click();
     await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+    await page.getByRole('button', { name: /^Collected \d+$/ }).click();
+    await gearRow(page, 'Pot 1').click();
     await kept.fill('3');
     await sheet.getByRole('button', { name: 'Details' }).click();
     await label.fill('red float');
@@ -571,6 +577,8 @@ for (const target of ['Pot 2', 'Pot 1']) {
     const other = await context.newPage();
     await other.goto('/');
     await other.getByRole('tab', { name: 'Gear', exact: true }).click();
+    if (target === 'Pot 1')
+      await other.getByRole('button', { name: /^Collected \d+$/ }).click();
     await gearRow(other, target).click();
     if (target === 'Pot 1')
       await other
@@ -612,6 +620,7 @@ for (const target of ['Pot 2', 'Pot 1']) {
     }
     await page.reload();
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+    await page.getByRole('button', { name: /^Collected \d+$/ }).click();
     await expect(gearRow(page, target)).toContainText('blue buoy');
     await expect(gearRow(page, 'Pot 1')).toContainText(
       target === 'Pot 1' ? 'blue buoy' : 'red float'
@@ -732,6 +741,7 @@ for (const { back, repeat, conflict } of [
     await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
     await kept.fill('1');
     await save.click();
+    await page.getByRole('button', { name: /^Collected \d+$/ }).click();
     await expect(pot).toContainText('1 Dungeness kept');
     await pot.click();
     await kept.fill('2');
@@ -773,6 +783,7 @@ for (const { back, repeat, conflict } of [
       const other = await context.newPage();
       await other.goto('/');
       await other.getByRole('tab', { name: 'Gear', exact: true }).click();
+      await other.getByRole('button', { name: /^Collected \d+$/ }).click();
       await gearRow(other, 'Pot 1').click();
       await other.getByRole('textbox', { name: 'Dungeness kept' }).fill('7');
       await other
@@ -952,6 +963,10 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: 'Drop pot' }).click();
       await expect(toastOf(page)).toContainText(`${name} dropped`);
     }
+    await page.getByRole('button', { name: /^Filter/ }).click();
+    const filter = page.getByRole('dialog', { name: 'Map filter' });
+    await filter.getByRole('checkbox', { name: 'Collected gear' }).check();
+    await filter.getByRole('button', { name: 'Done' }).click();
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();
 
     await gearRow(page, 'Pot 2').click();
@@ -1217,11 +1232,15 @@ test.describe('with the clock paused', () => {
 
         await gearRow(page, 'Pot 1').click();
         let mark = await reached();
-        await pressTwice(
-          page,
-          sheet.getByRole('button', { name: 'Delete drop' }),
-          'mouse'
+        const remove = sheet.getByRole('button', { name: 'Delete drop' });
+        const box = await remove.boundingBox();
+        expect(box?.x).toBe((await sheet.getByLabel('Depth').boundingBox())?.x);
+        expect(box?.height).toBeGreaterThanOrEqual(44);
+        await expect(remove).not.toHaveCSS(
+          'background-color',
+          'rgba(0, 0, 0, 0)'
         );
+        await pressTwice(page, remove, 'mouse');
         await expect(toastOf(page)).toContainText('Pot 1 deleted');
         await expect(tab('Gear')).toHaveAttribute('aria-selected', 'true');
         await expect(

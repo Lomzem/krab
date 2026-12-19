@@ -72,10 +72,11 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
   log('New York 23:40; made-up mid-ocean fix; Pot 1 dropped');
 
   await expect(filterButton).toHaveAccessibleName(
-    'Filter, showing gear in the water, collected gear, time in the water'
+    'Filter, showing gear in the water, time in the water'
   );
   await openFilter();
   await expect(alsoShow).toBeVisible();
+  await expect(collectedGear).not.toBeChecked();
   await expect(days).toHaveCount(0);
   log('one-day trip: Map filter has Also show and no Days on this trip');
   await capture('01-filter-one-day');
@@ -162,15 +163,17 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
 
   await tab('Map').click();
   await openFilter();
-  await collectedGear.uncheck();
+  await expect(collectedGear).not.toBeChecked();
+  await expect(days.getByRole('radio', { name: 'Today' })).toBeChecked();
   await closeFilter();
-  log('Collected gear turned off; days still Today');
+  log('Collected gear still off by default, days still Today');
 
   await tab('Gear').click();
   const collectedList = page.getByRole('region', {
     name: 'Collected',
     exact: true
   });
+  await collectedList.getByRole('button', { name: 'Collected 1' }).click();
   await collectedList.getByRole('button', { name: /Pot 1/ }).click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
   const collected = pin(/^Pot 1, Day 1, collected/);
@@ -187,11 +190,15 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
   log('filter after Show on map: Collected gear on, All days');
   await collectedGear.uncheck();
   await closeFilter();
+  await expect(filterButton).toBeFocused();
   await expect(pin(/^Pot 1,/)).toHaveCount(0);
   await expect(pin(/^Pot 2, Day 2,/)).toBeVisible();
   log(
     'Collected gear off over All days: collected Pot 1 pin gone, Pot 2 stays'
   );
+  expect(await filterFill()).toBe(unfilteredFill);
+  await expect(filterButton).not.toHaveAccessibleName(/collected gear/);
+  await expect(pin(/^Fit shown gear$/)).toBeVisible();
   await capture('07-collected-off');
   await openFilter();
   await collectedGear.check();
@@ -226,12 +233,31 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
   await page.reload();
   await openFilter();
   await expect(showTime).toBeChecked();
+  await expect(collectedGear).not.toBeChecked();
   log(
     'Time in the water restores the label, then reload resets the unchecked choice'
   );
 
   await closeFilter();
+  await expect(pin(/^Pot 2, Day 2,/)).toBeVisible();
+  await expect(pin(/^Pot 1,/)).toHaveCount(0);
+  await openFilter();
+  await showTime.uncheck();
+  await chooseDays(days, 'Earlier days');
+  await closeFilter();
+  await expect(mapArea.getByText('No matching gear')).toBeVisible();
+  await expect(pin(/^Pot [12],/)).toHaveCount(0);
+  await pin(/^Show all$/).click();
+  await expect(filterButton).toBeFocused();
+  await expect(filterButton).not.toHaveAccessibleName(/time in the water/);
+  await expect(mapArea.getByText('No matching gear')).toBeHidden();
+  await expect(collected).toBeInViewport();
+  await expect(pin(/^Pot 2, Day 2,/)).toBeVisible();
+  log(
+    'Reload hid collected gear. Show all restored both days and kept time labels off.'
+  );
   await collect(day2, 'Pot 2');
+  await collectedList.getByRole('button', { name: 'Collected 2' }).click();
   await expect(collectedList.getByRole('heading', { level: 3 })).toHaveText([
     'Day 1',
     'Day 2'

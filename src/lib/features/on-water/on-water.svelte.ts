@@ -335,9 +335,6 @@ export class OnWater {
       sayDrop: (text, receipt, offer) => {
         this.#sayDrop(text, receipt, offer);
       },
-      retireCollectUndo: (dropId) => {
-        this.#retireCollectUndo(dropId);
-      },
       updateNoticeName: (ids, trip) => {
         this.#updateNoticeName(ids, trip);
       },
@@ -767,17 +764,22 @@ export class OnWater {
     tripId?: string
   ): Promise<SaveProblem | null> {
     if (this.#shared?.isSharedDrop(dropId, tripId)) {
-      return this.#shared.save(dropId, edit, kind, sharedBase);
+      const problem = await this.#shared.save(dropId, edit, kind, sharedBase);
+      if (problem !== null) return problem;
+    } else {
+      const saved = await this.#trackSave(
+        [dropId],
+        this.#book.saveDrop(dropId, edit, kind, tripId)
+      );
+      if (Result.isFailure(saved)) {
+        if (saved.failure._tag === 'DropChanged') await this.reload();
+        return PROBLEMS[saved.failure._tag];
+      }
     }
-    const saved = await this.#trackSave(
-      [dropId],
-      this.#book.saveDrop(dropId, edit, kind, tripId)
-    );
-    if (Result.isFailure(saved)) {
-      if (saved.failure._tag === 'DropChanged') await this.reload();
-      return PROBLEMS[saved.failure._tag];
+    if (edit.catch !== null) this.#retireCollectUndo(dropId);
+    if (edit.expected && !Equal.equals(edit.catch, edit.expected.drop.catch)) {
+      this.#sayPassive('Catch saved');
     }
-    if (saved.success.catchRecorded) this.#retireCollectUndo(dropId);
     return null;
   }
 

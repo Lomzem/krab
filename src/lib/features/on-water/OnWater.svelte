@@ -763,11 +763,17 @@
 
   const opensFrom =
     (from: SheetOrigin['from']) => (dropId: string, opener: HTMLElement) => {
+      const original = openerFocus(dropId, opener);
       showSheet({
         dropId,
         tripId: water.trip?.id,
         from,
-        returnFocus: openerFocus(dropId, opener)
+        returnFocus: () =>
+          original() ??
+          (from === 'list' &&
+          gear?.collected.some((row) => row.drop.id === dropId)
+            ? document.getElementById('collected-toggle')
+            : null)
       });
     };
 
@@ -1254,6 +1260,7 @@
         {@const GearList = gearListView.view}
         <GearList
           bind:this={gearList}
+          tripId={water.trip?.id ?? null}
           {gear}
           {board}
           compass={$compass}
@@ -1690,17 +1697,7 @@
     accountButton?.isConnected ? accountButton : restingFocus()}
 >
   {#snippet children(AccountSheet, props)}
-    <AccountSheet
-      {...props}
-      {offline}
-      {cloud}
-      {shared}
-      onshare={requestShareTrip}
-      onjoin={requestJoinTrip}
-      oncrew={() => {
-        crewOpen = true;
-      }}
-    />
+    <AccountSheet {...props} {offline} {cloud} {shared} />
   {/snippet}
 </LazySheet>
 

@@ -471,7 +471,7 @@ it('saves an edit begun after an undone edit and another tab’s save', async ()
   expect(stored()).toMatchObject({ label: 'blue', depthFt: 40 });
 });
 
-it('retries details after collecting in the same sheet without losing the catch', async () => {
+it('confirms the catch on a successful retry but not a later details-only save', async () => {
   const { water, session, dropId, stored } = await onWaterSheet({
     collected: false
   });
@@ -499,6 +499,18 @@ it('retries details after collecting in the same sheet without losing the catch'
     notes: 'ledge',
     catch: { dungeness: { kept: 2 } }
   });
+  expect(water.notice?.text).toBe('Catch saved');
+
+  water.clearNotice();
+  session.show(origin(dropId));
+  assert(session.draft);
+  session.draft.details.notes = 'reef';
+  session.save();
+  await vi.waitFor(() => {
+    expect(session.open).toBe(false);
+  });
+  expect(stored()?.notes).toBe('reef');
+  expect(water.notice).toBeNull();
 });
 
 it.each([undefined, 'Red'])(

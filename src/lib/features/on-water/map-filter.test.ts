@@ -15,8 +15,8 @@ const drop = (
     id,
     gearId,
     placedAt,
-    position: null,
-    noPosition: 'skipped',
+    position: { lat: -47, lon: -128, accuracyM: 8 },
+    noPosition: null,
     label: '',
     bait: '',
     depthFt: null,
@@ -38,43 +38,68 @@ const gearOf = (...drops: Drop[]) =>
   activeGear(tripOf(...drops), null, DAY_2, 'all');
 
 it('hides gear when a day choice narrows a multi-day trip', () => {
-  const gear = gearOf(drop('a', DAY_1, null), drop('b', DAY_2, null));
+  const trip = tripOf(drop('a', DAY_1, null), drop('b', DAY_2, null));
 
-  expect(filterHides({ ...DEFAULT_MAP_FILTER, days: 'today' }, gear)).toBe(
-    true
-  );
-  expect(filterHides(DEFAULT_MAP_FILTER, gear)).toBe(false);
+  expect(
+    filterHides(
+      { ...DEFAULT_MAP_FILTER, days: 'today' },
+      activeGear(trip, null, DAY_2, 'today')
+    )
+  ).toBe(true);
+  expect(
+    filterHides(DEFAULT_MAP_FILTER, activeGear(trip, null, DAY_2, 'all'))
+  ).toBe(false);
 });
 
 it('hides nothing with a day choice on a one-day trip', () => {
-  const gear = gearOf(drop('a', DAY_1, null));
+  const gear = activeGear(
+    tripOf(drop('a', DAY_1, null)),
+    null,
+    DAY_2,
+    'earlier'
+  );
 
   expect(filterHides({ ...DEFAULT_MAP_FILTER, days: 'earlier' }, gear)).toBe(
     false
   );
 });
 
-it('hides gear when collected gear exists and is turned off', () => {
-  const off = { ...DEFAULT_MAP_FILTER, collected: false };
-
-  expect(filterHides(off, gearOf(drop('a', DAY_1, DAY_1 + 1)))).toBe(true);
-  expect(filterHides(off, gearOf(drop('a', DAY_1, null)))).toBe(false);
-});
-
-it('hides a collected drop whose gear record is missing, as its count says', () => {
-  const gear = gearOf(drop('a', DAY_1, DAY_1 + 1, 'pot-missing'));
-
-  expect(gear.counts.collected).toBe('1 collected');
-  expect(filterHides({ ...DEFAULT_MAP_FILTER, collected: false }, gear)).toBe(
-    true
+it('hides a collected pin by default until collected gear is shown', () => {
+  const gear = gearOf(drop('a', DAY_1, DAY_1 + 1));
+  expect(filterHides(DEFAULT_MAP_FILTER, gear)).toBe(true);
+  expect(filterHides({ ...DEFAULT_MAP_FILTER, collected: true }, gear)).toBe(
+    false
+  );
+  expect(filterHides(DEFAULT_MAP_FILTER, gearOf(drop('b', DAY_2, null)))).toBe(
+    false
   );
 });
 
+it('does not offer to reveal drops with no pin', () => {
+  const unplaced = gearOf({
+    ...drop('a', DAY_1, DAY_1 + 1),
+    position: null,
+    noPosition: 'skipped'
+  });
+  expect(filterHides(DEFAULT_MAP_FILTER, unplaced)).toBe(false);
+
+  const aboard = gearOf({
+    ...drop('a', DAY_1, null),
+    collectedAt: null,
+    catch: null,
+    liftId: 'lift',
+    liftedAt: DAY_1 + 1
+  });
+  expect(aboard.aboard).toHaveLength(1);
+  expect(filterHides(DEFAULT_MAP_FILTER, aboard)).toBe(false);
+
+  const missing = gearOf(drop('a', DAY_1, DAY_1 + 1, 'pot-missing'));
+  expect(missing.counts.collected).toBe('1 collected');
+  expect(filterHides(DEFAULT_MAP_FILTER, missing)).toBe(false);
+});
+
 it('hides nothing without an active trip', () => {
-  expect(
-    filterHides(
-      { ...DEFAULT_MAP_FILTER, collected: false, days: 'today' },
-      null
-    )
-  ).toBe(false);
+  expect(filterHides({ ...DEFAULT_MAP_FILTER, days: 'today' }, null)).toBe(
+    false
+  );
 });

@@ -217,6 +217,14 @@ test('visual inventory through a dense overnight trip', async ({
   await released.fill('1');
   await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
+  const collected = page.getByRole('button', {
+    name: 'Collected 1',
+    exact: true
+  });
+  await expect(collected).toHaveAttribute('aria-expanded', 'false');
+  await collected.scrollIntoViewIfNeeded();
+  await capture('11e-collected-collapsed');
+  await collected.click();
   await gear.scrollIntoViewIfNeeded();
   await capture('12-collected-and-long-label');
   log(

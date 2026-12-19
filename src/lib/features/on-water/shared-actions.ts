@@ -53,7 +53,6 @@ export type SharedOnWaterHost = {
     receipt: SetupReceipt,
     offer?: Offer
   ) => void;
-  readonly retireCollectUndo: (dropId: string) => void;
   readonly updateNoticeName: (ids: readonly string[], trip: Trip) => void;
   readonly reload: () => void;
 };
@@ -474,7 +473,7 @@ export const createSharedOnWaterActions = (
       if (kindChanged && trip && !canChangeKind(trip, currentDrop.gearId)) {
         return 'kind';
       }
-      const problem = await host.trackSaving([dropId], () =>
+      return host.trackSaving([dropId], () =>
         commitSave(
           dropId,
           patch,
@@ -485,10 +484,6 @@ export const createSharedOnWaterActions = (
             0
         )
       );
-      if (problem === null && edit.catch !== null) {
-        host.retireCollectUndo(dropId);
-      }
-      return problem;
     },
     collect: async (dropId) => {
       const trip = host.trip();

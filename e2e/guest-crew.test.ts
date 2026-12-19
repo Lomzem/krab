@@ -390,7 +390,16 @@ test('joins from Gear tab without Clerk JS, collaborates live, renames self, rel
   await expect(crewButton(guestPage)).toHaveAccessibleName('Crew 2, live');
   await tabOf(guestPage, 'Gear').click();
   await expect(guestPage.getByRole('main')).toContainText('Pot 1');
+  const collected = guestPage.getByRole('region', { name: 'Collected' });
+  const collectedToggle = collected.getByRole('button', {
+    name: 'Collected 1'
+  });
+  await expect(collectedToggle).toHaveAttribute('aria-expanded', 'false');
+  await collectedToggle.tap();
   await expect(guestPage.getByRole('main')).toContainText('Pot 2');
+  await expect(
+    collected.getByRole('button', { name: /^Pot 2\b/ })
+  ).toBeVisible();
 
   await crewButton(hostPage).click();
   await crewDialog(hostPage).getByRole('button', { name: 'End trip' }).click();
@@ -460,7 +469,9 @@ test('keeps manual JoinTripSheet zero-network, auto-previews ?join=CODE without 
 
   await accountButton(guestPage).click();
   await expect(accountDialog(guestPage)).toBeVisible();
-  await expect(accountDialog(guestPage)).toContainText('Shared trip');
+  await expect(
+    accountDialog(guestPage).getByRole('button', { name: 'Join trip' })
+  ).toHaveCount(0);
   if (!HAS_CLERK) {
     await expect(accountDialog(guestPage)).toContainText(
       'Cloud sync unavailable'
@@ -469,9 +480,9 @@ test('keeps manual JoinTripSheet zero-network, auto-previews ?join=CODE without 
       accountDialog(guestPage).getByRole('button', { name: 'Share trip' })
     ).toHaveCount(0);
   }
-  await accountDialog(guestPage)
-    .getByRole('button', { name: 'Join trip' })
-    .click();
+  await closeSheet(accountDialog(guestPage));
+  await tabOf(guestPage, 'Gear').click();
+  await guestPage.getByRole('button', { name: 'Join trip' }).click();
   await expect(joinDialog(guestPage)).toBeVisible();
   if (!HAS_CLERK) {
     await expect(
@@ -543,13 +554,14 @@ test('preserves acknowledged-but-unconfirmed guest edits across crew switch and 
       'Cloud sync unavailable'
     );
     await expect(
-      accountDialog(guestPage).getByRole('button', { name: 'Crew 2' })
-    ).toBeVisible();
+      accountDialog(guestPage).getByRole('button', { name: /^Crew / })
+    ).toHaveCount(0);
     await closeSheet(accountDialog(guestPage));
   }
 
   relay.setCatchUpBlocked(first.sessionId, true);
   await tabOf(guestPage, 'Gear').click();
+  await expect(crewButton(guestPage)).toHaveAccessibleName('Crew 2, live');
   await clickGearRow(guestPage, 'Pot 1');
   const sheet = guestPage.getByRole('dialog');
   await sheet.getByRole('combobox', { name: 'Bait' }).fill('AckedSquid');
@@ -651,7 +663,7 @@ test('gates all three sign-in triggers for active guests, cleanly displaces on s
   await accountButton(guestPage).click();
   const acct = accountDialog(guestPage);
   await expect(acct).toBeVisible();
-  await expect(acct.getByRole('button', { name: 'Crew 2' })).toBeVisible();
+  await expect(acct.getByRole('button', { name: /^Crew / })).toHaveCount(0);
 
   const leaveGate = guestPage.getByRole('alertdialog', {
     name: 'Leave shared trip?'
