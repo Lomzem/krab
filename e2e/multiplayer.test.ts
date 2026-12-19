@@ -149,6 +149,15 @@ const hasDropWithBait = (
   bait: string
 ) => relay.rowsOf('sharedDrops').some((row) => row['bait'] === bait);
 
+const hasDropWithNotes = (
+  relay: ReturnType<typeof createConvexRelay>,
+  notes: string,
+  bait: string
+) =>
+  relay
+    .rowsOf('sharedDrops')
+    .some((row) => row['notes'] === notes && row['bait'] === bait);
+
 const hasDropInSession = (
   relay: ReturnType<typeof createConvexRelay>,
   sessionId: string
@@ -606,6 +615,37 @@ test('handles open and offline conflicts with CAS Reapply/Keep latest, partner d
   await expect(toastOf(hostPage)).toContainText("Couldn't undo, gear changed");
   await tabOf(hostPage, 'Gear').click();
   await expect(hostPage.getByRole('main')).toContainText('Pot 3');
+});
+
+test('Refresh on a dirty sheet keeps the typed note, shows the partner bait, and saves both without a conflict', async ({
+  makeContext
+}) => {
+  const { relay, hostPage, crewPage } = await setupSharedPair(makeContext, {
+    dropInitialPot: true
+  });
+  await tabOf(crewPage, 'Gear').click();
+  await clickGearRow(crewPage, 'Pot 1');
+  const crewSheet = crewPage.getByRole('dialog');
+  await fillNotes(crewSheet, 'unsaved boat note');
+
+  await clickGearRow(hostPage, 'Pot 1');
+  const hostSheet = hostPage.getByRole('dialog');
+  await hostSheet.getByRole('combobox', { name: 'Bait' }).fill('Herring');
+  await hostSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(hostSheet).toBeHidden();
+
+  await crewSheet.getByRole('button', { name: 'Refresh' }).click();
+  await expect(crewSheet.getByLabel('Notes')).toHaveValue('unsaved boat note');
+  await expect(crewSheet.getByRole('combobox', { name: 'Bait' })).toHaveValue(
+    'Herring'
+  );
+  await crewSheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(crewSheet).toBeHidden();
+
+  await expect
+    .poll(() => hasDropWithNotes(relay, 'unsaved boat note', 'Herring'))
+    .toBe(true);
+  await expect(crewButton(crewPage)).toHaveAccessibleName('Crew 2, live');
 });
 
 test('converges offline bursts, enforces host remove rotation with two-account isolation, member leave/switch, and host end trip', async ({
