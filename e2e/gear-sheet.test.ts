@@ -15,7 +15,8 @@ import {
 } from './fixtures';
 import {
   expectAccessibleInBothThemes,
-  expectFocusTrapped
+  expectFocusTrapped,
+  expectOnlyConfirmation
 } from './accessibility';
 import { failStorage, injectStorageFaults } from './storage-faults';
 import { deliverFix, holdFixes, letFixAge } from './held-geolocation';
@@ -82,7 +83,7 @@ test('a gear sheet with unsaved changes ignores a backdrop tap and asks before C
   await label.focus();
   await page.keyboard.press('Escape');
   await expect(keepEditing).toBeFocused();
-  await expect(unsaved).toHaveAccessibleName('Unsaved changes');
+  await expectOnlyConfirmation(page, 'Unsaved changes');
   await expectFocusTrapped(page, unsaved);
   await tapBackdrop();
   await settle();
@@ -591,10 +592,11 @@ for (const target of ['Pot 2', 'Pot 1']) {
     await expect(kept).toHaveValue('3');
     await expect(label).toHaveValue('red float');
     await page.keyboard.press('Escape');
+    const unsaved = page.getByRole('alertdialog', { name: 'Unsaved changes' });
     await expect(
-      sheet.getByRole('button', { name: 'Discard changes' })
+      unsaved.getByRole('button', { name: 'Discard changes' })
     ).toBeVisible();
-    await sheet.getByRole('button', { name: 'Keep editing' }).click();
+    await unsaved.getByRole('button', { name: 'Keep editing' }).click();
 
     await sheet.getByRole('button', { name: 'Save', exact: true }).click();
     if (target === 'Pot 1') {

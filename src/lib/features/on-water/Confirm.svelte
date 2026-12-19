@@ -14,7 +14,7 @@
 
   let {
     open,
-    container,
+    sheetAnchor,
     title,
     keep,
     go,
@@ -27,7 +27,7 @@
     children
   }: {
     open: boolean;
-    container?: HTMLElement;
+    sheetAnchor?: HTMLElement;
     title: string;
     keep: string;
     go: string;
@@ -57,6 +57,18 @@
 
   $effect(() => (open ? openModal() : undefined));
 
+  $effect.pre(() => {
+    if (!open) return;
+    const dialog = sheetAnchor?.closest<HTMLElement>('[role="dialog"]');
+    const sheet =
+      dialog?.closest<HTMLElement>('[data-slot="drawer-viewport"]') ?? dialog;
+    if (!sheet || sheet.inert) return;
+    sheet.inert = true;
+    return () => {
+      sheet.inert = false;
+    };
+  });
+
   const keepUnlessBusy = () => {
     if (!busy) onkeep();
   };
@@ -84,7 +96,7 @@
 
 <AlertDialog
   {open}
-  {container}
+  container={sheetAnchor?.ownerDocument.body}
   onOpenChange={(next, details) => {
     if (next) return;
     details.cancel();

@@ -18,16 +18,6 @@
   let trigger = $state<HTMLButtonElement>();
   let swap = $state.raw<LabelChoice | null>(null);
 
-  $effect.pre(() => {
-    if (!swap) return;
-    const sheet = trigger?.closest<HTMLElement>('[role="dialog"]');
-    if (!sheet || sheet.inert) return;
-    sheet.inert = true;
-    return () => {
-      sheet.inert = false;
-    };
-  });
-
   const apply = (choice: LabelChoice) => {
     swap = null;
     open = false;
@@ -89,7 +79,7 @@
 
   <Confirm
     open={swap !== null}
-    container={trigger?.ownerDocument.body}
+    sheetAnchor={trigger}
     title="Swap labels"
     keep="Cancel"
     go="Swap labels"

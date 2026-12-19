@@ -1,5 +1,8 @@
 #!/usr/bin/env bun
-import { expectFocusTrapped } from '../../e2e/accessibility';
+import {
+  expectFocusTrapped,
+  expectOnlyConfirmation
+} from '../../e2e/accessibility';
 import { toastOf } from '../../e2e/fixtures';
 import { MADE_UP_SEA } from '../../playwright.config';
 import { readTrips, recorder } from './evidence';
@@ -101,11 +104,7 @@ test('change a label to available gear and swap two in-water labels without movi
   await expect(swap).toContainText('Times and positions stay unchanged');
   expect(await snapshot('pending')).toEqual(changed);
   await capture('06-confirm-swap');
-  const active = page.locator(':not([inert], [inert] *)');
-  await expect(sheet.and(active)).toHaveCount(0);
-  await expect(page.getByRole('heading').and(active)).toHaveText([
-    'Swap labels'
-  ]);
+  await expectOnlyConfirmation(page, 'Swap labels');
   await expect(swap.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await expectFocusTrapped(page, swap);
   await page.keyboard.press('Escape');
