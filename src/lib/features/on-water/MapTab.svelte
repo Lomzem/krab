@@ -431,13 +431,13 @@
 >
   {#snippet frame(map: Snippet)}
     <section
-      class="flex flex-1 flex-col compact:landscape:flex-row"
+      class="flex flex-1 flex-col compact:landscape:flex-row compact:landscape:flex-wrap"
       aria-labelledby="map-title"
     >
       <h1 id="map-title" class="sr-only">Map</h1>
       {#if allHidden}
         <div
-          class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1 compact:landscape:max-w-42 compact:landscape:content-center compact:landscape:border-r compact:landscape:border-b-0"
+          class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1 compact:landscape:grow compact:landscape:basis-42 compact:landscape:content-center compact:landscape:border-r compact:landscape:border-b-0"
         >
           {#if dayFilterActive}
             <p role="status" class="text-sm font-medium">No matching gear</p>
@@ -452,7 +452,10 @@
         </div>
       {/if}
       <div
-        class={['flex flex-1 flex-col', allHidden && '[&_.chart-map]:min-h-30']}
+        class={[
+          'flex flex-1 flex-col compact:landscape:min-w-[min(16rem,100%)] compact:landscape:grow-999',
+          allHidden && '[&_.chart-map]:min-h-30'
+        ]}
       >
         {@render map()}
       </div>

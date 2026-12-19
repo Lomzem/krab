@@ -2060,6 +2060,43 @@ test('Collect hides the last pin by default and Show collected reveals it in one
   await expect(filter).toHaveAccessibleName(/collected gear/);
 });
 
+test('on an 852 by 340 screen with text at 200%, Show collected leaves the map room for its camera buttons, so the folded credits never take their taps', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 852, height: 340 });
+  await page.clock.install();
+  const sheet = page.getByRole('dialog');
+  const reveal = mapControl(page, 'Show collected');
+  await dropPotAndOpenMap(page);
+  await potOnMap(page).click();
+  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await expect(sheet).toBeHidden();
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%';
+  });
+  await page.clock.runFor(60_000);
+  await expect(toastOf(page)).toHaveCount(0);
+  await expect(creditsOf(page)).toHaveAccessibleName('Map credits');
+  await expect(reveal).toBeVisible();
+
+  for (const name of [
+    'Fit shown gear',
+    'Centre on my position',
+    'Zoom in',
+    'Zoom out',
+    'Map credits'
+  ]) {
+    const control = mapControl(page, name);
+    await control.scrollIntoViewIfNeeded();
+    expect(await control.evaluateAll(takeTapsAtCentre), name).toEqual([true]);
+  }
+  await mapControl(page, 'Centre on my position').tap();
+  await expect(creditsDialog(page)).toBeHidden();
+  await reveal.tap();
+  await expect(potOnMap(page)).toHaveAccessibleName(/^Pot 1, collected/);
+});
+
 test('a group led by collected gear says how many are in the water and collected, keeps Collect on its gear in the water, and hiding collected gear leaves only that gear', async ({
   page
 }) => {
