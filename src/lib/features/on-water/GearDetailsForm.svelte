@@ -10,6 +10,7 @@
     canDropAgain,
     isInWater,
     KIND_NAMES,
+    roughness,
     timeInWater,
     type Drop
   } from '#lib/features/trip/index.js';
@@ -50,6 +51,10 @@
   const draft = untrack(() => opened);
   const subject = $derived(draft.subject);
   const drop = $derived(subject.drop);
+  const canShowOnMap = $derived(
+    drop.position && (session.from === 'list' || session.from === 'area')
+  );
+  const rough = $derived(roughness(drop.position));
   const stored = $derived(subject.gear.kind);
   const idPrefix = $derived(`gear-${drop.id}`);
   const inWater = $derived(isInWater(drop));
@@ -117,10 +122,17 @@
 </script>
 
 <form id={formId} class="grid grid-cols-1 gap-6" onsubmit={submit} novalidate>
+  {#if rough}
+    <p class="flex items-center gap-2 text-base font-semibold">
+      <Icon name="alert" size={20} class="flex-none text-warning" />
+      <span aria-hidden="true">Rough position, within about {rough.short}</span>
+      <span class="sr-only">Rough position, within about {rough.spoken}</span>
+    </p>
+  {/if}
   {#if inWater && subject.trip.endedAt !== null}
     <div class="grid gap-3">
       <p class="text-title font-semibold">Uncollected</p>
-      {#if session.from === 'list' && drop.position}
+      {#if canShowOnMap}
         <UiButton
           size="compact"
           class="justify-self-start"
@@ -194,7 +206,7 @@
           Restarts the soak
         </p>
       </div>
-      {#if session.from === 'list' && drop.position}
+      {#if canShowOnMap}
         <UiButton
           size="compact"
           aria-disabled={busy}
@@ -257,7 +269,7 @@
           {/if}
         </UiButton>
       {/if}
-      {#if session.from === 'list' && drop.position && (drop.collectedAt !== null || subject.trip.endedAt !== null)}
+      {#if canShowOnMap && (drop.collectedAt !== null || subject.trip.endedAt !== null)}
         <UiButton
           size="compact"
           class="w-full"

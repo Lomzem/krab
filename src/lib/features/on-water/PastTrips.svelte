@@ -21,6 +21,7 @@
     isInWater,
     pastGear,
     pastTripSummaries,
+    roughness,
     type PastDaySelection,
     type PastDropRow,
     type PastTripSummary,
@@ -28,6 +29,7 @@
   } from '#lib/features/trip/index.js';
   import DayMarker from './DayMarker.svelte';
   import GearMap from './GearMap.svelte';
+  import type { SheetOrigin } from './gear-sheet.svelte';
   import type { MapItem } from './gear-here';
   import { FOCUS, FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
@@ -71,12 +73,7 @@
     selected?: string | null;
     show: string | null;
     onshown: () => void;
-    onopen: (
-      dropId: string,
-      returnFocus: () => HTMLElement | null,
-      from: 'list' | 'map',
-      tripId: string
-    ) => void;
+    onopen: (origin: SheetOrigin) => void;
     ondelete: (tripId: string) => Promise<boolean>;
     onretry: () => Promise<void>;
     notice: Notice | null;
@@ -267,6 +264,7 @@
               mark: row.gear.code ?? row.gear.number,
               day: row.day,
               uncollected: isInWater(row.drop),
+              rough: roughness(row.drop.position),
               name: row.name,
               label: row.drop.label,
               details: pinDetails(row),
@@ -294,12 +292,12 @@
         state={rowState(row)}
         onopen={(opener) => {
           if (!trip) return;
-          onopen(
-            row.drop.id,
-            () => (opener.isConnected ? opener : null),
-            'list',
-            trip.id
-          );
+          onopen({
+            dropId: row.drop.id,
+            returnFocus: () => (opener.isConnected ? opener : null),
+            from: 'list',
+            tripId: trip.id
+          });
         }}
       >
         <span class="flex items-center gap-1.5">
@@ -390,12 +388,8 @@
                 locate={false}
                 show={mapShow}
                 {onshown}
-                onopen={(
-                  dropId: string,
-                  returnFocus: () => HTMLElement | null
-                ) => {
-                  if (!trip) return;
-                  onopen(dropId, returnFocus, 'map', trip.id);
+                onopen={(origin) => {
+                  if (trip) onopen({ ...origin, tripId: trip.id });
                 }}
               />
             </div>

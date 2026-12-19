@@ -1,5 +1,5 @@
 import type { Box, MapPlace } from '#lib/features/map/index.js';
-import type { Day, Kind } from '#lib/features/trip/index.js';
+import type { Day, GearRow, Kind } from '#lib/features/trip/index.js';
 import type { LatLon } from '#lib/shared/lat-lon.js';
 
 export type Layer = 'in-water' | 'collected' | 'past';
@@ -16,6 +16,7 @@ export type ChipFace = {
   mark: string | number | null;
   day: Day | null;
   uncollected: boolean;
+  rough?: GearRow['rough'];
 };
 
 type Metrics = {
@@ -31,6 +32,7 @@ export const CHIP_METRICS: Record<Layer, Metrics> = {
   past: { pad: { left: 2, right: 4, y: 2 }, icon: 15, text: 14, day: 14 }
 };
 
+export const ROUGH_WIDTH = 14;
 export const MARK_SIZE = 14;
 export const SELECTED_RING =
   'ring-3 ring-map-selected ring-offset-2 ring-offset-map-paper [--map-ring-inner:5px]';
@@ -129,7 +131,14 @@ const faceSize = (face: ChipFace) => {
       (DAY_EM + digits(face.day.number) * DIGIT_EM) * metrics.text
     : 0;
   return {
-    width: 2 * BORDER + metrics.pad.left + pad + metrics.icon + mark + day,
+    width:
+      2 * BORDER +
+      metrics.pad.left +
+      pad +
+      metrics.icon +
+      mark +
+      day +
+      (face.rough ? GAP + ROUGH_WIDTH : 0),
     height:
       2 * BORDER +
       2 * metrics.pad.y +
@@ -198,6 +207,7 @@ const footprintOf = (item: Placed) =>
     markShape(item.mark),
     item.day ? digits(item.day.number) : 0,
     item.uncollected,
+    Boolean(item.rough),
     item.time === null ? -1 : item.time.length
   ].join(' ');
 

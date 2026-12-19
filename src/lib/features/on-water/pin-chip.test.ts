@@ -74,3 +74,23 @@ it('keeps map footprints while a time label keeps its length, and resizes them a
   expect(gone[0]?.alone).toEqual(hidden[0]?.alone);
   expect(placesOf(pot(null))).toBe(gone);
 });
+
+it('reserves space for a rough saved position on a single pin and a group lead, then releases it when moved to a precise fix', () => {
+  const placesOf = chipPlaces();
+  const gear = {
+    id: 'pot-1',
+    at: { lat: -47.123456, lon: -128.654321 },
+    kind: 'pot' as const,
+    layer: 'in-water' as const,
+    mark: 'Blue',
+    day: null,
+    uncollected: false,
+    time: null
+  };
+  const [rough] = placesOf([
+    { ...gear, rough: { short: '980 ft', spoken: '980 feet' } }
+  ]);
+  const [precise] = placesOf([{ ...gear, rough: null }]);
+  expect(rough.alone.left).toBeGreaterThan(precise.alone.left);
+  expect(rough.leading(2).right).toBeGreaterThan(precise.leading(2).right);
+});

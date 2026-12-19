@@ -50,6 +50,7 @@
     type SheetOrigin,
     type SheetSubject
   } from './gear-sheet.svelte';
+  import { pastPinId } from './gear-here';
   import GearSheet from './GearSheet.svelte';
   import GettingPosition from './GettingPosition.svelte';
   import SavingDrop from './SavingDrop.svelte';
@@ -276,7 +277,7 @@
   let stepsOpen = $state(false);
   let stepsOpener: HTMLElement | null = null;
   let showOnMap = $state<string | null>(null);
-  let mapSelection = $state.raw<Drop | null>(null);
+  let mapSelection = $state.raw<Drop | { id: string; past: true } | null>(null);
   let dropNoticeOnShow = $state<number | null>(null);
   let mapFilter = $state({ ...DEFAULT_MAP_FILTER });
   let mapTabButton = $state<HTMLButtonElement>();
@@ -380,7 +381,7 @@
   );
   const board = $derived(roster.board(gear));
   const selectedRow = $derived(
-    mapSelection && isInWater(mapSelection)
+    mapSelection && !('past' in mapSelection) && isInWater(mapSelection)
       ? gear?.inWater.find((row) => row.drop.id === mapSelection?.id)
       : null
   );
@@ -429,6 +430,10 @@
 
   $effect(() => {
     if (!mapSelection) return;
+    if ('past' in mapSelection) {
+      if (!mapFilter.past) clearMapSelection();
+      return;
+    }
     const visible = isInWater(mapSelection)
       ? Boolean(selectedRow?.drop.position)
       : mapSelection.collectedAt !== null && mapFilter.collected;
@@ -807,7 +812,11 @@
 
   const show = ({ trip, drop: target }: SheetSubject) => {
     if (trip.endedAt !== null) {
-      pastShow = target.id;
+      if (tab === 'map') {
+        const id = pastPinId(trip.id, target.id);
+        mapSelection = { id, past: true };
+        showOnMap = id;
+      } else pastShow = target.id;
       return;
     }
     now = Date.now();
@@ -1223,13 +1232,7 @@
           onshown={() => {
             showOnMap = null;
           }}
-          onopen={(
-            dropId: string,
-            returnFocus: () => HTMLElement | null,
-            tripId?: string
-          ) => {
-            showSheet({ dropId, tripId, from: 'map', returnFocus });
-          }}
+          onopen={showSheet}
           newest={water.notice?.offer.action === 'undo-drop'
             ? water.notice.offer.dropId
             : null}
@@ -1342,14 +1345,7 @@
           onshown={() => {
             pastShow = null;
           }}
-          onopen={(
-            dropId: string,
-            returnFocus: () => HTMLElement | null,
-            from: 'list' | 'map',
-            tripId: string
-          ) => {
-            showSheet({ dropId, tripId, from, returnFocus });
-          }}
+          onopen={showSheet}
           ondelete={(tripId: string) => water.deleteTrip(tripId)}
           onretry={reload}
           notice={water.notice}
