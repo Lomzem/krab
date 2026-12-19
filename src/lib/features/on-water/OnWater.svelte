@@ -661,7 +661,7 @@
     if (!accountOpen || !accountView.ready) return;
     const notice = water.notice;
     if (notice?.offer.action === 'none' && notice.text === OFFLINE_FAILURE)
-      water.dismiss(notice.key);
+      notice.dismiss();
   });
 
   $effect(() => {
@@ -1604,9 +1604,6 @@
           water.discard(id);
         }}
         returnFocus={restingFocus}
-        ondismiss={(key: number) => {
-          water.dismiss(key);
-        }}
       >
         {#if tab !== 'trips'}
           <DockStatus

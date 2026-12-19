@@ -69,6 +69,91 @@ const expectExpiresAfter = async (page: Page, remaining: number) => {
   ).toBeHidden();
 };
 
+const dismissOf = (page: Page) =>
+  toastOf(page).getByRole('button', { name: 'Dismiss notification' });
+
+test('horizontal swipes dismiss only the notice that was pressed and never Undo a drop', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await openWithPausedClock(page);
+  await dropPot(page, 'Pot 1');
+  const toast = toastOf(page);
+  const { clientX: x, clientY: y } = (await touchesAt(toast)).touches[0];
+  const drag = async (dx: number, dy = 0) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 5 });
+    await page.mouse.up();
+  };
+
+  await drag(16);
+  await drag(-60, -120);
+  await expect(undoOf(page)).toBeVisible();
+  await drag(100);
+  await expect(toast).toBeHidden();
+  expect(await storedDrops(page)).toBe(1);
+
+  await dropPot(page, 'Pot 2');
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 90, y, { steps: 5 });
+  await page.getByRole('button', { name: 'Drop pot' }).press('Enter');
+  await expect(toast).toContainText('Pot 3 dropped');
+  await page.mouse.up();
+  await expect(toast).toContainText('Pot 3 dropped');
+  await drag(-100);
+  await expect(toast).toBeHidden();
+  expect(await storedDrops(page)).toBe(3);
+});
+
+test('a double tap on Dismiss cannot open the gear under the toast', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await openWithPausedClock(page);
+  await dropPot(page, 'Pot 1');
+  await dropPot(page, 'Pot 2');
+  const dismiss = dismissOf(page);
+  await expect(dismiss).toBeInViewport({ ratio: 1 });
+  const { clientX, clientY } = (await touchesAt(dismiss)).touches[0];
+  await page.touchscreen.tap(clientX, clientY);
+  await page.touchscreen.tap(clientX, clientY);
+  await expect(toastOf(page)).toBeHidden();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(await storedDrops(page)).toBe(2);
+});
+
+test('keyboard dismissal returns focus and leaves the next Undo available', async ({
+  page
+}) => {
+  await openWithPausedClock(page);
+  const drop = page.getByRole('button', { name: 'Drop pot' });
+  await dropPot(page, 'Pot 1');
+  await drop.focus();
+  await page.keyboard.press('F6');
+  await page.keyboard.press('Tab');
+  await expect(undoOf(page)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(dismissOf(page)).toBeFocused();
+  await page.clock.runFor(9000);
+  await page.keyboard.press('Enter');
+  await expect(toastOf(page)).toBeHidden();
+  await expect(drop).toBeFocused();
+
+  await dropPot(page, 'Pot 2');
+  await drop.focus();
+  await page.keyboard.press('F6');
+  await page.keyboard.press('Escape');
+  await expect(toastOf(page)).toBeHidden();
+  await expect(drop).toBeFocused();
+
+  await dropPot(page, 'Pot 3');
+  await undoOf(page).tap();
+  await expect(toastOf(page)).toContainText('Pot 3 removed');
+  expect(await storedDrops(page)).toBe(2);
+});
+
 test('an unheld Undo toast lasts 8 seconds and Undo within it removes only that drop', async ({
   page
 }) => {
@@ -692,6 +777,8 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
     undoOf(page),
     'Nothing caught is a recorded catch; its Collect Undo must retire too.'
   ).toBeHidden();
+  await dismissOf(page).tap();
+  await expect(toastOf(page)).toBeHidden();
   await collectedRow(page, 'Pot 4').click();
   await sheet.getByRole('button', { name: 'Undo collect' }).click();
   await page
@@ -1136,6 +1223,9 @@ test('a drop that stops on an unexpected storage error offers Retry with Drop us
   await shownAfterStorageSettles(
     toastOf(page).filter({ hasText: "Couldn't save Pot" })
   );
+  await expect(retry).toBeEnabled();
+  await dismissOf(page).tap();
+  await expect(toastOf(page)).toBeHidden();
   await expect(retry).toBeEnabled();
   expect(await storedDrops(page)).toBe(0);
 

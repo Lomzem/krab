@@ -13,6 +13,7 @@
   import { untrack, type Snippet } from 'svelte';
   import { doublePressGuard } from './double-press';
   import { openModal } from './modal.svelte';
+  import ModalNotice from './ModalNotice.svelte';
   import type { Notice } from './on-water.svelte';
 
   let {
@@ -53,7 +54,6 @@
   });
 
   let openedAt = $state(0);
-  const said = $derived(notice && notice.key > openedAt ? notice.text : '');
 
   const presses = doublePressGuard();
 
@@ -144,14 +144,7 @@
       </div>
     </div>
     {@render banner?.()}
-    <p
-      role={said ? 'status' : undefined}
-      class={noticeInContent || !said
-        ? 'sr-only'
-        : 'pointer-events-none fixed top-2 right-4 left-4 z-30 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-control bg-inverse px-3 py-1.5 text-base leading-snug font-medium text-inverse-foreground shadow-sm'}
-    >
-      {said}
-    </p>
+    <ModalNotice {notice} {openedAt} inContent={noticeInContent} />
     {#if footer}
       <div
         class="flex flex-none flex-wrap gap-2 border-t border-border px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
