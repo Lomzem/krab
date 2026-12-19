@@ -24,6 +24,7 @@ const start = async (page: Page) => {
   await page.getByRole('button', { name: 'Turn on location' }).tap();
   await positionReady(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).tap();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   await page.getByRole('button', { name: 'Add several' }).tap();
   await page.getByLabel('Gear names').fill('C1\nC2\nC3\nC4');
   await page.getByRole('button', { name: 'Add 4 pots' }).tap();
