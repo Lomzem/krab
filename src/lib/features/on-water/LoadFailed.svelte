@@ -2,8 +2,11 @@
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
 
-  let { text, onretry }: { text: string; onretry: () => Promise<void> } =
-    $props();
+  let {
+    text,
+    detail,
+    onretry
+  }: { text: string; detail?: string; onretry: () => Promise<void> } = $props();
 
   let retrying = $state(false);
 
@@ -23,6 +26,9 @@
       <Icon name="alert" size={20} class="flex-none text-destructive" />
       <span>{text}</span>
     </p>
+    {#if detail}
+      <p class="text-sm text-muted-foreground">{detail}</p>
+    {/if}
     <UiButton
       variant="primary"
       size="compact"

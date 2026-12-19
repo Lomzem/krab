@@ -388,6 +388,79 @@ test('one unreadable trip record leaves the other trips listed and exportable, a
   expect(lines.join()).not.toContain('past-1,');
 });
 
+test('a damaged running trip blocks drops until it is set aside in Past trips, and its record still downloads unchanged after a reload', async ({
+  page
+}) => {
+  const main = page.getByRole('main');
+  const recovery = page.getByRole('region', { name: 'Unsaved drops' });
+  const unreadable = main.getByRole('region', { name: '1 trip unreadable' });
+  const confirm = page.getByRole('alertdialog', {
+    name: 'Set damaged trip aside?'
+  });
+  await startWithLocation(page);
+  await dropPot(page, 'Pot 1');
+  const damaged = await page.evaluate(
+    () =>
+      new Promise<unknown>((done) => {
+        const request = indexedDB.open('krab');
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('trips', 'readwrite');
+          const store = tx.objectStore('trips');
+          const rows = store.getAll();
+          let row: unknown = null;
+          rows.onsuccess = () => {
+            for (const trip of rows.result as { endedAt: unknown }[]) {
+              if (trip.endedAt === null) row = { ...trip, drops: 'not a list' };
+            }
+            store.put(row);
+          };
+          tx.oncomplete = () => {
+            db.close();
+            done(row);
+          };
+        };
+      })
+  );
+  await page.reload();
+  await expect(main).toContainText(TRIP_LOAD_FAILED);
+  await expect(main).toContainText('Set aside in Past trips');
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(recovery).toContainText('1 unsaved');
+
+  await tab(page, 'Past trips').click();
+  await expect(unreadable).toContainText('Blocks new drops');
+  const setAside = unreadable.getByRole('button', { name: 'Set aside' });
+  await setAside.click();
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toBeHidden();
+  await expect(setAside).toBeFocused();
+  await expect(unreadable).toContainText('Blocks new drops');
+  await setAside.click();
+  await expect(confirm).toContainText('Record stays on this phone');
+  await expectAccessibleInBothThemes(page);
+  await confirm.getByRole('button', { name: 'Set aside' }).click();
+  await expect(confirm).toBeHidden();
+  await expect(toastOf(page)).toContainText('Damaged trip set aside');
+  await expect(unreadable).not.toContainText('Blocks new drops');
+  await expect(main).not.toContainText("Couldn't load active trip");
+
+  await recovery.getByRole('button', { name: 'Retry' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await expect(recovery).toBeHidden();
+  await page.reload();
+  await tab(page, 'Gear').click();
+  await expect(inWaterRow(page, 'Pot 1')).toBeVisible();
+  await expect(main).not.toContainText(TRIP_LOAD_FAILED);
+  await tab(page, 'Past trips').click();
+  const raw = page.waitForEvent('download');
+  await unreadable.getByRole('button', { name: 'Download record' }).click();
+  const records: unknown = JSON.parse(
+    await readFile(await (await raw).path(), 'utf8')
+  );
+  expect(records).toEqual([damaged]);
+});
+
 test('while an older Krab tab holds storage, each screen asks to close it, and the trip loads as soon as it closes', async ({
   page
 }) => {

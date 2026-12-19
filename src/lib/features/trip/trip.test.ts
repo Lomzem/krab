@@ -2550,6 +2550,91 @@ it('reports good history and the damaged active record without allowing a new tr
   );
 });
 
+it('never treats an unreadable archive as the running trip, even without an end time, and keeps another account’s archive hidden', async () => {
+  const { idb, open } = withoutLocation();
+  const ownReports: unknown[] = [];
+  const foreignReports: unknown[] = [];
+  const archive = {
+    id: archiveTripIdFor('fictional-session', 'ana'),
+    drops: 'not a list'
+  };
+  await open();
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(archive));
+  const signedOut = await open({
+    stored: (trips, recovery) => foreignReports.push({ trips, recovery })
+  });
+  const ana = await open({
+    owner: 'ana',
+    stored: (trips, recovery) => ownReports.push({ trips, recovery })
+  });
+
+  expect(foreignReports.at(-1)).toEqual({
+    trips: { active: null, past: [] },
+    recovery: { records: [], activeUnreadable: false }
+  });
+  expect(ownReports.at(-1)).toEqual({
+    trips: { active: null, past: [] },
+    recovery: { records: [archive], activeUnreadable: false }
+  });
+  const { trip } = await place(signedOut, 'pot');
+  expect(await run(activeIn(ana))).toEqual(trip);
+  expect(
+    await withStoredTrips(idb, 'readonly', (store) => store.get(archive.id))
+  ).toEqual(archive);
+});
+
+it('sets a damaged running trip aside only for the records named, keeps it unchanged for download after a reload, and lets a retried drop start a new trip once', async () => {
+  const { idb, open } = withoutLocation();
+  const reports: { recovery: unknown }[] = [];
+  const book = await open({
+    stored: (_trips, recovery) => reports.push({ recovery })
+  });
+  const { trip } = await place(book, 'pot');
+  const damaged = { ...trip, drops: 'not a list', extra: [1n, new Date(T0)] };
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(damaged));
+  const forDamaged = await flip(book.placeDrop({ kind: 'pot' }).result);
+  assert(forDamaged._tag === 'DropNotSaved');
+  expect((await flip(book.trips()))._tag).toBe('StorageFailed');
+  const failure = await flip(book.placeDrop({ kind: 'net' }).result);
+  assert(failure._tag === 'DropNotSaved');
+
+  expect(await run(book.setAsideUnreadable(['fictional-unknown']))).toBe(0);
+  expect((await flip(book.trips()))._tag).toBe('StorageFailed');
+  expect(await run(book.setAsideUnreadable([trip.id]))).toBe(1);
+  expect(reports.at(-1)).toEqual({
+    recovery: { records: [damaged], activeUnreadable: false }
+  });
+  expect(await run(book.setAsideUnreadable([trip.id]))).toBe(0);
+
+  expect((await flip(book.retryDrop(forDamaged.capture)))._tag).toBe(
+    'TripChanged'
+  );
+  const retried = await run(book.retryDrop(failure.capture));
+  const again = await run(book.retryDrop(failure.capture));
+  expect(retried.trip.id).not.toBe(trip.id);
+  expect(again.trip).toEqual(retried.trip);
+  expect(again.trip.drops).toHaveLength(1);
+
+  const reloads: unknown[] = [];
+  const reopened = await open({
+    stored: (trips, recovery) => reloads.push({ trips, recovery })
+  });
+  expect(reloads.at(-1)).toEqual({
+    trips: { active: again.trip, past: [] },
+    recovery: { records: [damaged], activeUnreadable: false }
+  });
+  expect(
+    await withStoredTrips(idb, 'readonly', (store) => store.get(trip.id))
+  ).toEqual(damaged);
+
+  const second = { id: 'fictional-damaged', endedAt: null };
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(second));
+  expect((await flip(reopened.trips()))._tag).toBe('StorageFailed');
+  expect(reloads.at(-1)).toMatchObject({
+    recovery: { activeUnreadable: true }
+  });
+});
+
 it('preserves unreadable records when a cloud copy arrives with the same id', async () => {
   const { idb, open } = withoutLocation();
   const book = await open();

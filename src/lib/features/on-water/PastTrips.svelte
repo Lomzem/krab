@@ -57,6 +57,7 @@
     active,
     past,
     unreadable,
+    damaged,
     failed,
     selected = $bindable(null),
     show,
@@ -64,11 +65,13 @@
     onopen,
     ondelete,
     onretry,
+    onsetaside,
     notice
   }: {
     active: Trip | null;
     past: readonly Trip[];
     unreadable: readonly unknown[];
+    damaged: boolean;
     failed: boolean;
     selected?: string | null;
     show: string | null;
@@ -76,6 +79,7 @@
     onopen: (origin: SheetOrigin) => void;
     ondelete: (tripId: string) => Promise<boolean>;
     onretry: () => Promise<void>;
+    onsetaside: () => Promise<boolean>;
     notice: Notice | null;
   } = $props();
 
@@ -86,6 +90,9 @@
   let deleteOpen = $state(false);
   let deleting = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
+  let setAsideOpen = $state(false);
+  let settingAside = $state(false);
+  let setAsideButton = $state<HTMLButtonElement>();
   let list = $state<HTMLUListElement>();
 
   const dropCount = $derived(
@@ -226,6 +233,14 @@
       new Blob([json], { type: 'application/json' }),
       'krab-unreadable-trips.json'
     );
+  };
+
+  const confirmSetAside = async () => {
+    if (settingAside) return;
+    settingAside = true;
+    const done = await onsetaside();
+    settingAside = false;
+    if (done) setAsideOpen = false;
   };
 
   const confirmDelete = async () => {
@@ -487,12 +502,30 @@
           {unreadable.length}
           {unreadable.length === 1 ? 'trip' : 'trips'} unreadable
         </h2>
+        {#if damaged}
+          <p class="text-sm font-medium">Blocks new drops</p>
+        {/if}
         <p class="text-sm text-muted-foreground">May contain GPS coordinates</p>
-        <UiButton size="compact" onclick={downloadUnreadable}
-          >{unreadable.length === 1
-            ? 'Download record'
-            : 'Download records'}</UiButton
-        >
+        <div class="flex flex-wrap gap-2">
+          <UiButton size="compact" onclick={downloadUnreadable}
+            >{unreadable.length === 1
+              ? 'Download record'
+              : 'Download records'}</UiButton
+          >
+          {#if damaged}
+            <UiButton
+              attach={elementRef<HTMLButtonElement>((element) => {
+                setAsideButton = element;
+              })}
+              size="compact"
+              variant="primary"
+              aria-haspopup="dialog"
+              onclick={() => {
+                setAsideOpen = true;
+              }}>Set aside</UiButton
+            >
+          {/if}
+        </div>
       </section>
     {/if}
     {#if past.length === 0}
@@ -641,6 +674,25 @@
       <Icon name="check" size={16} />
     </span>
   </div>
+</Confirm>
+
+<Confirm
+  open={setAsideOpen && damaged}
+  title="Set damaged trip aside?"
+  keep="Cancel"
+  go="Set aside"
+  goVariant="primary"
+  busy={settingAside}
+  onkeep={() => {
+    if (!settingAside) setAsideOpen = false;
+  }}
+  ongo={() => void confirmSetAside()}
+  {notice}
+  returnFocus={() => (setAsideButton?.isConnected ? setAsideButton : heading())}
+>
+  <p class="font-medium">Record stays on this phone</p>
+  <p>Download stays available</p>
+  <p class="text-muted-foreground">Next drop starts a trip</p>
 </Confirm>
 
 <Confirm

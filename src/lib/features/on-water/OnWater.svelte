@@ -89,6 +89,7 @@
   const INTER = 'Inter Variable Web';
   const OFFLINE_FAILURE = 'Offline unavailable · Retry in Account';
   const TRIP_LOAD_FAILED = "Couldn't load the trip";
+  const DAMAGED_TRIP = 'Set aside in Past trips';
 
   const gearListView = lazyView(() => import('./GearList.svelte'));
   const pastTripsView = lazyView(() => import('./PastTrips.svelte'));
@@ -101,6 +102,7 @@
   const offline = new OfflineAccess();
   const watch = new PositionWatch();
   const water = new OnWater(watch);
+  const damagedDetail = $derived(water.damaged ? DAMAGED_TRIP : undefined);
   const roster = water.roster;
   const cloud = CloudSync.fromEnv(water.sync);
   let endedTripId = $state<string | null>(null);
@@ -1222,7 +1224,11 @@
       {:else if tab === 'map' && water.load === 'failed'}
         <section aria-labelledby="map-title">
           <h1 id="map-title" class="sr-only">Map</h1>
-          <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
+          <LoadFailed
+            text={TRIP_LOAD_FAILED}
+            detail={damagedDetail}
+            onretry={reload}
+          />
         </section>
       {:else if tab === 'map'}
         <section
@@ -1239,7 +1245,11 @@
         <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
           <h1 class="text-display font-semibold">Gear</h1>
         </header>
-        <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
+        <LoadFailed
+          text={TRIP_LOAD_FAILED}
+          detail={damagedDetail}
+          onretry={reload}
+        />
       {:else if water.load === 'ready' && gearKept && gearListView.view}
         {@const GearList = gearListView.view}
         <GearList
@@ -1315,6 +1325,7 @@
           active={water.trip}
           past={water.past}
           unreadable={water.unreadable}
+          damaged={water.damaged}
           failed={water.load === 'failed'}
           bind:selected={pastTripId}
           show={pastShow}
@@ -1324,6 +1335,7 @@
           onopen={showSheet}
           ondelete={(tripId: string) => water.deleteTrip(tripId)}
           onretry={reload}
+          onsetaside={() => water.setAsideDamaged()}
           notice={water.notice}
         />
       {:else if tab === 'trips' && water.load === 'opening'}

@@ -22,6 +22,7 @@ import {
   type SharedFieldRevs,
   type SharedTripStore,
   type Trips,
+  type UnreadableRecord,
   type TripBook,
   type TripSync
 } from '#lib/features/trip/index.js';
@@ -184,7 +185,8 @@ const resultOf = <A, E>(
 export class OnWater {
   #trips = $state.raw<Trips>({ active: null, past: [] });
   load = $state<Load>('opening');
-  unreadable = $state.raw<readonly unknown[]>([]);
+  unreadable = $state.raw<readonly UnreadableRecord[]>([]);
+  damaged = $state(false);
   blocked = $state(false);
   #notice = $state.raw<Notice | null>(null);
   #entries = $state.raw<readonly Unsaved[]>([]);
@@ -229,6 +231,7 @@ export class OnWater {
               this.#remove(entry, true);
           }
         }
+        this.damaged = recovery.activeUnreadable;
         this.load = recovery.activeUnreadable ? 'failed' : 'ready';
         this.#shown += 1;
         for (const observer of this.#observers) observer();
@@ -916,6 +919,17 @@ export class OnWater {
       return false;
     }
     this.#say('Trip deleted');
+    return true;
+  }
+
+  async setAsideDamaged() {
+    const ids = this.unreadable.map(({ id }) => id);
+    const setAside = await resultOf(this.#book.setAsideUnreadable(ids));
+    if (Result.isFailure(setAside)) {
+      this.#say("Couldn't set the trip aside");
+      return false;
+    }
+    if (setAside.success > 0) this.#say('Damaged trip set aside');
     return true;
   }
 

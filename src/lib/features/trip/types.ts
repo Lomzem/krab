@@ -129,6 +129,8 @@ export type PositionSource = {
 
 export type Trips = { active: Trip | null; past: readonly Trip[] };
 
+export type UnreadableRecord = { readonly id: string };
+
 export type TripDeps = {
   clock: Clock;
   positions: PositionSource;
@@ -140,7 +142,10 @@ export type TripOptions = {
   idb?: IDBFactory;
   stored: (
     trips: Trips,
-    recovery: { records: readonly unknown[]; activeUnreadable: boolean }
+    recovery: {
+      records: readonly UnreadableRecord[];
+      activeUnreadable: boolean;
+    }
   ) => void;
   blocked?: (waiting: boolean) => void;
   queued?: (pending: number) => void;

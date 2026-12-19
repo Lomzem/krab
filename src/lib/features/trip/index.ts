@@ -94,7 +94,8 @@ export type {
   Position,
   PositionSource,
   Trip,
-  Trips
+  Trips,
+  UnreadableRecord
 } from './types';
 export type { StorageFailed };
 export { parseDropCapture };
@@ -392,6 +393,9 @@ export type TripBook = {
   deleteTrip: (
     tripId: string
   ) => Effect.Effect<void, TripNotEnded | StorageFailed>;
+  setAsideUnreadable: (
+    ids: readonly string[]
+  ) => Effect.Effect<number, StorageFailed>;
 };
 
 const sharedActiveError = (
@@ -823,7 +827,8 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
           result: undefined
         });
       }
-    )
+    ),
+  setAsideUnreadable: (ids) => storage.setAsideUnreadable(ids)
 });
 
 const browserClock: Clock = {
