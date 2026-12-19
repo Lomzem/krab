@@ -127,8 +127,8 @@ test('change a label to available gear and swap two in-water labels without movi
   await gear.click();
   await expect(row('Johnny')).toContainText('Available');
   await expect(row('Charlie')).toContainText('330 ft');
-  await expect(row('Greg')).toContainText('At gear');
+  await expect(row('Greg')).toContainText('Within accuracy');
   expect(await snapshot('restored')).toEqual(swapped);
-  log('Reload. Charlie is 330 feet away and Greg is at the current position.');
+  log('Reload. Charlie is 330 feet away and Greg is within position accuracy.');
   await capture('07-restored');
 });

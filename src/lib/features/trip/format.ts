@@ -32,7 +32,10 @@ const roundedFeet = (feet: number) =>
 export const distanceText = (feet: number) => {
   const shown = roundedFeet(feet);
   if (feet < 1000) {
-    return { short: `${String(shown)} ft`, spoken: `${String(shown)} feet` };
+    return {
+      short: `${String(shown)} ft`,
+      spoken: count(shown, 'foot', 'feet')
+    };
   }
   const miles = (feet / FEET_PER_MILE).toFixed(1);
   return { short: `${miles} mi`, spoken: `${miles} miles` };

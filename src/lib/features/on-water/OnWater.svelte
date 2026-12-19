@@ -171,6 +171,7 @@
   });
   const readiness = watchReadiness(watch);
   keepScreenAwakeWhile(() => water.trip !== null);
+  const compassShown = compassSupported();
   const compass = new Compass({
     sensor: deviceCompass,
     choice: compassChoice,
@@ -687,7 +688,7 @@
   });
 
   $effect(() => {
-    compass.start();
+    if (compassShown) compass.start();
     return () => {
       compass.stop();
     };
@@ -1205,8 +1206,11 @@
           lastFix={readiness.lastFix}
           courseDeg={watch.courseDeg}
           compass={$compass}
-          compassShown={compassSupported()}
-          oncompass={toggleCompass}
+          {compassShown}
+          oncompass={(on) => {
+            if (on) compass.toggle();
+            else compass.turnOff();
+          }}
           bind:camera
           bind:filter={mapFilter}
           show={showOnMap}
@@ -1378,6 +1382,7 @@
       {#if sheetDirection}
         <DirectionCue
           direction={sheetDirection}
+          supported={compassShown}
           compass={$compass}
           ontoggle={toggleCompass}
         />
