@@ -179,7 +179,15 @@ test('the focused gear direction returns to North up during sensor silence and r
       },
       [heading, accuracy]
     );
-  await orient(90);
+  await expect
+    .poll(
+      async () => {
+        await orient(90);
+        return compass.innerText();
+      },
+      { intervals: [100] }
+    )
+    .toContain('Compass on');
   await expect(compass).toHaveAccessibleDescription(/^110 feet south, gear /);
   await expect(compass).toHaveAttribute('aria-pressed', 'true');
   await orient(90, 50);
