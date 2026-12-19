@@ -967,7 +967,10 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
   keep('six-in-a-line.json', chain);
 
   const gearRow = (name: string) =>
-    page.getByRole('main').getByRole('button').filter({ hasText: name });
+    page
+      .getByRole('main')
+      .getByRole('button')
+      .filter({ has: page.getByText(name, { exact: true }) });
   const showFromGear = async (name: string) => {
     await page.getByRole('tab', { name: 'Gear', exact: true }).click();
     await gearRow(name).click();
@@ -1066,6 +1069,7 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
     ({ kind, number }) => kind === 'pot' && number === 2
   );
   const stored = trip.drops.find(({ gearId }) => gearId === pot2?.id)?.catch;
+  await page.getByRole('button', { name: 'Collected 1', exact: true }).click();
   await gearRow('Pot 2').click();
   await expect(released).toHaveValue('12345');
   const reopened = await released.evaluate(inputFit);
@@ -1091,6 +1095,6 @@ test('six drops in a line, the gear Show on map rings alone and in a group, and 
     rock: { kept: 0, released: 0 }
   });
   log(
-    'Six drops created through the UI 0.0012 N and 0.0004 E apart (five pots then a net) are each drawn once, alone or in a group of several, with no empty marker, while Undo shows, once settled, zoomed in, back, further out and after Show all gear (six-in-a-line.json). Show on map rings Pot 3 alone while focused and after focus moves on, then the group that holds Pot 6 and Pot 1 at one position; a keyboard pan keeps the ring (show-on-map-selection.json). Dungeness released 12345 fits its unchanged field with steppers unmoved, is saved and reads back on reopening (five-digit-count.json).'
+    'Six drops created through the UI 0.0012 N and 0.0004 E apart (five pots then a net) are each drawn once, alone or in a group of several, with no empty marker, while Undo shows, once settled, zoomed in, back, further out and after Show all gear (six-in-a-line.json). Show on map rings Pot 3 alone while focused and after focus moves on, then the group that holds Pot 6 and Pot 1 at one position; a keyboard pan keeps the ring (show-on-map-selection.json). Dungeness released 12345 fits its unchanged field with steppers unmoved, is saved and reads back after one click on Collected and reopening Pot 2 (five-digit-count.json).'
   );
 });
