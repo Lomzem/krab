@@ -406,7 +406,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await expect(pastTrip).toBeFocused();
 });
 
-test('a past trip over two days opens on All, and Last day and Earlier days narrow its rows and pins together, the chosen one marked with a check that moves no choice; deleting its only remaining drop removes the trip until Undo brings it back, and Delete trip asks first, stays open while removing, and then removes it for good', async ({
+test('a past trip over two days opens on All, and Last day and Earlier days narrow its rows and pins together, without shifting the day choices; deleting its only remaining drop removes the trip until Undo brings it back, and Delete trip asks first, stays open while removing, and then removes it for good', async ({
   page
 }) => {
   const sheet = page.getByRole('dialog');
