@@ -207,7 +207,7 @@ it('keeps a transient watch error until a new fix, then resumes renewal', async 
   watch.stop();
 });
 
-it('does not overlap a slow request or let an older response displace a newer fix', async () => {
+it('keeps the newer fix and resumes renewal after a slow request without overlap', async () => {
   const { current, requests } = phone('granted');
   const watch = new PositionWatch();
   watch.start();
@@ -227,6 +227,10 @@ it('does not overlap a slow request or let an older response displace a newer fi
   expect(requests).toHaveLength(2);
   requests[1]?.success(reading());
   expect(watch.latest()?.at).toBe(newer.timestamp);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(3);
+  requests[2]?.success(reading());
+  expect(watch.latest()?.at).toBe(Date.now());
   watch.stop();
 });
 
@@ -301,7 +305,11 @@ it.each(['denied', 'prompt'] as const)(
   }
 );
 
-it('discarding a repeated reading does not extend its lifetime or cause a request loop', async () => {
+it.each([
+  { kind: 'repeated', reply: (first: GeolocationPosition) => first },
+  { kind: 'nonfinite', reply: () => reading(NaN) },
+  { kind: 'future', reply: () => reading(Date.now() + 1) }
+])('retries after a $kind timestamp without looping', async ({ reply }) => {
   const { current, requests } = phone('granted');
   const watch = new PositionWatch();
   watch.start();
@@ -309,7 +317,7 @@ it('discarding a repeated reading does not extend its lifetime or cause a reques
   current()?.success(first);
   await vi.advanceTimersByTimeAsync(4000);
   expect(requests).toHaveLength(1);
-  requests[0]?.success(first);
+  requests[0]?.success(reply(first));
   await vi.advanceTimersByTimeAsync(2000);
   expect(requests).toHaveLength(1);
   expect(watch.latest()?.at).toBe(first.timestamp);

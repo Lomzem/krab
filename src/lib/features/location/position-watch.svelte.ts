@@ -147,9 +147,7 @@ export class PositionWatch implements PositionSource {
     this.#nextRequestAt = expires;
     api.getCurrentPosition(
       (position) => {
-        if (!current() || Date.now() > expires) return;
-        if (position.timestamp <= (this.fix?.at ?? 0)) this.#scheduleRenewal();
-        else this.#onPosition(position);
+        if (current()) this.#onPosition(position, expires);
       },
       (error) => {
         if (!current()) return;
@@ -160,13 +158,19 @@ export class PositionWatch implements PositionSource {
     );
   }
 
-  #onPosition(position: GeolocationPosition) {
+  #onPosition(position: GeolocationPosition, renewalDeadline?: number) {
+    const renewal = renewalDeadline !== undefined;
+    const now = Date.now();
     if (
       !Number.isFinite(position.timestamp) ||
-      position.timestamp > Date.now() ||
-      (this.fix && position.timestamp < this.fix.at)
-    )
+      position.timestamp > now ||
+      (this.fix && position.timestamp < this.fix.at) ||
+      (renewal &&
+        (now > renewalDeadline || position.timestamp === this.fix?.at))
+    ) {
+      if (renewal) this.#scheduleRenewal();
       return;
+    }
     this.#revision += 1;
     this.off = null;
     this.fix = {
