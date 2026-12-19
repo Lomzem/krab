@@ -1253,6 +1253,7 @@ const shownOnceStored = async (page: Page, toast: Locator) => {
 };
 
 const openWithHeldFixesAndFaults = async (page: Page) => {
+  await page.context().grantPermissions(['geolocation']);
   await injectStorageFaults(page);
   await holdFixes(page);
   await openWithPausedClock(page);
