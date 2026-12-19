@@ -9,7 +9,7 @@ import {
   TLA_MUTANTS,
   TLA_WITNESSES,
   replaceExact,
-  type GuestLane
+  type CaseLane
 } from './tla-mutants.ts';
 
 const TLA_VERSION = 'v1.7.4';
@@ -115,12 +115,12 @@ const EXACT_COUNTS: Record<
     readonly depth: number;
   }
 > = {
-  protocol: { generated: 94_350, distinct: 21_796, depth: 22 },
+  protocol: { generated: 96_948, distinct: 22_372, depth: 22 },
   rebase: { generated: 145_739, distinct: 32_638, depth: 26 },
-  'accounts-switch': { generated: 130_311, distinct: 32_342, depth: 20 },
+  'accounts-switch': { generated: 173_378, distinct: 42_398, depth: 21 },
   ending: { generated: 168_959, distinct: 36_960, depth: 23 },
   'guest-auth': { generated: 155_484, distinct: 32_078, depth: 22 },
-  'guest-identity': { generated: 33_490, distinct: 7_227, depth: 14 }
+  'guest-identity': { generated: 81_098, distinct: 16_995, depth: 18 }
 };
 
 type LaneResult = {
@@ -498,9 +498,9 @@ const violated = (error: string, invariant: string) =>
   error === `Error: Invariant ${invariant} is violated.` ||
   error === `Error: Invariant ${invariant} is violated by the initial state:`;
 
-const runGuestCase = async (
+const runCase = async (
   id: string,
-  lane: GuestLane,
+  lane: CaseLane,
   spec: string,
   cfg: string
 ) => {
@@ -528,9 +528,9 @@ const runGuestCase = async (
 
 if (runMutants) {
   const baseSpec = await readFile(join(repoRoot, SPEC_PATH), 'utf8');
-  const baseCfg = async (lane: GuestLane) =>
+  const baseCfg = async (lane: CaseLane) =>
     readFile(join(repoRoot, `tla/KrabMultiplayer.${lane}.cfg`), 'utf8');
-  const wanted = (lane: GuestLane) =>
+  const wanted = (lane: CaseLane) =>
     (selectedLanes as readonly string[]).includes(lane);
   let count = 0;
   for (const witness of TLA_WITNESSES.filter(({ lane }) => wanted(lane))) {
@@ -544,7 +544,7 @@ if (runMutants) {
       'PROPERTY EventualConvergence',
       'INVARIANT ReachWitness'
     );
-    const run = await runGuestCase(witness.id, witness.lane, spec, cfg);
+    const run = await runCase(witness.id, witness.lane, spec, cfg);
     assert.ok(
       run.status === 12 && violated(run.error, 'ReachWitness'),
       `[${witness.id}] Expected the witness state to be reachable (exit 12, ReachWitness violated); got exit ${String(run.status)}: ${run.error}\n${run.tail}`
@@ -553,7 +553,7 @@ if (runMutants) {
     console.log(`REACHED [${witness.id}] ${witness.description}`);
   }
   for (const mutant of TLA_MUTANTS.filter(({ lane }) => wanted(lane))) {
-    const run = await runGuestCase(
+    const run = await runCase(
       mutant.id,
       mutant.lane,
       mutant.mutate(baseSpec),
@@ -572,7 +572,7 @@ if (runMutants) {
       `KILLED [${mutant.id}] ${mutant.expect.failure} (exit ${String(mutant.expect.exit)})`
     );
   }
-  assert.ok(count > 0, 'No guest lane selected for --mutants');
+  assert.ok(count > 0, 'No cases for the selected --mutants lane');
   console.log(
     `All ${String(count)} TLA+ witnesses reached and mutants killed.`
   );

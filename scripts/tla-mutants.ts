@@ -1,17 +1,21 @@
 import { strict as assert } from 'node:assert';
 
-export type GuestLane = 'guest-auth' | 'guest-identity';
+export type CaseLane =
+  | 'protocol'
+  | 'accounts-switch'
+  | 'guest-auth'
+  | 'guest-identity';
 
 export type TlaWitness = {
   readonly id: string;
-  readonly lane: GuestLane;
+  readonly lane: CaseLane;
   readonly description: string;
   readonly negatedInvariantBody: string;
 };
 
 export type TlaMutant = {
   readonly id: string;
-  readonly lane: GuestLane;
+  readonly lane: CaseLane;
   readonly description: string;
   readonly expect: { readonly exit: 12 | 13; readonly failure: string };
   readonly mutate: (spec: string) => string;
@@ -37,6 +41,43 @@ export const replaceExact = (
 };
 
 export const TLA_WITNESSES: readonly TlaWitness[] = [
+  {
+    id: 'WR1-member-undo',
+    lane: 'accounts-switch',
+    description: 'Undo returns the discarded edit to the member',
+    negatedInvariantBody:
+      "~(auth[Device1].user = MemberUser /\\ (\\E r \\in dismissed.recovery[Device1] : ENABLED (UpdateRecovery /\\ r \\in VisibleRecovery(Device1)' /\\ dismissed'.recovery[Device1] = {})))"
+  },
+  {
+    id: 'WR2-member-discard-after-switch',
+    lane: 'accounts-switch',
+    description:
+      'A captured member discard can settle under a different account',
+    negatedInvariantBody:
+      "~(auth[Device1].user = ThirdUser /\\ (\\E r \\in disk[Device1].recovery : r.owner = MemberUser /\\ ENABLED (UpdateRecovery /\\ r \\in dismissed'.recovery[Device1] /\\ disk'[Device1].recovery = {})))"
+  },
+  {
+    id: 'WR3-guest-undo-after-sign-in',
+    lane: 'guest-identity',
+    description:
+      'Guest Undo can settle after sign-in without exposing the restored row',
+    negatedInvariantBody:
+      "~(auth[Device2].user = HostUser /\\ (\\E r \\in dismissed.recovery[Device2] : r.owner = Guest1 /\\ ENABLED (UpdateRecovery /\\ r \\in disk'[Device2].recovery /\\ VisibleRecovery(Device2)' = {} /\\ dismissed'.recovery[Device2] = {})))"
+  },
+  {
+    id: 'WR4-guest-discard-after-sign-out',
+    lane: 'guest-identity',
+    description: 'After sign-out the guest can discard a retained edit',
+    negatedInvariantBody:
+      '~(auth[Device2].epoch = 3 /\\ auth[Device2].user = NONE /\\ dismissed.recovery[Device2] # {})'
+  },
+  {
+    id: 'WR5-discard-one-of-two',
+    lane: 'protocol',
+    description: 'Discarding the edit leaves the rejected placement visible',
+    negatedInvariantBody:
+      '~((\\E r \\in dismissed.recovery[Device1] : r.id = "o3") /\\ (\\E r \\in VisibleRecovery(Device1) : r.id = "o1"))'
+  },
   {
     id: 'W1-guest-op-syncs-with-host',
     lane: 'guest-auth',
@@ -151,6 +192,70 @@ export const TLA_WITNESSES: readonly TlaWitness[] = [
 ];
 
 export const TLA_MUTANTS: readonly TlaMutant[] = [
+  {
+    id: 'R1-discard-without-evidence',
+    lane: 'accounts-switch',
+    description: 'Remove the row without recording the discard',
+    expect: { exit: 12, failure: 'NoSilentDataLoss' },
+    mutate: (spec) =>
+      replaceExact(spec, '!.recovery[d] = @ \\cup {r}', '!.recovery[d] = @')
+  },
+  {
+    id: 'R2-undo-loses-value',
+    lane: 'guest-identity',
+    description: 'Restore the correct ID with an empty patch value',
+    expect: { exit: 12, failure: 'NoSilentDataLoss' },
+    mutate: (spec) =>
+      replaceExact(
+        spec,
+        'THEN @ ELSE @ \\cup {r}',
+        'THEN @ ELSE @ \\cup {[r EXCEPT !.vals = InitFieldVals]}'
+      )
+  },
+  {
+    id: 'R3-undo-changes-owner',
+    lane: 'accounts-switch',
+    description: 'Use the account at settlement instead of the original member',
+    expect: { exit: 12, failure: 'NoCrossAccountLeak' },
+    mutate: (spec) =>
+      replaceExact(
+        spec,
+        'THEN @ ELSE @ \\cup {r}',
+        'THEN @ ELSE @ \\cup {[r EXCEPT !.owner = auth[d].user]}'
+      )
+  },
+  {
+    id: 'R4-discard-all-for-owner',
+    lane: 'protocol',
+    description: 'Discard every row for the same owner',
+    expect: { exit: 12, failure: 'NoSilentDataLoss' },
+    mutate: (spec) =>
+      replaceExact(
+        spec,
+        'x.owner # r.owner \\/ x.id # r.id',
+        'x.owner # r.owner'
+      )
+  },
+  {
+    id: 'R5-undo-keeps-dismissal',
+    lane: 'guest-identity',
+    description: 'Keep counting a restored edit as dismissed',
+    expect: { exit: 12, failure: 'NoSilentDataLoss' },
+    mutate: (spec) =>
+      replaceExact(spec, '!.recovery[d] = @ \\ {r}', '!.recovery[d] = @')
+  },
+  {
+    id: 'R6-undo-reuses-sibling-id',
+    lane: 'protocol',
+    description: 'Restore the edit value under the placement ID',
+    expect: { exit: 12, failure: 'NoSilentDataLoss' },
+    mutate: (spec) =>
+      replaceExact(
+        spec,
+        'THEN @ ELSE @ \\cup {r}',
+        'THEN @ ELSE @ \\cup {[r EXCEPT !.id = "o1"]}'
+      )
+  },
   {
     id: 'G1-guest-host-action',
     lane: 'guest-auth',
