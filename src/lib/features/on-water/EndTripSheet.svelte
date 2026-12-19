@@ -66,7 +66,7 @@
     <p class="font-semibold">
       {unsaved.length} unsaved {unsaved.length === 1 ? 'drop' : 'drops'}
     </p>
-    {#each unsaved as capture (capture.key)}
+    {#each unsaved as capture (capture.id)}
       <UnsavedDrop {capture} />
     {/each}
     <p>Ending discards unsaved drops</p>

@@ -542,7 +542,7 @@ test('a drop whose write fails survives reloads with its tap time and fix until 
   await failStorage(page, null);
   await page.reload();
   await recovery.getByRole('button', { name: 'Review' }).click();
-  await expect(ask).toContainText('Position captured');
+  await expect(ask).toContainText('47.12346° S, 128.65432° W');
   await ask.getByRole('button', { name: 'Discard drop' }).click();
   await expect(recovery).toBeHidden();
   await page.reload();
@@ -573,14 +573,15 @@ test('a failed drop warns of reload loss when both storage writes fail', async (
   await page.getByRole('button', { name: 'Drop net' }).click();
   const status = recovery.getByRole('status');
   await expect(status).toContainText('2 unsaved');
-  await expect(status).toContainText('First: Pot');
+  await expect(status).toContainText('Next: Pot');
   await expect(status).toContainText('7:30');
   await expect(recovery.getByText('2 lost on reload')).toBeInViewport();
   await recovery.getByRole('button', { name: 'Review' }).click();
-  await expect(page.getByRole('alertdialog')).toContainText('Pot');
-  await expect(
-    page.getByRole('alertdialog', { name: 'Unsaved drop' })
-  ).toContainText('Reloading loses this drop');
+  const list = page.getByRole('alertdialog', { name: 'Unsaved drops' });
+  for (const kind of ['Pot', 'Net'])
+    await expect(list.getByRole('group', { name: kind })).toContainText(
+      'Lost on reload'
+    );
 });
 
 test('independent failed drops in two tabs survive discard and retry in the other tab', async ({
@@ -613,7 +614,7 @@ test('independent failed drops in two tabs survive discard and retry in the othe
   await positionReady(page);
   await page.getByRole('radio', { name: 'Pot' }).click();
   await failDrop(page, 'pot', 2);
-  await expect(recovery(page).getByRole('status')).toContainText('First: Net');
+  await expect(recovery(page).getByRole('status')).toContainText('Next: Net');
   await recovery(other).getByRole('button', { name: 'Retry' }).click();
   await expect(toastOf(other)).toContainText('Net 1 dropped');
   await other.close();
@@ -626,6 +627,145 @@ test('independent failed drops in two tabs survive discard and retry in the othe
     'net',
     'pot'
   ]);
+});
+
+const keptUnsavedDrops = (page: Page) =>
+  page.evaluate(
+    () =>
+      Object.keys(localStorage).filter(
+        (key) =>
+          key.startsWith('krab.unsaved-drop.') && localStorage.getItem(key)
+      ).length
+  );
+
+test('a drop whose trip ended in another tab stays for review while Retry saves the later drop', async ({
+  page,
+  context
+}) => {
+  const recovery = page.getByRole('region', { name: 'Unsaved drops' });
+  const retry = recovery.getByRole('button', { name: 'Retry' });
+  await startWithLocation(page);
+  await dropPot(page, 'Pot 1');
+  const other = await context.newPage();
+  await injectStorageFaults(other);
+  await other.goto('/');
+  await positionReady(other);
+
+  await failStorage(page, 'writes');
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(recovery).toContainText('1 unsaved');
+  await failStorage(page, null);
+
+  await endTheTrip(other);
+  await tab(other, 'Map').click();
+  await positionReady(other);
+  await page.clock.fastForward(60_000);
+  await failStorage(other, 'writes');
+  const laterTapAt = await other.evaluate(() => Date.now());
+  await other.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(
+    other.getByRole('region', { name: 'Unsaved drops' })
+  ).toContainText('1 unsaved');
+  await other.close();
+
+  await page.reload();
+  await expect(recovery).toContainText('2 unsaved');
+  await retry.click();
+  await expect(toastOf(page)).toContainText("Couldn't save, trip changed");
+  await expect(recovery).toContainText('2 unsaved');
+  await expect(recovery).toContainText("1 can't save");
+  await page.clock.fastForward(60_000);
+  await retry.click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await expect(recovery).toContainText('1 unsaved');
+
+  await page.reload();
+  await expect(recovery).toContainText('1 unsaved');
+  expect(await keptUnsavedDrops(page)).toBe(1);
+  const placements = await storedPlacements(page);
+  expect(placements).toHaveLength(2);
+  const later = placements.find(({ placedAt }) => placedAt >= laterTapAt);
+  expect(later).toMatchObject({ kind: 'pot', lat: MADE_UP_SEA.latitude });
+  expect(later?.placedAt).toBeLessThan(laterTapAt + 30_000);
+  await recovery.getByRole('button', { name: 'Review' }).click();
+  const ask = page.getByRole('alertdialog', { name: 'Unsaved drop' });
+  await expect(ask).toContainText('47.12346° S, 128.65432° W');
+  await page.keyboard.press('Escape');
+  await retry.click();
+  await expect(toastOf(page)).toContainText("Couldn't save, trip changed");
+  await recovery.getByRole('button', { name: 'Review' }).click();
+  await expect(ask).toContainText("Can't save, trip changed");
+});
+
+test('on a 320 px screen, Review shows each unsaved drop at its original position and discards or retries only the chosen drop', async ({
+  page
+}) => {
+  const recovery = page.getByRole('region', { name: 'Unsaved drops' });
+  const review = recovery.getByRole('button', { name: 'Review' });
+  const list = page.getByRole('alertdialog', { name: 'Unsaved drops' });
+  const ask = page.getByRole('alertdialog', {
+    name: 'Unsaved drop',
+    exact: true
+  });
+  const card = (kind: string) => list.getByRole('group', { name: kind });
+  const discard = (kind: string) =>
+    card(kind).getByRole('button', { name: 'Discard' });
+  await page.setViewportSize({ width: 320, height: 568 });
+  await holdFixes(page);
+  await injectStorageFaults(page);
+  await page.clock.install({ time: MORNING });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, MADE_UP_SEA);
+  await positionReady(page);
+
+  await failStorage(page, 'writes');
+  const potTapAt = await page.evaluate(() => Date.now());
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(recovery).toContainText('1 unsaved');
+  await page.clock.fastForward(60_000);
+  await deliverFix(page, { latitude: -47.2, longitude: -128.7 });
+  await positionReady(page);
+  await page.getByRole('radio', { name: 'Net' }).click();
+  await page.getByRole('button', { name: 'Drop net' }).click();
+  await expect(recovery).toContainText('2 unsaved');
+  await failStorage(page, null);
+  await page.reload();
+
+  await review.click();
+  await expect(card('Pot')).toContainText('47.12346° S, 128.65432° W ±16 ft');
+  await expect(card('Net')).toContainText('47.20000° S, 128.70000° W');
+  expect(
+    await list.evaluate((dialog) => dialog.scrollWidth <= dialog.clientWidth)
+  ).toBe(true);
+  await discard('Net').click();
+  await expect(
+    ask.getByRole('button', { name: 'Keep for retry' })
+  ).toBeFocused();
+  await expect(ask).toContainText('47.20000° S, 128.70000° W');
+  await page.keyboard.press('Escape');
+  await expect(discard('Net')).toBeFocused();
+  await discard('Net').click();
+  await ask.getByRole('button', { name: 'Discard drop' }).click();
+  await expect(card('Net')).toHaveCount(0);
+  await expect(discard('Pot')).toBeFocused();
+  await expect(recovery).toContainText('1 unsaved');
+
+  await card('Pot').getByRole('button', { name: 'Retry' }).click();
+  await expect(list).toBeHidden();
+  await expect(recovery).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Drop net' })).toBeFocused();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Drop net' })).toBeVisible();
+  await expect(recovery).toBeHidden();
+  expect(await keptUnsavedDrops(page)).toBe(0);
+  const [saved, ...others] = await storedPlacements(page);
+  expect(others).toEqual([]);
+  expect(saved).toMatchObject({ kind: 'pot', lat: MADE_UP_SEA.latitude });
+  expect(saved.placedAt).toBeGreaterThanOrEqual(potTapAt);
+  expect(saved.placedAt).toBeLessThan(potTapAt + 30_000);
 });
 
 test('a stalled write asks the user to keep Krab open and finishes exactly once when storage resumes', async ({

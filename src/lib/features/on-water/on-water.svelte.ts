@@ -83,13 +83,28 @@ export type PendingDrop = {
   waited: boolean;
 };
 
+export type UnsavedProblem =
+  | 'trip-changed'
+  | 'shared-ended'
+  | 'shared-active'
+  | 'cannot-drop-again';
+
 export type UnsavedDrop = {
-  key: number;
+  id: string;
   name: string;
+  kind: Kind | null;
   tapAt: number;
-  hasPosition: boolean;
+  where: DropCapture['where'];
   setup: string;
   kept: boolean;
+  problem: UnsavedProblem | null;
+};
+
+const UNSAVED_PROBLEMS: Partial<Record<DropFailure['_tag'], UnsavedProblem>> = {
+  TripChanged: 'trip-changed',
+  SharedSessionEnded: 'shared-ended',
+  SharedSessionActive: 'shared-active',
+  CannotDropAgain: 'cannot-drop-again'
 };
 
 type Unsaved = {
@@ -200,7 +215,17 @@ export class OnWater {
   );
   #retrying = $state(false);
   #ending = $state(false);
-  readonly unsaved = $derived(this.#unsaved.map(({ capture }) => capture));
+  readonly unsaved = $derived(
+    this.#unsaved.map(({ capture, drop: { command } }) =>
+      capture.kind !== null || !('again' in command.target)
+        ? capture
+        : {
+            ...capture,
+            kind:
+              findDrop(this.#visible, command.target.again)?.gear.kind ?? null
+          }
+    )
+  );
 
   pending = $state.raw<PendingDrop | null>(null);
   readonly next = new NextDrop();
@@ -223,11 +248,8 @@ export class OnWater {
         this.unreadable = recovery.records;
         this.#owner = this.#book.dropOwner;
         if (this.#entries.length) {
-          const visible = trips.active
-            ? [trips.active, ...trips.past]
-            : trips.past;
           for (const entry of this.#unsaved) {
-            if (findDrop(visible, entry.drop.command.dropId))
+            if (findDrop(this.#visible, entry.capture.id))
               this.#remove(entry, true);
           }
         }
@@ -251,6 +273,11 @@ export class OnWater {
 
   get notice() {
     return this.#notice;
+  }
+
+  get #visible() {
+    const { active, past } = this.#trips;
+    return active ? [active, ...past] : past;
   }
 
   get retrying() {
@@ -445,6 +472,7 @@ export class OnWater {
       this.#failed(
         outcome.failure,
         target,
+        kind,
         name,
         setup ? setupSummary(setup) : ''
       );
@@ -452,15 +480,9 @@ export class OnWater {
     return true;
   }
 
-  async retry(key: number) {
-    const entry = this.#unsaved.at(0);
-    if (
-      entry?.capture.key !== key ||
-      this.pending ||
-      this.#retrying ||
-      this.#ending
-    )
-      return;
+  async retry(id: string) {
+    const entry = this.#unsaved.find(({ capture }) => capture.id === id);
+    if (!entry || this.pending || this.#retrying || this.#ending) return;
     if (entry.capture.kept && alreadyRemoved(entry.drop)) {
       this.#remove(entry, true);
       void this.reload();
@@ -480,6 +502,7 @@ export class OnWater {
       }
     );
     if (Result.isFailure(outcome)) {
+      this.#markProblem(id, UNSAVED_PROBLEMS[outcome.failure._tag] ?? null);
       if (outcome.failure._tag === 'TripChanged') {
         this.#say("Couldn't save, trip changed");
         return;
@@ -507,10 +530,18 @@ export class OnWater {
       this.#placed(outcome.success, target);
   }
 
-  discard(key: number) {
-    const entry = this.#unsaved.at(0);
-    if (this.#retrying || this.#ending || entry?.capture.key !== key) return;
+  discard(id: string) {
+    const entry = this.#unsaved.find(({ capture }) => capture.id === id);
+    if (this.#retrying || this.#ending || !entry) return;
     if (!this.#remove(entry, false)) this.#say("Couldn't discard the drop");
+  }
+
+  #markProblem(id: string, problem: UnsavedProblem | null) {
+    this.#entries = this.#entries.map((entry) =>
+      entry.capture.id === id
+        ? { ...entry, capture: { ...entry.capture, problem } }
+        : entry
+    );
   }
 
   #discardAll() {
@@ -518,9 +549,10 @@ export class OnWater {
   }
 
   #remove(entry: Unsaved, saved: boolean) {
-    if (!this.#entries.includes(entry)) return true;
+    const { id } = entry.capture;
+    if (!this.#entries.some(({ capture }) => capture.id === id)) return true;
     if (entry.capture.kept && !forgetDrop(entry.drop) && !saved) return false;
-    this.#entries = this.#entries.filter((other) => other !== entry);
+    this.#entries = this.#entries.filter(({ capture }) => capture.id !== id);
     return true;
   }
 
@@ -529,17 +561,20 @@ export class OnWater {
     name: string,
     setup: string,
     kept: boolean,
-    target?: DropTarget
+    target?: DropTarget,
+    kind: Kind | null = null
   ): Unsaved {
-    this.#noticeKey += 1;
+    const { command, where } = drop;
     return {
       capture: {
-        key: this.#noticeKey,
+        id: command.dropId,
         name,
-        tapAt: drop.command.tapAt,
-        hasPosition: drop.where.position !== null,
+        kind: 'kind' in command.target ? command.target.kind : kind,
+        tapAt: command.tapAt,
+        where,
         kept,
-        setup
+        setup,
+        problem: null
       },
       drop,
       target
@@ -549,6 +584,7 @@ export class OnWater {
   #failed(
     failure: DropFailure,
     target: DropTarget,
+    kind: Kind,
     name: string,
     setup: string
   ) {
@@ -574,7 +610,7 @@ export class OnWater {
     }
     const drop = failure.capture;
     const kept = keepDrop({ drop, name, setup });
-    const entry = this.#unsavedEntry(drop, name, setup, kept, target);
+    const entry = this.#unsavedEntry(drop, name, setup, kept, target, kind);
     this.#notice = null;
     this.#entries = [...this.#entries, entry];
   }

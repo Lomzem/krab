@@ -543,7 +543,7 @@ it.each([undefined, 'Red'])(
     expect(session.repeatBlocked).toBe(false);
     session.show(origin(dropId));
     expect(session.repeatBlocked).toBe(true);
-    water.discard(failed.key);
+    water.discard(failed.id);
     expect(session.repeatBlocked).toBe(false);
   }
 );

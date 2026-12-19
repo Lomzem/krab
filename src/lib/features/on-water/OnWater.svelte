@@ -749,12 +749,6 @@
     return dropButton;
   };
 
-  const retry = (key: number) => {
-    void water.retry(key).then(() => {
-      restingFocus()?.focus();
-    });
-  };
-
   const undo = (target: Undo) =>
     water.undo(target).then(async (undone) => {
       if (!undone) return;
@@ -1585,9 +1579,9 @@
         unsaved={endOpen ? [] : water.unsaved}
         retrying={water.retrying}
         placing={water.pending !== null}
-        onretry={retry}
-        ondiscard={(key) => {
-          water.discard(key);
+        onretry={(id) => water.retry(id)}
+        ondiscard={(id) => {
+          water.discard(id);
         }}
         returnFocus={restingFocus}
         ondismiss={(key: number) => {

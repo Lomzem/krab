@@ -30,7 +30,7 @@
     sheetAnchor?: HTMLElement;
     title: string;
     keep: string;
-    go: string;
+    go?: string;
     goVariant?: 'destructive' | 'primary';
     busy?: boolean;
     onkeep: () => void;
@@ -50,6 +50,10 @@
   const said = $derived(notice && notice.key > openedAt ? notice.text : '');
 
   const presses = doublePressGuard();
+
+  export const focusKeep = () => {
+    keepButton?.focus();
+  };
 
   $effect(() => () => {
     presses.stop();
@@ -138,14 +142,16 @@
         aria-disabled={busy}
         onclick={keepUnlessBusy}>{keep}</UiButton
       >
-      <UiButton
-        variant={goVariant}
-        class="flex-1 basis-36"
-        aria-disabled={busy}
-        onclick={() => {
-          if (!busy) ongo();
-        }}>{go}</UiButton
-      >
+      {#if go}
+        <UiButton
+          variant={goVariant}
+          class="flex-1 basis-36"
+          aria-disabled={busy}
+          onclick={() => {
+            if (!busy) ongo();
+          }}>{go}</UiButton
+        >
+      {/if}
     </div>
   </AlertDialogContent>
 </AlertDialog>

@@ -144,6 +144,29 @@ export type GearRow = {
   day: Day | null;
 };
 
+const degrees = (value: number, positive: string, negative: string) => {
+  const side = value < 0 ? negative : positive;
+  const shown = Math.abs(value).toFixed(5);
+  return {
+    short: `${shown}°\u00a0${side.slice(0, 1)}`,
+    spoken: `${shown} degrees ${side}`
+  };
+};
+
+export const coordinatesText = ({
+  lat,
+  lon,
+  accuracyM
+}: Position): SpokenText => {
+  const north = degrees(lat, 'North', 'South');
+  const east = degrees(lon, 'East', 'West');
+  const within = distanceText(metresToFeet(accuracyM));
+  return {
+    short: `${north.short}, ${east.short} ±${within.short.replace(' ', '\u00a0')}`,
+    spoken: `${north.spoken}, ${east.spoken}, within ${within.spoken}`
+  };
+};
+
 export const roughness = (position: Position | null): SpokenText | null =>
   position && position.accuracyM > ROUGH_ACCURACY_M
     ? distanceText(metresToFeet(position.accuracyM))

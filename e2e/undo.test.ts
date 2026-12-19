@@ -1227,7 +1227,7 @@ test('two failed drops share one Retry that saves the oldest, then offers the ot
   await expect(failedSave('1 unsaved')).toBeVisible();
   await failedSave('1 unsaved').getByRole('button', { name: 'Review' }).click();
   const ask = page.getByRole('alertdialog', { name: 'Unsaved drop' });
-  await expect(ask).toContainText('Position captured');
+  await expect(ask).toContainText('10.50000° N, 150.25000° W');
   await expect(ask).toContainText(/:00:01/);
   await ask.getByRole('button', { name: 'Discard drop' }).click();
   await expect(ask).toBeHidden();
@@ -1259,7 +1259,7 @@ test('explicitly discarding an unsaved drop when ending the trip retires Retry s
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await page.getByRole('button', { name: 'End trip' }).click();
   await expect(confirmation).toContainText('1 unsaved drop');
-  await expect(confirmation).toContainText('Position captured');
+  await expect(confirmation).toContainText('10.50000° N, 150.25000° W');
   await expect(confirmation).toContainText('Keep going to retry');
   await expect(
     confirmation.getByRole('button', { name: 'End trip', exact: true })

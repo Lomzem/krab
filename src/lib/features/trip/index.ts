@@ -253,6 +253,7 @@ export { availability, type Availability } from './availability';
 export {
   activeGear,
   collectedCount,
+  coordinatesText,
   dayGroups,
   dayOf,
   dropState,
