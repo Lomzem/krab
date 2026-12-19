@@ -1242,7 +1242,7 @@ test('on a 320 by 568 screen with two named pots and Catch saved, the map credit
   await positionReady(page);
   await tab('Gear').tap();
   for (const name of ['Amber', 'Birch']) {
-    if (name === 'Birch') await button('Add gear').tap();
+    await button('Add gear').tap();
     await page
       .getByRole('textbox', { name: 'Gear name', exact: true })
       .fill(name);

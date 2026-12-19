@@ -28,14 +28,11 @@ const dropRegion = (page: Page) =>
   page.getByRole('region', { name: 'Drop gear' });
 
 const addRosterGear = async (page: Page, name: string, kind: 'Pot' | 'Net') => {
-  const main = page.getByRole('main');
-  const field = main.getByLabel('Gear name', { exact: true });
-  const open = main.getByRole('button', { name: 'Add gear' });
-  await expect(field.or(open)).toBeVisible();
-  if (!(await field.isVisible())) await open.click();
-  await main.getByRole('radio', { name: kind, exact: true }).click();
-  await field.fill(name);
-  await main
+  await page.getByRole('button', { name: 'Add gear', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add gear' });
+  await dialog.getByRole('radio', { name: kind, exact: true }).click();
+  await dialog.getByLabel('Gear name', { exact: true }).fill(name);
+  await dialog
     .getByRole('button', { name: `Add ${kind.toLowerCase()}`, exact: true })
     .click();
 };
@@ -48,8 +45,9 @@ test('Share trip and Join trip split the width of the Gear list', async ({
     'Requires both trip actions'
   );
   await page.setViewportSize({ width: 320, height: 640 });
-  await page.goto('/');
-  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await start(page);
+  const gear = page.getByRole('tab', { name: 'Gear', exact: true });
+  await gear.click();
   await addRosterGear(page, 'East', 'Pot');
   const list = await page.getByRole('list', { name: 'My gear' }).boundingBox();
   const share = await page
@@ -64,6 +62,25 @@ test('Share trip and Join trip split the width of the Gear list', async ({
   expect(share.y).toBe(join.y);
   expect(share.x).toBeCloseTo(list.x, 0);
   expect(join.x + join.width).toBeCloseTo(list.x + list.width, 0);
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await dropRegion(page).getByRole('button', { name: 'Drop East' }).tap();
+  await expect(toastOf(page)).toContainText('East dropped');
+  await gear.click();
+  const end = await page
+    .getByRole('button', { name: 'End trip' })
+    .boundingBox();
+  assert(end);
+  expect(end.height).toBe(share.height);
+  expect(end.x + end.width).toBeCloseTo(list.x + list.width, 0);
+  for (const name of ['Share trip', 'Join trip']) {
+    const box = await page
+      .getByRole('button', { name, exact: true })
+      .boundingBox();
+    assert(box, name);
+    expect(box.y).toBe(end.y);
+    expect(box.height).toBe(share.height);
+    expect(box.x + box.width).toBeLessThan(end.x);
+  }
 });
 
 test('Pot and Net selection stands out in both themes in Next drop and Gear', async ({
@@ -108,7 +125,8 @@ test('Pot and Net selection stands out in both themes in Next drop and Gear', as
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-  await checkSelection(page.getByRole('main'));
+  await page.getByRole('button', { name: 'Add gear', exact: true }).click();
+  await checkSelection(sheet);
 });
 
 test('keeps a single gear draft across modes and tabs and saves it with Enter', async ({
@@ -117,10 +135,15 @@ test('keeps a single gear draft across modes and tabs and saves it with Enter', 
   await start(page);
   const gear = page.getByRole('tab', { name: 'Gear', exact: true });
   await gear.tap();
+  const open = page.getByRole('button', { name: 'Add gear', exact: true });
+  await expect(page.getByLabel('Gear name')).toBeHidden();
+  await expect(open).toBeVisible();
+  await open.tap();
+  await expect(page.getByRole('dialog', { name: 'Add gear' })).toBeVisible();
   const field = page.getByLabel('Gear name', { exact: true });
   const list = page.getByLabel('Gear names', { exact: true });
   await expect(field).toBeVisible();
-  await expect(field).not.toBeFocused();
+  await expect(field).toBeFocused();
   await page.getByRole('radio', { name: 'Net', exact: true }).tap();
   await field.fill('West');
   await page.getByRole('button', { name: 'Add several' }).tap();
@@ -128,8 +151,12 @@ test('keeps a single gear draft across modes and tabs and saves it with Enter', 
   await expect(list).toHaveValue('West');
   await page.getByRole('button', { name: 'Add one', exact: true }).tap();
   await expect(field).toBeFocused();
+  await page.keyboard.press('Escape');
+  const resume = page.getByRole('button', { name: 'Resume draft' });
+  await expect(resume).toBeFocused();
   await page.getByRole('tab', { name: 'Map', exact: true }).tap();
   await gear.tap();
+  await resume.tap();
   await expect(field).toHaveValue('West');
   await expect(page.getByRole('button', { name: 'Add net' })).toBeVisible();
   await field.press('Enter');
@@ -141,7 +168,12 @@ test('keeps a single gear draft across modes and tabs and saves it with Enter', 
   await expect(field).toBeFocused();
   await field.fill('west');
   await field.press('Enter');
-  await expect(board.getByRole('listitem')).toHaveCount(1);
+  await expect(sheetOf(page).getByRole('alert')).toContainText('west');
+  await expect(
+    page
+      .getByRole('list', { name: 'My gear', includeHidden: true })
+      .getByRole('listitem', { includeHidden: true })
+  ).toHaveCount(1);
   await page.keyboard.insertText('East');
   await expect(field).toHaveValue('East');
   await field.press('Enter');
@@ -153,6 +185,7 @@ test('pasting multiple names into Gear name adds separate items', async ({
 }) => {
   await start(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).tap();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   const field = page.getByLabel('Gear name', { exact: true });
   await field.fill('Bay');
   await field.press('End');
@@ -181,6 +214,7 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   await start(page);
   const gear = page.getByRole('tab', { name: 'Gear', exact: true });
   await gear.tap();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   await page.getByRole('button', { name: 'Add several' }).tap();
   const field = page.getByLabel('Gear names', { exact: true });
   const board = page.getByRole('list', { name: 'My gear' });
@@ -203,7 +237,7 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   await field.tap();
   await page.keyboard.insertText(names.join('\n') + '\n  sIX  ');
   await page.getByRole('button', { name: 'Add 15 pots' }).tap();
-  await expect(page.getByRole('main').getByRole('alert')).toContainText('sIX');
+  await expect(sheetOf(page).getByRole('alert')).toContainText('sIX');
   await expect(board).toHaveCount(0);
   await expect(field).toBeFocused();
   const lastLineVisible = (el: Element) => {
@@ -214,8 +248,10 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   };
   await expect.poll(() => field.evaluate(lastLineVisible)).toBe(true);
   await page.keyboard.press('Backspace');
+  await sheetOf(page).getByRole('button', { name: 'Close', exact: true }).tap();
   await page.getByRole('tab', { name: 'Map', exact: true }).tap();
   await gear.tap();
+  await page.getByRole('button', { name: 'Resume draft', exact: true }).tap();
   await expect(field).toHaveValue(names.join('\n') + '\n    ');
   await page.getByRole('button', { name: 'Add 14 pots' }).tap();
   const rows = board.getByRole('listitem');
@@ -289,11 +325,20 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   });
   await expect(bluejay).toBeFocused();
   await expect(bluejay).toHaveAccessibleDescription(/^Net\b/);
+  const row = await bluejay.evaluateHandle((el) => el);
+  const rowTop = () => row.evaluate((el) => el.getBoundingClientRect().top);
+  const top = await rowTop();
   await page.getByRole('button', { name: 'Add gear' }).tap();
   const draft = page.getByLabel('Gear name', { exact: true });
   await expect(draft).toBeFocused();
   await draft.fill('Harbor');
-  await page.getByRole('button', { name: 'Hide', exact: true }).tap();
+  expect(await rowTop()).toBe(top);
+  await page.touchscreen.tap(16, 16);
+  await expect(sheet).toBeHidden();
+  await expect(
+    page.getByRole('button', { name: 'Resume draft' })
+  ).toBeFocused();
+  expect(await rowTop()).toBe(top);
   await page.getByRole('button', { name: 'Resume draft' }).tap();
   await expect(draft).toHaveValue('Harbor');
   await page.getByRole('button', { name: 'Add pot', exact: true }).tap();
@@ -309,6 +354,7 @@ test('shows the whole prepared row above the tabs on return to Gear', async ({
   await start(page);
   await page.getByRole('tab', { name: 'Gear', exact: true }).tap();
   const names = Array.from({ length: 14 }, (_, i) => `Pot ${String(i + 1)}`);
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   await page.getByRole('button', { name: 'Add several' }).tap();
   await page.getByLabel('Gear names').fill(names.join('\n'));
   await page.getByRole('button', { name: 'Add 14 pots' }).tap();
@@ -349,12 +395,14 @@ test('configures arbitrary named gear, prepares and renames without a duplicate 
   await gearTab.click();
   await expect(page.getByText('Nothing in the water')).toBeVisible();
   await expect(page.getByRole('button', { name: 'My gear' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   await expect(page.getByLabel('Gear name', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Add pot', exact: true }).click();
   await expect(page.getByText('Enter a name')).toBeVisible();
 
-  await addRosterGear(page, 'Big red', 'Pot');
+  await sheet.getByLabel('Gear name', { exact: true }).fill('Big red');
+  await sheet.getByRole('button', { name: 'Add pot', exact: true }).click();
   await addRosterGear(page, 'North hoop', 'Net');
   await addRosterGear(page, 'big RED', 'Net');
   await expect(
@@ -801,6 +849,7 @@ test('sorts gear names naturally across the Gear list, dock strip, Choose gear s
 
   await start(page);
   await gearTab.click();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).click();
   await page.getByRole('button', { name: 'Add several' }).click();
   await page.getByLabel('Gear names', { exact: true }).fill(seeded.join('\n'));
   await page.getByRole('button', { name: 'Add 6 pots', exact: true }).click();

@@ -1261,6 +1261,7 @@
         {@const GearList = gearListView.view}
         <GearList
           bind:this={gearList}
+          draftOwner={activePrincipalKey}
           tripId={water.trip?.id ?? null}
           {gear}
           {board}

@@ -29,6 +29,7 @@ test('the drop dock shows the full selected name, bait and depth before release'
   await positionReady(page);
   await gear.click();
   const board = page.getByRole('list', { name: 'My gear' });
+  await page.getByRole('button', { name: 'Add gear', exact: true }).click();
   await page.getByRole('button', { name: 'Add several' }).click();
   const names = page.getByRole('textbox', { name: 'Gear names', exact: true });
   const pots = [

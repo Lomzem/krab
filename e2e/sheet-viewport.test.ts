@@ -94,12 +94,13 @@ const inVisualViewport = (element: Element) => {
   );
 };
 
-test('Gear keeps multiline entry steady and inline Save reachable above the keyboard', async ({
+test('Gear keeps multiline entry steady and Save reachable above the keyboard', async ({
   page
 }) => {
   await page.getByRole('tab', { name: 'Gear', exact: true }).tap();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   const single = page.getByLabel('Gear name', { exact: true });
-  await expect(single).not.toBeFocused();
+  await expect(single).toBeFocused();
   await expectEntrySize(single);
   await page.getByRole('button', { name: 'Add several' }).tap();
   const field = page.getByRole('textbox', { name: 'Gear names' });
