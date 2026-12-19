@@ -561,6 +561,7 @@ export class SharedSessionController {
   members = $state.raw<readonly SharedMember[]>([]);
   conflicts = $state.raw<readonly SharedConflict[]>([]);
   recovery = $state.raw<readonly SharedRecoveryItem[]>([]);
+  #discardedRecovery = $state.raw<SharedRecoveryItem | null>(null);
   pendingJoin = $state.raw<PendingJoin | null>(null);
   pendingCount = $state(0);
   inFlight = $state(false);
@@ -816,6 +817,7 @@ export class SharedSessionController {
     this.#unsubGuest = this.#deps.store.subscribeGuest((guest) => {
       const prevCred = this.#guestState.credential;
       this.#guestState = guest;
+      this.#syncRecovery(this.recovery);
       if (
         prevCred?.guestId !== guest.credential?.guestId ||
         prevCred?.sessionId !== guest.credential?.sessionId
@@ -825,6 +827,7 @@ export class SharedSessionController {
     });
     this.#unsubAuth = this.#deps.auth.subscribe(() => {
       this.#authTick += 1;
+      this.#syncRecovery(this.recovery);
       void this.#scheduleAuthSync();
     });
     if (this.#deps.auth.onBeforeSignOut) {
@@ -2209,19 +2212,32 @@ export class SharedSessionController {
     return { kind: 'ok', opId };
   }
 
-  async dismissRecovery(recoveryId?: string): Promise<void> {
-    const accountOwner = this.#accountOwner;
-    if (accountOwner !== null) {
-      const updated = await resultOf(
-        this.#deps.store.dismissRecovery(accountOwner, recoveryId)
-      );
-      if (Result.isSuccess(updated)) this.#syncFromStore(updated.success);
-      return;
-    }
+  get canUndoDiscard(): boolean {
+    return this.#discardedRecovery !== null;
+  }
+
+  async discardRecovery(id: string): Promise<boolean> {
+    const item = this.recovery.find((row) => row.id === id);
+    if (!item) return false;
     const updated = await resultOf(
-      this.#deps.store.dismissGuestRecovery(recoveryId)
+      this.#deps.store.updateRecovery(this.#accountOwner, item, 'discard')
     );
-    if (Result.isSuccess(updated)) this.#syncFromStore(updated.success);
+    if (Result.isFailure(updated)) return false;
+    this.#discardedRecovery = item;
+    this.#syncFromStore(updated.success);
+    return this.canUndoDiscard;
+  }
+
+  async undoDiscardRecovery(): Promise<boolean> {
+    const item = this.#discardedRecovery;
+    if (!item) return false;
+    const updated = await resultOf(
+      this.#deps.store.updateRecovery(this.#accountOwner, item, 'restore')
+    );
+    if (Result.isFailure(updated)) return false;
+    if (this.#discardedRecovery === item) this.#discardedRecovery = null;
+    this.#syncFromStore(updated.success);
+    return this.recovery.some((row) => row.id === item.id);
   }
 
   async signOut(options?: {
@@ -2251,6 +2267,7 @@ export class SharedSessionController {
     this.members = [];
     this.conflicts = [];
     this.recovery = [];
+    this.#discardedRecovery = null;
     this.pendingCount = 0;
     this.status = 'idle';
     return { kind: 'ok' };
@@ -2295,20 +2312,30 @@ export class SharedSessionController {
     return null;
   }
 
+  #syncRecovery(items: readonly SharedRecoveryItem[]): void {
+    const account = this.#accountOwner;
+    const guest = this.#activeGuestCred;
+    const visible = (item: SharedRecoveryItem): boolean =>
+      account !== null
+        ? item.owner === account
+        : !this.#pendingAccountBoot &&
+          (item.owner === guest?.guestId ||
+            this.#guestState.guestOwners.includes(item.owner));
+    this.recovery = items.filter(visible);
+    if (this.#discardedRecovery && !visible(this.#discardedRecovery)) {
+      this.#discardedRecovery = null;
+    }
+  }
+
   #syncFromStore(state: SharedLocalState): void {
-    const accountOwner = this.#accountOwner;
     const owner = this.owner;
+    this.#syncRecovery(state.recovery);
     if (owner === null) {
       this.session = null;
       this.confirmed = null;
       this.replayed = null;
       this.conflicts = [];
       this.pendingCount = 0;
-      this.recovery = this.#pendingAccountBoot
-        ? []
-        : state.recovery.filter((item) =>
-            this.#guestState.guestOwners.includes(item.owner)
-          );
       return;
     }
     const ownActive =
@@ -2336,14 +2363,6 @@ export class SharedSessionController {
       this.pendingCount = 0;
     }
     this.conflicts = state.conflicts.filter((item) => item.owner === owner);
-    this.recovery =
-      accountOwner !== null
-        ? state.recovery.filter((item) => item.owner === accountOwner)
-        : state.recovery.filter(
-            (item) =>
-              item.owner === owner ||
-              this.#guestState.guestOwners.includes(item.owner)
-          );
   }
 
   #scheduleAuthSync(): Promise<void> {

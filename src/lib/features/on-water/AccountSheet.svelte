@@ -16,6 +16,7 @@
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import Confirm from './Confirm.svelte';
   import { PROBLEM } from './controls';
+  import RecoveryList from './RecoveryList.svelte';
   import Sheet from './Sheet.svelte';
 
   const EMAIL_ID = 'account-email';
@@ -314,6 +315,9 @@
 >
   {#snippet title()}Account{/snippet}
 
+  {#if shared && !signingOut}
+    <RecoveryList {shared} inAccount />
+  {/if}
   {#if status.kind === 'unconfigured'}
     <p class="text-base text-muted-foreground">Cloud sync unavailable</p>
     {#if showSharedSignedOut}
@@ -568,7 +572,8 @@
     ongo={confirmGuestSignIn}
     returnFocus={() => (signInOpener?.isConnected ? signInOpener : null)}
   >
-    <p>Trip kept in Past trips</p>
+    <p>Saved on this phone</p>
+    <p>Past trips when signed out</p>
   </Confirm>
 </Sheet>
 
@@ -577,8 +582,7 @@
   {@const showShare = !showCrew && allowShare && cloud.canShare}
   {@const showJoin =
     !showCrew && cloud.canJoin && (allowShare || cloud.guestEligible)}
-  {@const showRecovery = Boolean(shared && shared.recovery.length > 0)}
-  {#if showCrew || showShare || showJoin || showRecovery}
+  {#if showCrew || showShare || showJoin}
     <div class="mt-4 grid gap-3 border-t border-border pt-4">
       <p class="text-base font-semibold">Shared trip</p>
       {#if showCrew && shared?.session}
@@ -617,21 +621,6 @@
               }}>Join trip</UiButton
             >
           {/if}
-        </div>
-      {/if}
-      {#if showRecovery && shared}
-        <div
-          role="status"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-secondary p-3"
-        >
-          <p class="font-semibold text-destructive">
-            Unsent edits · {shared.recovery.length}
-          </p>
-          <UiButton
-            size="compact"
-            variant="outline"
-            onclick={() => void shared.dismissRecovery()}>Dismiss</UiButton
-          >
         </div>
       {/if}
     </div>

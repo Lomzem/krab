@@ -1287,7 +1287,32 @@ it('restores active session on a second device via listActiveSession, warns befo
     expect(phone2.controller.recovery).toHaveLength(1);
     expect(phone2.controller.recovery[0]?.reason).toBe('signed-out');
   });
-  await phone2.controller.dismissRecovery();
+  const [unsent] = phone2.controller.recovery;
+  phone2.auth.setUser('user-b', true);
+  expect(phone2.controller.recovery).toEqual([]);
+  await phone2.controller.discardRecovery(unsent.id);
+  phone2.auth.setUser('user-a', true);
+  await vi.waitFor(() => {
+    expect(phone2.controller.recovery).toEqual([unsent]);
+  });
+  await phone2.controller.discardRecovery(unsent.id);
+  expect(phone2.controller.recovery).toEqual([]);
+  await phone2.controller.undoDiscardRecovery();
+  expect(phone2.controller.recovery).toEqual([unsent]);
+  await phone2.controller.discardRecovery(unsent.id);
+  expect(phone2.controller.recovery).toEqual([]);
+
+  phone2.auth.setUser('user-b', true);
+  await vi.waitFor(() => {
+    expect(phone2.controller.owner).toBe('user-b');
+  });
+  expect(phone2.controller.canUndoDiscard).toBe(false);
+  await phone2.controller.undoDiscardRecovery();
+  expect(phone2.controller.recovery).toEqual([]);
+  phone2.auth.setUser('user-a', true);
+  await vi.waitFor(() => {
+    expect(phone2.controller.owner).toBe('user-a');
+  });
   expect(phone2.controller.recovery).toEqual([]);
 
   phone1.net.setOffline(true);
@@ -3126,7 +3151,9 @@ it('displays and dismisses persisted guest recovery with zero ConvexClient const
   expect(idleDev.controller.status).toBe('idle');
   expect(idleDev.net.clientOpenCount()).toBe(0);
 
-  await idleDev.controller.dismissRecovery(idleDev.controller.recovery[0]?.id);
+  await idleDev.controller.discardRecovery(
+    idleDev.controller.recovery[0]?.id ?? ''
+  );
   expect(idleDev.controller.recovery).toEqual([]);
   expect(idleDev.net.clientOpenCount()).toBe(0);
   idleDev.disconnect();

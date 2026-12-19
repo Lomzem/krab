@@ -58,7 +58,6 @@ export type ActionTargets = {
   undoButton: ClickTarget | null;
   crewButton: ClickTarget | null;
   endTrip: ClickTarget | null;
-  dismissRecovery: ClickTarget | null;
   inWaterRows: ClickTarget[];
   collectedRows: ClickTarget[];
   pastTripRows: ClickTarget[];
@@ -84,7 +83,7 @@ export type ActionTargets = {
   confirmKeep: ClickTarget | null;
   crewReapply: ClickTarget | null;
   crewKeepLatest: ClickTarget | null;
-  crewDismissRecovery: ClickTarget | null;
+  crewDiscardRecovery: ClickTarget | null;
   crewSaveName: ClickTarget | null;
   crewLeaveTrip: ClickTarget | null;
   joinConfirm: ClickTarget | null;
@@ -867,6 +866,7 @@ const collectDialogTargets = (
             win,
             (l) =>
               l === 'End trip' ||
+              l === 'Discard edit' ||
               l === 'Discard changes' ||
               l === 'Leave trip' ||
               l === 'Remove' ||
@@ -881,6 +881,7 @@ const collectDialogTargets = (
             doc,
             win,
             (l) =>
+              l === 'Keep edit' ||
               l === 'Keep editing' ||
               l === 'Keep trip' ||
               l === 'Cancel' ||
@@ -894,8 +895,8 @@ const collectDialogTargets = (
     crewKeepLatest: crewDialog
       ? findTarget(crewDialog, doc, win, (l) => l === 'Keep latest')
       : null,
-    crewDismissRecovery: crewDialog
-      ? findTarget(crewDialog, doc, win, (l) => l === 'Dismiss')
+    crewDiscardRecovery: crewDialog
+      ? findTarget(crewDialog, doc, win, (l) => l === 'Discard')
       : null,
     crewSaveName: crewDialog
       ? findTarget(crewDialog, doc, win, (l) => l === 'Save name')
@@ -1126,9 +1127,6 @@ export const ui = extract((state: State): UiSnapshot => {
       crewButton: makeTarget(doc, win, crew.crewBtn),
       endTrip: main
         ? findTarget(main, doc, win, (l) => l === 'End trip')
-        : null,
-      dismissRecovery: main
-        ? findTarget(main, doc, win, (l) => l === 'Dismiss')
         : null,
       inWaterRows: gearList.inWaterRows,
       collectedRows: gearList.collectedRows,
