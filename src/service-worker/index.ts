@@ -14,12 +14,12 @@ const online = new Set(onlineOnly);
 const hashed = immutable
   .map(({ path }) => `/${path}`)
   .filter((path) => !online.has(path));
-const unhashed = assets
+const optional = assets
   .map(({ path }) => path)
   .filter((path) => !isDeploymentMetadata(path))
   .map((path) => `/${path}`);
-const reusable = new Set(hashed);
-const precached = new Set([...hashed, ...unhashed]);
+const required = new Set(hashed);
+const precached = new Set([...hashed, ...optional]);
 
 const isHtml = (response: Response) =>
   (response.headers.get('content-type') ?? '').startsWith('text/html');
@@ -90,11 +90,14 @@ const fill = (cache: Cache, prior: Cache | null) => {
           )
     );
   const refresh = (path: string) =>
-    download(path, 'no-cache').then((response) => cache.put(path, response));
+    download(path, 'no-cache').then(
+      (response) => cache.put(path, response),
+      () => undefined
+    );
   const one = (path: string) =>
-    reusable.has(path) ? store(path) : refresh(path);
+    required.has(path) ? store(path) : refresh(path);
   return download(SHELL, 'no-cache').then((shell) =>
-    inTurn([...hashed, ...unhashed], one).then(() => cache.put(SHELL, shell))
+    inTurn([...hashed, ...optional], one).then(() => cache.put(SHELL, shell))
   );
 };
 

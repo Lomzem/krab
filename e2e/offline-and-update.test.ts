@@ -158,6 +158,22 @@ test('after one online load Krab opens offline and shows the stored trip on the 
   await expectStoredPot(offline);
 });
 
+test('when a provider mark is unavailable during the first load, Krab still opens offline with the stored trip', async ({
+  context,
+  page
+}) => {
+  const site = openSite(4182);
+  await site.deploy(CURRENT_BUILD, { '/icons/facebook.svg': '/missing' });
+  await page.goto(site.origin);
+  await dropPot(page);
+  await workerReady(page);
+
+  await goOffline(context, site);
+  const offline = await launch(context, site);
+
+  await expectStoredPot(offline);
+});
+
 const hashedFiles = (build: string) =>
   new Set(
     readdirSync(join(build, '_app', 'immutable'), { recursive: true })
