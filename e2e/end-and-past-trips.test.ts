@@ -502,9 +502,16 @@ test('a past trip over two days opens on All, and Last day and Earlier days narr
   await expect(deleteTrip).toBeFocused();
 
   await deleteTrip.click();
+  await expect(ask).toBeVisible();
+  await page.touchscreen.tap(160, 12);
+  await expect(ask).toBeHidden();
+  await expect(deleteTrip).toBeFocused();
+
+  await deleteTrip.click();
   await holdStorage(page);
   await ask.getByRole('button', { name: 'Delete trip' }).click();
   for (const leave of [
+    () => page.touchscreen.tap(160, 12),
     () => ask.getByRole('button', { name: 'Keep trip' }).click({ force: true }),
     () => page.keyboard.press('Escape')
   ]) {

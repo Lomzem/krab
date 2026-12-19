@@ -422,10 +422,7 @@
   icon={target ? targetIcon : undefined}
   subtitle={target ? targetSubtitle : undefined}
   onclose={leave}
-  onbackdrop={() => {
-    if (!dirty && !asking && !askingRemove && !saving && !removingBusy)
-      closeNow();
-  }}
+  swipeToClose={!dirty}
   {returnFocus}
   {notice}
 >

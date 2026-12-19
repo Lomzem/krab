@@ -37,7 +37,7 @@ const springing = (element: Element) =>
 const focusIsInside = (dialog: Locator) =>
   dialog.evaluate((element) => element.contains(document.activeElement));
 
-test('a gear sheet with unsaved changes ignores a backdrop tap and asks before Close, Escape, Back, Show on map, Delete drop or Undo collect discard them', async ({
+test('a gear sheet with unsaved changes asks before a backdrop tap, Close, Escape, Back, Show on map, Delete drop or Undo collect discard them', async ({
   page
 }) => {
   const sheet = page.getByRole('dialog');
@@ -75,21 +75,27 @@ test('a gear sheet with unsaved changes ignores a backdrop tap and asks before C
   await pot1.click();
   await label.fill('red float');
   await tapBackdrop();
-  await settle();
-  await expect(sheet).toBeVisible();
+  await expect(keepEditing).toBeFocused();
+  await keepEditing.click();
   await expect(unsaved).toBeHidden();
+  await expect(label).toBeFocused();
   await expect(label).toHaveValue('red float');
 
+  const savePoint = await pressPoint(page, save);
   await label.focus();
   await page.keyboard.press('Escape');
   await expect(keepEditing).toBeFocused();
   await expectOnlyConfirmation(page, 'Unsaved changes');
   await expectFocusTrapped(page, unsaved);
-  await tapBackdrop();
+  await discard.hover();
+  await page.mouse.down();
+  await page.mouse.move(200, 12);
+  await page.mouse.up();
   await settle();
   await expect(unsaved).toBeVisible();
-  await keepEditing.click();
+  await page.touchscreen.tap(savePoint.x, savePoint.y);
   await expect(unsaved).toBeHidden();
+  await expect(sheet).toBeVisible();
   await expect(label).toBeFocused();
   await expect(label).toHaveValue('red float');
 
@@ -108,6 +114,10 @@ test('a gear sheet with unsaved changes ignores a backdrop tap and asks before C
   await holdStorage(page);
   await save.click();
   await expect(save).toHaveAttribute('aria-disabled', 'true');
+  await tapBackdrop();
+  await settle();
+  await expect(save).toBeVisible();
+  await expect(unsaved).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
   await releaseStorage(page);
