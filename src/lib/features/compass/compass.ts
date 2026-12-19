@@ -82,10 +82,24 @@ export class Compass {
 
   toggle() {
     const { kind } = this.#state;
-    if (kind === 'off' || kind === 'waiting') {
+    if (kind === 'calibrating') {
+      this.#release();
+      this.#attach();
+      if (this.#visible) this.#set(STARTING);
+      return;
+    }
+    if (
+      kind === 'off' ||
+      kind === 'waiting' ||
+      (kind === 'unavailable' && this.#state.reason === 'denied')
+    ) {
       this.#ask();
       return;
     }
+    this.turnOff();
+  }
+
+  turnOff() {
     this.#needs.choice.remember(false);
     this.stop();
   }
@@ -114,7 +128,10 @@ export class Compass {
     this.#needs.choice.remember(true);
     this.#attach();
     const { kind } = this.#state;
-    if (this.#visible && (kind === 'off' || kind === 'waiting')) {
+    if (
+      this.#visible &&
+      (kind === 'off' || kind === 'waiting' || kind === 'unavailable')
+    ) {
       this.#set(STARTING);
     }
   }

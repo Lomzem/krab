@@ -36,12 +36,14 @@ test('finding gear on the Map tab and from the Gear list', async ({
   await page.clock.fastForward(8000);
   await expect(toastOf(page)).toBeHidden();
   await expect(
-    page.getByRole('button', { name: /^Nearest gear: Pot 1\b.*At gear$/ })
+    page.getByRole('button', {
+      name: /^Nearest gear: Pot 1\b.*Within accuracy$/
+    })
   ).toBeVisible();
   const credits = map.getByRole('button', { name: 'Map credits' });
   await expect(credits).toBeVisible();
   log(
-    'Map shows Pot 1 and my position; after 5 seconds the credits fold to Map credits; the nearest readout shows At gear'
+    'Map shows Pot 1 and my position; after 5 seconds the credits fold to Map credits; the nearest readout shows Within accuracy'
   );
   await capture('01-map');
 

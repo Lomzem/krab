@@ -8,7 +8,8 @@ const MOTION_OFF = 'Motion access off';
 const motionAccess = (page: Page, access: 'denied' | 'granted') =>
   page.addInitScript((answer) => {
     Object.defineProperty(DeviceOrientationEvent, 'requestPermission', {
-      value: () => Promise.resolve(answer)
+      value: () =>
+        Promise.resolve(Reflect.get(window, 'motionAnswer') ?? answer)
     });
     for (const field of ['webkitCompassHeading', 'webkitCompassAccuracy'])
       Object.defineProperty(DeviceOrientationEvent.prototype, field, {
@@ -63,30 +64,91 @@ const gapBetween = (a: Box, b: Box) =>
     Math.max(0, a.y - (b.y + b.height), b.y - (a.y + a.height))
   );
 
-test('tapping Turn on compass in the gear sheet shows No compass when motion access is denied', async ({
+const moveNorth = {
+  ...MADE_UP_SEA,
+  latitude: MADE_UP_SEA.latitude + 0.0003,
+  accuracy: 8
+};
+
+const setMotionAnswer = (page: Page, answer: 'granted' | 'denied') =>
+  page.evaluate((next) => {
+    Object.assign(window, { motionAnswer: next });
+  }, answer);
+
+test('the sheet explains denied motion access and retries in one tap', async ({
   page,
   context
 }) => {
   const { map } = await openMap(page, 320, 568);
   await map.getByRole('button', { name: /^Pot 1,/ }).tap();
-  await context.setGeolocation({
-    ...MADE_UP_SEA,
-    latitude: MADE_UP_SEA.latitude + 0.00008,
-    accuracy: 8
-  });
+  await context.setGeolocation(moveNorth);
   const sheet = page.getByRole('dialog');
-  const compass = sheet.getByRole('button', {
-    name: '29 ft S Turn on compass',
-    exact: true
-  });
-  await expect(compass).toHaveAccessibleDescription(
-    'Compass off, 29 feet south'
-  );
-  await compass.getByText('Turn on compass', { exact: true }).tap();
+  const compass = sheet.getByRole('button', { name: /^110 ft S / });
+  await expect(compass).toHaveAccessibleDescription(/North up.*110 feet south/);
+  await expect(compass).toHaveAccessibleName(/Turn on compass/);
+  await compass.tap();
+  await expect(sheet.getByText('Allow motion in Settings')).toBeVisible();
+  await expect(compass).toHaveAccessibleName(/North up.*Retry/);
+  await setMotionAnswer(page, 'granted');
+  await compass.tap();
+  await expect(compass).toHaveAccessibleName(/North up.*Starting/);
+});
+
+test('overlapping fixes on opposite sides keep distance without a bearing', async ({
+  page
+}) => {
+  await page.clock.install();
+  const { map } = await openMap(page, 320, 568, 'granted');
+  await page.mouse.move(0, 0);
+  await page.clock.fastForward(8500);
+  await expect(toastOf(page)).toBeHidden();
+  const pin = map.getByRole('button', { name: /^Pot 1,/ });
+  for (const offset of [0.000072, -0.000072]) {
+    await deliverFix(page, {
+      ...MADE_UP_SEA,
+      latitude: MADE_UP_SEA.latitude + offset,
+      accuracy: 8
+    });
+    await expect(pin).toHaveAccessibleName(/^Pot 1, 26 feet.*Within accuracy,/);
+    await expect(
+      page.getByRole('button', { name: /^Nearest gear: Pot 1/ })
+    ).toHaveAccessibleName(/26 feet,? Within accuracy$/);
+  }
+  await pin.tap();
+  const sheet = page.getByRole('dialog');
   await expect(
-    sheet.getByRole('button', { name: '29 ft S No compass', exact: true })
-  ).toHaveAccessibleDescription('29 feet south');
-  await expect(sheet.getByText('No compass', { exact: true })).toBeVisible();
+    sheet.getByText('Within accuracy', { exact: true })
+  ).toBeVisible();
+  await expect(sheet.getByRole('button', { name: /compass/i })).toHaveCount(0);
+  await deliverFix(page, moveNorth);
+  await expect(sheet.getByRole('button', { name: /110 ft S/ })).toBeVisible();
+});
+
+test('without a compass the sheet labels north up and respects reduced motion', async ({
+  page,
+  context
+}) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(DeviceOrientationEvent, 'requestPermission');
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await positionReady(page);
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await page.getByRole('button', { name: /^Pot 1,/ }).tap();
+  await context.setGeolocation(moveNorth);
+  const sheet = page.getByRole('dialog');
+  await expect(sheet.getByText('110 ft')).toBeVisible();
+  const arrow = sheet.locator('span[style*="rotate("]');
+  await expect(arrow).toHaveCSS('transition-duration', '0s');
+  await expect(sheet.getByText('North up', { exact: true })).toBeVisible();
+  await expect(
+    sheet.getByRole('img', { name: 'North up, 110 feet south' })
+  ).toBeVisible();
+  await expect(
+    sheet.getByRole('button', { name: /compass|110 ft/i })
+  ).toHaveCount(0);
 });
 
 test('the focused gear direction returns to North up during sensor silence and recovers without a tap', async ({
@@ -95,36 +157,46 @@ test('the focused gear direction returns to North up during sensor silence and r
   await page.clock.install({ time: new Date('2026-06-01T10:00:00Z') });
   const { map } = await openMap(page, 320, 568, 'granted');
   await map.getByRole('button', { name: /^Pot 1,/ }).tap();
-  await deliverFix(page, {
-    ...MADE_UP_SEA,
-    latitude: MADE_UP_SEA.latitude + 0.00008
-  });
+  await deliverFix(page, moveNorth);
   const compass = page
     .getByRole('dialog')
-    .getByRole('button', { name: /^29 ft S / });
-  await expect(compass).toHaveAccessibleName('29 ft S Turn on compass');
+    .getByRole('button', { name: /^110 ft S / });
+  await expect(compass).toHaveAccessibleName(
+    '110 ft S North up · Turn on compass'
+  );
   await compass.press('Enter');
-  await expect(compass).toHaveAccessibleName('29 ft S Starting');
+  await expect(compass).toHaveAccessibleName('110 ft S North up · Starting');
   await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
-  const orient = (heading: number) =>
-    page.evaluate((deg) => {
-      window.dispatchEvent(
-        Object.assign(new Event('deviceorientation'), {
-          webkitCompassHeading: deg,
-          webkitCompassAccuracy: 5
-        })
-      );
-    }, heading);
+  const orient = (heading: number, accuracy = 5) =>
+    page.evaluate(
+      ([deg, error]) => {
+        window.dispatchEvent(
+          Object.assign(new Event('deviceorientation'), {
+            webkitCompassHeading: deg,
+            webkitCompassAccuracy: error
+          })
+        );
+      },
+      [heading, accuracy]
+    );
   await orient(90);
-  await expect(compass).toHaveAccessibleDescription(/^29 feet south, gear /);
+  await expect(compass).toHaveAccessibleDescription(/^110 feet south, gear /);
+  await expect(compass).toHaveAttribute('aria-pressed', 'true');
+  await orient(90, 50);
+  await expect(page.getByText('Trace a figure eight')).toBeVisible();
+  await expect(compass).toHaveAccessibleName(/North up.*Retry/);
+  await compass.press('Enter');
+  await expect(compass).toHaveAccessibleName(/North up.*Starting/);
+  await orient(90);
+  await expect(compass).toHaveAccessibleDescription(/^110 feet south, gear /);
   const before = await boxOf(compass);
   await page.clock.fastForward(5000);
-  await expect(compass).toHaveAccessibleName('29 ft S North up · Retry');
-  await expect(compass).toHaveAccessibleDescription('29 feet south');
+  await expect(compass).toHaveAccessibleName('110 ft S North up · Retry');
+  await expect(compass).toHaveAccessibleDescription('North up, 110 feet south');
   await expect(compass).toBeFocused();
   expect(await boxOf(compass)).toEqual(before);
   await orient(270);
-  await expect(compass).toHaveAccessibleDescription(/^29 feet south, gear /);
+  await expect(compass).toHaveAccessibleDescription(/^110 feet south, gear /);
   await expect(compass).toBeFocused();
 });
 
@@ -212,8 +284,9 @@ for (const [width, height] of [
     await expect(note).toBeVisible();
     expect(await told()).toEqual([MOTION_OFF]);
 
+    await setMotionAnswer(page, 'granted');
     await compass.click();
-    await expect(compass).toHaveAccessibleDescription('Compass off');
+    await expect(compass).toHaveAttribute('aria-pressed', 'true');
     await expect(note).toHaveCount(0);
     expect(await boxes()).toEqual(before);
   });
@@ -232,8 +305,12 @@ for (const [width, height] of [
     await compass.click();
     await expect(note).toBeVisible();
     const spot = await boxOf(note);
+    await setMotionAnswer(page, 'granted');
     await compass.click();
     await expect(note).toHaveCount(0);
+    await compass.click();
+    await expect(compass).toHaveAccessibleDescription('Compass off');
+    await setMotionAnswer(page, 'denied');
 
     const from = centreOf(await boxOf(pot));
     const to = centreOf(spot);

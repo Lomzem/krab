@@ -61,7 +61,7 @@
     courseDeg: number | null;
     compass: CompassState;
     compassShown: boolean;
-    oncompass: () => void;
+    oncompass: (on: boolean) => void;
     camera?: Camera | null;
     filter?: MapFilter;
     show: string | null;
@@ -136,12 +136,10 @@
       .join(', ')
   );
 
-  const compassOn = $derived(
-    compass.kind !== 'off' && compass.kind !== 'unavailable'
-  );
   const motionDenied = $derived(
     compass.kind === 'unavailable' && compass.reason === 'denied'
   );
+  const compassOn = $derived(compass.kind !== 'off' && !motionDenied);
   const compassState = $derived.by(() => {
     if (compass.kind !== 'unavailable') return COMPASS_STATES[compass.kind];
     return compass.reason === 'denied'
@@ -199,8 +197,11 @@
     present([
       row.day?.text,
       row.direction &&
-        (row.direction.atGear
-          ? 'At gear'
+        (row.direction.bearingDeg === null
+          ? present([
+              row.direction.distanceSpoken,
+              row.direction.proximity
+            ]).join(', ')
           : `${row.direction.distanceSpoken} ${row.direction.point}`),
       `in the water for ${row.timeInWater.spoken}`,
       row.rough && `rough position, within about ${row.rough.spoken}`
@@ -210,8 +211,10 @@
     present([
       row.day?.text,
       row.direction &&
-        (row.direction.atGear
-          ? 'At gear'
+        (row.direction.bearingDeg === null
+          ? present([row.direction.distance, row.direction.proximity]).join(
+              ', '
+            )
           : `${row.direction.distance} ${row.direction.pointShort}`),
       `${row.timeInWater.short} in the water`,
       row.rough && `rough, within ${row.rough.short}`
@@ -365,12 +368,7 @@
       class="{CAPSULE_BUTTON} aria-pressed:bg-accent aria-pressed:text-accent-foreground"
       aria-label="Compass"
       aria-describedby="compass-state"
-      bind:pressed={
-        () => compassOn,
-        () => {
-          oncompass();
-        }
-      }
+      bind:pressed={() => compassOn, oncompass}
     >
       <Icon name={compass.kind === 'unavailable' ? 'compass-off' : 'compass'} />
     </Toggle>

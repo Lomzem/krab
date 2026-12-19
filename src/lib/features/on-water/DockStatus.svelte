@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Proximity from './Proximity.svelte';
   import { Button } from '@ui-sdk/svelte/button';
   import { arrowDeg, BearingArrow } from '#lib/features/compass/index.js';
   import type { CompassState } from '#lib/features/compass/index.js';
@@ -141,11 +142,9 @@
         </span>
       {/if}
     </span>
-    {#if direction?.atGear}
-      <span
-        class="flex-none text-title font-semibold whitespace-nowrap text-primary-ink"
-        ><span class="sr-only">, </span>At gear</span
-      >
+    {#if direction?.bearingDeg === null}
+      <span class="sr-only">, </span>
+      <Proximity {direction} />
     {:else if direction}
       <span class="flex flex-wrap items-center gap-1.5">
         <span
@@ -154,7 +153,10 @@
             >{direction.distance} {direction.pointShort}</span
           ><span class="sr-only"
             >, {direction.distanceSpoken} {direction.point}</span
-          ></span
+          >{#if compass.kind !== 'usable'}<span
+              class="block text-right text-xs font-medium text-muted-foreground"
+              >North up</span
+            >{/if}</span
         >
         <span class="size-5.5 flex-none text-foreground @max-[7rem]:hidden">
           <BearingArrow degrees={arrowDeg(direction.bearingDeg, compass)} />

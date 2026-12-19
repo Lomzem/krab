@@ -16,19 +16,20 @@ import type { Drop, Gear, Position, Trip } from './types';
 
 const ROUGH_ACCURACY_M = 50;
 
+type Origin = LatLon & { accuracyM?: number };
+
 export type Direction =
   | {
       feet: number;
-      atGear: true;
+      proximity: 'At gear' | 'Within accuracy';
       bearingDeg: null;
-      distance: null;
-      distanceSpoken: null;
+      distance: string | null;
+      distanceSpoken: string | null;
       point: null;
       pointShort: null;
     }
   | {
       feet: number;
-      atGear: false;
       bearingDeg: number;
       distance: string;
       distanceSpoken: string;
@@ -151,26 +152,29 @@ export const roughness = (position: Position | null): SpokenText | null =>
 export const timeInWater = (drop: Drop, at: number) =>
   durationText((soakEndedAt(drop) ?? at) - drop.placedAt);
 
-const directionTo = (from: LatLon | null, drop: Drop): Direction | null => {
+const directionTo = (from: Origin | null, drop: Drop): Direction | null => {
   if (!from || !drop.position) return null;
   const feet = distanceFt(from, drop.position);
-  if (Math.round(feet) === 0) {
+  const accuracy = metresToFeet(
+    (from.accuracyM ?? 0) + drop.position.accuracyM
+  );
+  const uncertain = accuracy > 0 && feet <= accuracy;
+  const text = Math.round(feet) === 0 ? null : distanceText(feet);
+  if (uncertain || !text) {
     return {
       feet,
-      atGear: true,
+      proximity: uncertain ? 'Within accuracy' : 'At gear',
       bearingDeg: null,
-      distance: null,
-      distanceSpoken: null,
+      distance: text?.short ?? null,
+      distanceSpoken: text?.spoken ?? null,
       point: null,
       pointShort: null
     };
   }
   const bearing = bearingDeg(from, drop.position);
-  const text = distanceText(feet);
   const [point, pointShort] = compassPoint(bearing);
   return {
     feet,
-    atGear: false,
     bearingDeg: bearing,
     distance: text.short,
     distanceSpoken: text.spoken,
@@ -276,7 +280,7 @@ const standingOf = (trip: Trip): Standing => {
 
 export const activeGear = (
   trip: Trip,
-  from: LatLon | null,
+  from: Origin | null,
   at: number,
   days: DaySelection
 ): ActiveGear => {

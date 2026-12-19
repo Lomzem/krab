@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Proximity from './Proximity.svelte';
   import {
     CompassArrow,
     type CompassState
@@ -7,21 +8,24 @@
 
   let {
     direction,
+    supported,
     compass,
     ontoggle
   }: {
     direction: Direction;
+    supported: boolean;
     compass: CompassState;
     ontoggle: () => void;
   } = $props();
 </script>
 
-{#if direction.atGear}
-  <p class="text-title font-semibold whitespace-nowrap">At gear</p>
+{#if direction.bearingDeg === null}
+  <Proximity {direction} />
 {:else}
   <CompassArrow
     bearingDeg={direction.bearingDeg}
     directionSpoken={`${direction.distanceSpoken} ${direction.point}`}
+    {supported}
     {compass}
     {ontoggle}
   >

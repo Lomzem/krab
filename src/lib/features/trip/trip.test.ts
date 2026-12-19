@@ -214,13 +214,13 @@ const dropAt = async (
   book: TripBook,
   state: Harness['state'],
   kind: 'pot' | 'net',
-  offset: { north: number; east: number } | null
+  offset: { north: number; east: number; accuracyM?: number } | null
 ) => {
   state.denied = offset === null;
   state.fix = offset && {
     lat: SEA.lat + offset.north,
     lon: SEA.lon + offset.east,
-    accuracyM: 5,
+    accuracyM: offset.accuracyM ?? 5,
     at: state.now
   };
   return place(book, kind);
@@ -967,25 +967,59 @@ it('sorts by great-circle distance with bearing, compass point and distance text
   expect(rows[2]?.direction?.feet).toBeCloseTo(392.9, 1);
 });
 
-it('marks gear under 0.5 ft away as at gear with no bearing', async () => {
+it('with no reported uncertainty, marks gear under 0.5 ft away as at gear with no bearing', async () => {
   const { state, open } = harness();
   const book = await open();
-  await dropAt(book, state, 'pot', { north: 0, east: 0 });
-  await dropAt(book, state, 'pot', { north: 0.000001, east: 0 });
-  const last = await dropAt(book, state, 'net', { north: 0.000002, east: 0 });
+  await dropAt(book, state, 'pot', { north: 0, east: 0, accuracyM: 0 });
+  await dropAt(book, state, 'pot', { north: 0.000001, east: 0, accuracyM: 0 });
+  const last = await dropAt(book, state, 'net', {
+    north: 0.000002,
+    east: 0,
+    accuracyM: 0
+  });
 
   const rows = activeGear(last.trip, SEA, state.now, 'all').inWater;
 
-  expect(rows[0]?.direction).toMatchObject({ atGear: true, bearingDeg: null });
-  expect(rows[1]?.direction).toMatchObject({ atGear: true, bearingDeg: null });
+  expect(rows[0]?.direction).toMatchObject({
+    proximity: 'At gear',
+    bearingDeg: null
+  });
+  expect(rows[1]?.direction).toMatchObject({
+    proximity: 'At gear',
+    bearingDeg: null
+  });
   expect(rows[1]?.direction?.feet).toBeLessThan(0.5);
   expect(rows[2]?.direction?.feet).toBeGreaterThanOrEqual(0.5);
   expect(rows[2]?.direction).toMatchObject({
-    atGear: false,
+    distanceSpoken: '1 foot',
     distance: '1 ft',
     point: 'north'
   });
   expect(rows[2]?.direction?.bearingDeg).toBeCloseTo(0, 3);
+});
+
+it('withholds bearings while the two position accuracy circles overlap', async () => {
+  const { open } = harness();
+  const book = await open();
+  const { trip } = await place(book, 'pot');
+  const at = (lat: number, accuracyM: number) =>
+    activeGear(trip, { ...SEA, lat, accuracyM }, T0, 'all').nearest?.direction;
+
+  expect(at(0, 8)).toMatchObject({
+    proximity: 'Within accuracy',
+    bearingDeg: null
+  });
+  for (const lat of [-0.000072, 0.000072]) {
+    expect(at(lat, 4)).toMatchObject({
+      proximity: 'Within accuracy',
+      distance: '26 ft',
+      distanceSpoken: '26 feet',
+      bearingDeg: null,
+      point: null,
+      pointShort: null
+    });
+  }
+  expect(at(0.000072, 2)).toMatchObject({ distance: '26 ft', point: 'south' });
 });
 
 it('finds the nearest gear in the water with a position, skipping a closer collected drop even once its gear is dropped again, or none without my position', async () => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Proximity from './Proximity.svelte';
   import { Button } from '@ui-sdk/svelte/button';
   import { tick, untrack } from 'svelte';
   import type { Attachment } from 'svelte/attachments';
@@ -681,9 +682,8 @@
     {/snippet}
     {#snippet trailing()}
       {#if row.direction}
-        {#if row.direction.atGear}
-          <span class="text-control font-semibold text-foreground">At gear</span
-          >
+        {#if row.direction.bearingDeg === null}
+          <Proximity direction={row.direction} />
         {:else}
           <span
             class="flex flex-wrap items-center justify-end gap-1 text-foreground"
@@ -696,11 +696,13 @@
                 >{row.direction.distance}</strong
               >
               <span class="font-semibold text-muted-foreground"
-                >{row.direction.pointShort}</span
+                >{row.direction.pointShort}{#if compass.kind !== 'usable'}
+                  · North up{/if}</span
               >
             </span>
             <span class="sr-only"
-              >{row.direction.distanceSpoken} {row.direction.point}</span
+              >{row.direction.distanceSpoken}
+              {row.direction.point}{#if compass.kind !== 'usable'}, North up{/if}</span
             >
           </span>
         {/if}
