@@ -1690,17 +1690,7 @@
     accountButton?.isConnected ? accountButton : restingFocus()}
 >
   {#snippet children(AccountSheet, props)}
-    <AccountSheet
-      {...props}
-      {offline}
-      {cloud}
-      {shared}
-      onshare={requestShareTrip}
-      onjoin={requestJoinTrip}
-      oncrew={() => {
-        crewOpen = true;
-      }}
-    />
+    <AccountSheet {...props} {offline} {cloud} {shared} />
   {/snippet}
 </LazySheet>
 

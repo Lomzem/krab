@@ -2,7 +2,7 @@ import { dev } from '$app/env';
 
 const WORKER = '/service-worker.js';
 
-type Status = 'preparing' | 'ready' | 'failed' | null;
+type Status = 'ready' | 'failed' | null;
 
 const activated = (worker: ServiceWorker) =>
   new Promise<void>((resolve) => {
@@ -47,11 +47,11 @@ const install = async (): Promise<Status> => {
 };
 
 export class OfflineAccess {
-  status = $state<Status>(null);
+  status = $state<Status | 'retrying' | 'repaired'>(null);
+  #pending: Promise<Status> | null = null;
 
   start(onFailure: () => void) {
     if (dev || !('serviceWorker' in navigator)) return;
-    this.status = 'preparing';
     const begin = () => {
       void install()
         .catch(() => 'failed' as const)
@@ -68,12 +68,18 @@ export class OfflineAccess {
   }
 
   async refresh(retry = false) {
-    if (!this.status || this.status === 'preparing') return;
-    this.status = 'preparing';
+    if (!this.status || this.status === 'retrying') return;
+    if (!retry && this.#pending) return;
+    if (retry) this.status = 'retrying';
+    else if (this.status === 'repaired') this.status = 'ready';
     const result =
       retry && !navigator.serviceWorker.controller
         ? install()
         : checkController(retry);
-    this.status = await result.catch(() => 'failed' as const);
+    this.#pending = result;
+    const status = await result.catch(() => 'failed' as const);
+    if (this.#pending !== result) return;
+    this.#pending = null;
+    this.status = retry && status === 'ready' ? 'repaired' : status;
   }
 }
