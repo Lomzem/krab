@@ -683,7 +683,9 @@ test('gates all three sign-in triggers for active guests, cleanly displaces on s
   await acct.getByLabel('6-digit code').fill(ACCOUNT_A.code ?? '222222');
   await acct.getByRole('button', { name: 'Verify' }).click();
   await expect(acct).toContainText(ACCOUNT_A.email);
-  await expect(acct.getByRole('status')).toHaveText('Backed up');
+  await expect(acct.getByRole('status', { name: 'Trip backup' })).toHaveText(
+    'Backed up'
+  );
   relay.setCatchUpBlocked(hostSessionId, false);
   await closeSheet(acct);
 

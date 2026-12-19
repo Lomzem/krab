@@ -357,8 +357,16 @@
       <div
         class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border pt-4"
       >
-        <dt class="text-base text-muted-foreground">Trip backup</dt>
-        <dd class="text-base font-semibold" role="status">{backupText}</dd>
+        <dt id="trip-backup" class="text-base text-muted-foreground">
+          Trip backup
+        </dt>
+        <dd
+          class="text-base font-semibold"
+          role="status"
+          aria-labelledby="trip-backup"
+        >
+          {backupText}
+        </dd>
       </div>
     </dl>
     {#if cloud.sharedConfigured}
@@ -500,7 +508,9 @@
       {/if}
       {#if sessionConflict || (!destination && !cloud.expired)}
         {#if problem === 'no-session'}
-          <p role="status" class="text-center">No session found</p>
+          <p role="status" aria-label="Session check" class="text-center">
+            No session found
+          </p>
         {/if}
         <Button
           id={CHECK_ID}
@@ -532,7 +542,11 @@
     <div
       class="mx-auto mt-4 flex max-w-md flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
     >
-      <p role="status" class="text-base text-muted-foreground">
+      <p
+        role="status"
+        aria-label="Offline access"
+        class="text-base text-muted-foreground"
+      >
         {#if offline.status === 'ready'}
           Krab opens offline
         {:else if offline.status === 'failed'}
