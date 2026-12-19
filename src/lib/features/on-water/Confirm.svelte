@@ -101,6 +101,9 @@
 <AlertDialog
   {open}
   container={sheetAnchor?.ownerDocument.body}
+  onDismissAttempt={({ reason }) => {
+    if (reason === 'outside-press') keepUnlessBusy();
+  }}
   onOpenChange={(next, details) => {
     if (next) return;
     details.cancel();

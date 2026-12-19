@@ -271,7 +271,15 @@ test('Undo restores the prepared drop unless replaced, Discard changes keeps the
   await nextDrop(page).click();
   await expect(sheet.getByLabel('Label')).toHaveValue('blue float');
 
-  await sheet.getByLabel('Label').fill('green float');
+  const label = sheet.getByLabel('Label');
+  await label.fill('green float');
+  await page.touchscreen.tap(160, 12);
+  const unsaved = page.getByRole('alertdialog', { name: 'Unsaved changes' });
+  const keep = unsaved.getByRole('button', { name: 'Keep editing' });
+  await expect(keep).toBeFocused();
+  await keep.click();
+  await expect(label).toBeFocused();
+  await expect(label).toHaveValue('green float');
   await page.keyboard.press('Escape');
   await page
     .getByRole('alertdialog')

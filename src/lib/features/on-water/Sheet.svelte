@@ -15,8 +15,6 @@
   import { openModal } from './modal.svelte';
   import type { Notice } from './on-water.svelte';
 
-  type Dismissal = 'outside-press' | 'swipe';
-
   let {
     open,
     icon,
@@ -24,7 +22,8 @@
     subtitle,
     banner,
     onclose,
-    onbackdrop,
+    closeOnOutsidePress = true,
+    swipeToClose = true,
     returnFocus,
     notice = null,
     noticeInContent = false,
@@ -38,7 +37,8 @@
     subtitle?: Snippet;
     banner?: Snippet;
     onclose: () => void;
-    onbackdrop?: () => void;
+    closeOnOutsidePress?: boolean;
+    swipeToClose?: boolean;
     returnFocus: (() => HTMLElement | null | undefined) | 'none';
     notice?: Notice | null;
     noticeInContent?: boolean;
@@ -54,9 +54,6 @@
 
   let openedAt = $state(0);
   const said = $derived(notice && notice.key > openedAt ? notice.text : '');
-
-  const backdropped = (reason: string): reason is Dismissal =>
-    reason === 'outside-press' || reason === 'swipe';
 
   const presses = doublePressGuard();
 
@@ -79,18 +76,34 @@
     };
   });
 
+  const keepFocusOnBackdropPress = (event: MouseEvent) => {
+    if (
+      open &&
+      event.target instanceof Element &&
+      event.target.matches('[data-slot="drawer-viewport"]')
+    )
+      event.preventDefault();
+  };
+
   const changeOpen = (
     next: boolean,
     details: DialogOpenChangeDetails<DrawerOpenChangeReason>
   ) => {
     if (next) return;
     details.cancel();
-    if (backdropped(details.reason)) (onbackdrop ?? onclose)();
-    else onclose();
+    if (details.reason === 'swipe' && !swipeToClose) return;
+    onclose();
   };
 </script>
 
-<Drawer {open} physics={{ response: 0.12 }} onOpenChange={changeOpen}>
+<svelte:window onmousedown={keepFocusOnBackdropPress} />
+
+<Drawer
+  {open}
+  {closeOnOutsidePress}
+  physics={{ response: 0.12 }}
+  onOpenChange={changeOpen}
+>
   <DrawerBackdrop class="fixed inset-0 bg-overlay" />
   <DrawerContent
     aria-describedby={describedBy}
