@@ -13,9 +13,8 @@
   import { untrack, type Snippet } from 'svelte';
   import { doublePressGuard } from './double-press';
   import { openModal } from './modal.svelte';
+  import ModalNotice from './ModalNotice.svelte';
   import type { Notice } from './on-water.svelte';
-
-  type Dismissal = 'outside-press' | 'swipe';
 
   let {
     open,
@@ -24,7 +23,8 @@
     subtitle,
     banner,
     onclose,
-    onbackdrop,
+    closeOnOutsidePress = true,
+    swipeToClose = true,
     returnFocus,
     notice = null,
     noticeInContent = false,
@@ -38,7 +38,8 @@
     subtitle?: Snippet;
     banner?: Snippet;
     onclose: () => void;
-    onbackdrop?: () => void;
+    closeOnOutsidePress?: boolean;
+    swipeToClose?: boolean;
     returnFocus: (() => HTMLElement | null | undefined) | 'none';
     notice?: Notice | null;
     noticeInContent?: boolean;
@@ -53,10 +54,6 @@
   });
 
   let openedAt = $state(0);
-  const said = $derived(notice && notice.key > openedAt ? notice.text : '');
-
-  const backdropped = (reason: string): reason is Dismissal =>
-    reason === 'outside-press' || reason === 'swipe';
 
   const presses = doublePressGuard();
 
@@ -79,18 +76,34 @@
     };
   });
 
+  const keepFocusOnBackdropPress = (event: MouseEvent) => {
+    if (
+      open &&
+      event.target instanceof Element &&
+      event.target.matches('[data-slot="drawer-viewport"]')
+    )
+      event.preventDefault();
+  };
+
   const changeOpen = (
     next: boolean,
     details: DialogOpenChangeDetails<DrawerOpenChangeReason>
   ) => {
     if (next) return;
     details.cancel();
-    if (backdropped(details.reason)) (onbackdrop ?? onclose)();
-    else onclose();
+    if (details.reason === 'swipe' && !swipeToClose) return;
+    onclose();
   };
 </script>
 
-<Drawer {open} physics={{ response: 0.12 }} onOpenChange={changeOpen}>
+<svelte:window onmousedown={keepFocusOnBackdropPress} />
+
+<Drawer
+  {open}
+  {closeOnOutsidePress}
+  physics={{ response: 0.12 }}
+  onOpenChange={changeOpen}
+>
   <DrawerBackdrop class="fixed inset-0 bg-overlay" />
   <DrawerContent
     aria-describedby={describedBy}
@@ -131,14 +144,7 @@
       </div>
     </div>
     {@render banner?.()}
-    <p
-      role={said ? 'status' : undefined}
-      class={noticeInContent || !said
-        ? 'sr-only'
-        : 'pointer-events-none fixed top-2 right-4 left-4 z-30 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-control bg-inverse px-3 py-1.5 text-base leading-snug font-medium text-inverse-foreground shadow-sm'}
-    >
-      {said}
-    </p>
+    <ModalNotice {notice} {openedAt} inContent={noticeInContent} />
     {#if footer}
       <div
         class="flex flex-none flex-wrap gap-2 border-t border-border px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"

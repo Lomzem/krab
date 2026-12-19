@@ -18,14 +18,13 @@
     gearCodeKey,
     type ActiveGear,
     type CollectedRow,
-    type Kind,
     type GearRow
   } from '#lib/features/trip/index.js';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import Confirm from './Confirm.svelte';
   import { crewAlertOf, PROBLEM } from './controls';
   import { compareGearRows } from './gear-order';
-  import GearForm from './GearForm.svelte';
+  import AddGearSheet from './AddGearSheet.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import DayMarker from './DayMarker.svelte';
   import { modalOpen } from './modal.svelte';
@@ -41,6 +40,7 @@
   let {
     gear,
     tripId,
+    draftOwner,
     board,
     compass,
     onopen,
@@ -71,6 +71,7 @@
   }: {
     gear: ActiveGear | null;
     tripId: string | null;
+    draftOwner: string | null;
     board: GearBoard;
     compass: CompassState;
     onopen: (dropId: string, opener: HTMLElement) => void;
@@ -350,7 +351,7 @@
   });
 
   $effect(() => {
-    const uiKey = `${filter}|${search ?? ''}|${String(adding)}|${String(collectedExpanded)}|${String(collectedCut)}`;
+    const uiKey = `${filter}|${search ?? ''}|${String(collectedExpanded)}|${String(collectedCut)}`;
     if (!uiKey) return;
     untrack(() => {
       scrollAnchor = panel ? captureScrollAnchor(panel) : null;
@@ -384,16 +385,18 @@
   );
   const available = $derived(liveBoard.available.length - ready);
   const empty = $derived(!liveBoard.configured && !liveGear);
-  let adding = $state(false);
-  let names = $state('');
-  let multiple = $state(false);
-  let kind = $state<Kind>('pot');
+  const draftContext = $derived([draftOwner, sharedActive, tripId]);
+  let addGear = $state<ReturnType<typeof AddGearSheet>>();
+  const showEnd = $derived(liveGear && (!sharedActive || isHost));
+  const tripActions = $derived(sharedActive || canShare || canJoin);
+  const tripSuffix = $derived(
+    canShare && canJoin && showEnd ? '@max-[21rem]:sr-only' : ''
+  );
   let removing = $state.raw<BoardSlot | null>(null);
   let removeFailed = $state(false);
   let opener: HTMLElement | null = null;
   let filter = $state<BoardSlot['state'] | 'all'>('all');
   let search = $state<string | null>(null);
-  const addLabel = $derived(names ? 'Resume draft' : 'Add gear');
   const filters = $derived([
     {
       value: 'all',
@@ -438,16 +441,7 @@
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
-  const shownInWater = (matchesRow: (row: GearRow) => boolean) =>
-    extras.some(matchesRow) ||
-    slots.some((slot) => slot.state === 'in-water' && matchesRow(slot.row));
-  const hasPositions = $derived(
-    shownInWater((row) => Boolean(row.drop.position))
-  );
-  const northUp = $derived(compass.kind !== 'usable');
-  const showNorthUp = $derived(
-    northUp && shownInWater((row) => row.direction?.bearingDeg != null)
-  );
+  const northUpSuffix = $derived(compass.kind === 'usable' ? '' : ', North up');
   const COLLECTED_SHOWN = 20;
   let openHistory = $state<{ tripId: string | null; showAll: boolean } | null>(
     null
@@ -514,14 +508,12 @@
     const viewport = window.visualViewport;
     if (!viewport) return;
     const place = () => {
-      const field = panel.querySelector('input:focus, textarea:focus');
+      const field = panel.querySelector('input:focus');
       const main = panel.closest('main');
       const bottom = viewport.offsetTop + viewport.height;
       panel.style.paddingBottom = `max(2rem, ${String(innerHeight - bottom)}px)`;
       if (!main || !field) return;
-      const submit =
-        field.closest('form')?.querySelector('[type="submit"]') ?? field;
-      const delta = submit.getBoundingClientRect().bottom + 8 - bottom;
+      const delta = field.getBoundingClientRect().bottom + 8 - bottom;
       if (delta > 0) main.scrollTop += delta;
     };
     viewport.addEventListener('resize', place);
@@ -530,30 +522,16 @@
     };
   };
 
-  const focusField = async (id: string, select = true) => {
+  const focusSearch = async () => {
     await tick();
-    const field = document.getElementById(id);
-    field?.closest('form')?.scrollIntoView({ block: 'nearest' });
+    const field = document.getElementById('gear-search');
     field?.focus();
-    if (select && field instanceof HTMLInputElement) field.select();
+    if (field instanceof HTMLInputElement) field.select();
   };
 
-  const finishAdd = async (code?: string) => {
-    adding = false;
-    if (code) {
-      names = '';
-      multiple = false;
-      search = null;
-      filter = 'all';
-    }
-    await tick();
-    if (code) {
-      const target = document.querySelector<HTMLElement>(
-        `[data-roster-code="${CSS.escape(code)}"]`
-      );
-      target?.closest('li')?.scrollIntoView({ block: 'nearest' });
-      target?.focus();
-    } else document.getElementById('add-gear')?.focus();
+  const finishAdd = () => {
+    search = null;
+    filter = 'all';
   };
 
   const showMoreCollected = async () => {
@@ -747,7 +725,7 @@
             </span>
             <span class="sr-only"
               >{row.direction.distanceSpoken}
-              {row.direction.point}{#if northUp}, North up{/if}</span
+              {row.direction.point}{northUpSuffix}</span
             >
           </span>
         {/if}
@@ -825,20 +803,8 @@
     {@attach fitKeyboard}
     {@attach watchPointerHold}
     {@attach watchScrollAnchor}
-    class="@container mx-auto w-full max-w-2xl px-3 pb-8 sm:px-5 {hasPositions
-      ? ''
-      : 'pt-3 sm:pt-6'}"
+    class="@container mx-auto w-full max-w-2xl px-3 pt-3 pb-8 sm:px-5 sm:pt-6"
   >
-    {#if hasPositions}
-      <div class="north-up flex justify-end" aria-hidden="true">
-        <span
-          class:invisible={!showNorthUp}
-          class="fixed top-[env(safe-area-inset-top,0px)] py-0.5 text-sm font-semibold text-muted-foreground"
-        >
-          North up
-        </span>
-      </div>
-    {/if}
     <header class="flex flex-wrap items-center justify-between gap-2">
       <h1
         bind:this={heading}
@@ -847,46 +813,45 @@
       >
         Gear
       </h1>
-      {#if !empty}
-        <div class="ml-auto flex flex-wrap gap-1">
-          {#if searchable || search !== null}
-            <Button
-              id="gear-search-toggle"
-              class="min-h-11 rounded-control px-2 text-sm font-semibold text-primary-ink {FOCUS}"
-              aria-expanded={search !== null}
-              onclick={() => {
-                search = search === null ? '' : null;
-                if (search !== null) void focusField('gear-search');
-              }}>{search === null ? 'Search' : 'Clear search'}</Button
-            >
-          {/if}
-          <UiButton
-            id="add-gear"
-            variant={adding ? 'outline' : 'primary'}
-            size="compact"
-            aria-expanded={adding}
+      <div class="ml-auto flex flex-wrap justify-end gap-1">
+        {#if searchable || search !== null}
+          <Button
+            id="gear-search-toggle"
+            class="min-h-11 rounded-control px-2 text-sm font-semibold text-primary-ink {FOCUS}"
+            aria-expanded={search !== null}
             onclick={() => {
-              adding = !adding;
-              if (adding) {
-                if (!names) multiple = false;
-                void focusField('gear-names', false);
-              }
+              search = search === null ? '' : null;
+              if (search !== null) void focusSearch();
             }}
+            aria-label={search === null ? 'Search' : 'Clear search'}
+            >{search === null ? 'Search' : 'Clear'}</Button
           >
-            <Icon name={adding ? 'close' : 'plus'} size={18} />
-            {adding ? 'Hide' : addLabel}
-          </UiButton>
-        </div>
-      {/if}
+        {/if}
+        <UiButton
+          id="add-gear"
+          variant="primary"
+          size="compact"
+          aria-haspopup="dialog"
+          onclick={() => addGear?.show()}
+        >
+          {#if addGear?.hasDraft()}
+            Resume draft
+          {:else}
+            <Icon name="plus" size={18} />
+            Add gear
+          {/if}
+        </UiButton>
+      </div>
     </header>
-    {#if sharedActive || canShare || canJoin}
-      <div class="mt-2 grid auto-cols-fr grid-flow-col gap-2">
+    {#if tripActions || showEnd}
+      <div
+        class="mt-2 grid gap-2 @min-[17rem]:auto-cols-fr @min-[17rem]:grid-flow-col"
+      >
         {#if sharedActive}
           <UiButton
             attach={attachCrewButton}
             size="compact"
             variant="outline"
-            class="justify-self-start"
             aria-haspopup="dialog"
             aria-label={crewLabel}
             onclick={() => {
@@ -913,8 +878,10 @@
               aria-haspopup="dialog"
               onclick={() => {
                 onshare?.();
-              }}>Share trip</UiButton
+              }}
             >
+              <span>Share <span class={tripSuffix}>trip</span></span>
+            </UiButton>
           {/if}
           {#if canJoin}
             <UiButton
@@ -924,9 +891,24 @@
               aria-haspopup="dialog"
               onclick={() => {
                 onjoin?.();
-              }}>Join trip</UiButton
+              }}
             >
+              <span>Join <span class={tripSuffix}>trip</span></span>
+            </UiButton>
           {/if}
+        {/if}
+        {#if showEnd}
+          <UiButton
+            attach={attachEndButton}
+            variant="destructive"
+            size="compact"
+            class="transition-opacity duration-0 aria-disabled:delay-500"
+            aria-haspopup="dialog"
+            aria-disabled={!canEnd}
+            onclick={() => {
+              if (canEnd) onend();
+            }}>End trip</UiButton
+          >
         {/if}
       </div>
     {/if}
@@ -964,43 +946,15 @@
     {:else if empty}
       <p class="mt-1 text-base text-muted-foreground">Nothing in the water</p>
     {/if}
-    {#if empty || adding}
-      <div
-        class="mt-4 overflow-hidden rounded-panel border border-border bg-card"
-      >
-        <GearForm
-          {roster}
-          gear={liveGear}
-          bind:name={names}
-          bind:multiple
-          bind:kind
-          ondone={finishAdd}
-        />
-      </div>
-    {/if}
     {#if !empty}
-      {#if liveGear}
-        <div class="my-2 flex flex-wrap items-center gap-2">
-          {#if !liveBoard.configured}
-            <ListTotal
-              count={liveGear.inWater.length}
-              label="in the water"
-              spoken={liveGear.counts.inWater}
-            />
-          {/if}
-          {#if !sharedActive || isHost}
-            <UiButton
-              attach={attachEndButton}
-              variant="destructive-ghost"
-              size="compact"
-              class="ml-auto transition-opacity duration-0 aria-disabled:delay-500"
-              aria-haspopup="dialog"
-              aria-disabled={!canEnd}
-              onclick={() => {
-                if (canEnd) onend();
-              }}>End trip</UiButton
-            >
-          {/if}
+      {#if liveGear && !liveBoard.configured}
+        <div class="my-2">
+          <ListTotal
+            inline
+            count={liveGear.inWater.length}
+            label="in the water"
+            spoken={liveGear.counts.inWater}
+          />
         </div>
       {/if}
       {#if search !== null}
@@ -1082,7 +1036,7 @@
                 >
                 <span class="sr-only"
                   >{nearest.direction.distanceSpoken}
-                  {nearest.direction.point}</span
+                  {nearest.direction.point}{northUpSuffix}</span
                 >
               {/if}
               <Icon name="forward" size={16} />
@@ -1253,8 +1207,6 @@
   </Confirm>
 {/if}
 
-<style>
-  :global(main):has(.north-up) {
-    margin-top: calc(6 * var(--spacing));
-  }
-</style>
+{#key draftContext}
+  <AddGearSheet bind:this={addGear} {roster} {gear} onadded={finishAdd} />
+{/key}

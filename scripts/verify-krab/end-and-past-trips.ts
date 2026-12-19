@@ -93,13 +93,18 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   await expect(ask.getByRole('listitem')).toHaveText(['Net 1']);
   await capture('02-confirm');
   await page.mouse.click(8, 8);
+  await expect(ask).toBeHidden();
+  await expect(endButton).toBeFocused();
+  expect(await readTrips(page)).toStrictEqual(running);
+
+  await endButton.click();
   await expect(ask).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(ask).toBeHidden();
   await expect(endButton).toBeFocused();
   expect(await readTrips(page)).toStrictEqual(running);
   log(
-    'Keep trip going takes focus first, an outside tap does nothing and Escape returns to End trip without changing the trip'
+    'Keep trip going takes focus first. Both an outside click and Escape return focus to End trip and leave the stored trip unchanged.'
   );
 
   await endButton.click();

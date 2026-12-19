@@ -550,10 +550,6 @@ export class GearSheetSession {
     });
   }
 
-  backdrop() {
-    if (!this.dirty && !this.#asking) this.close();
-  }
-
   keepEditing() {
     this.#asking = null;
   }

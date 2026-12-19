@@ -302,6 +302,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await letFixAge(page);
   await page.clock.fastForward('00:06');
   await page.getByRole('button', { name: 'Drop net' }).click();
+  await page.clock.runFor(500);
   await page.getByRole('button', { name: 'Save without position' }).click();
   await expect(toastOf(page)).toContainText('Net 2 dropped');
   await endTheTrip(page, '2 uncollected');
@@ -405,7 +406,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await expect(pastTrip).toBeFocused();
 });
 
-test('a past trip over two days opens on All, and Last day and Earlier days narrow its rows and pins together, the chosen one marked with a check that moves no choice; deleting its only remaining drop removes the trip until Undo brings it back, and Delete trip asks first, stays open while removing, and then removes it for good', async ({
+test('a past trip over two days opens on All, and Last day and Earlier days narrow its rows and pins together, without shifting the day choices; deleting its only remaining drop removes the trip until Undo brings it back, and Delete trip asks first, stays open while removing, and then removes it for good', async ({
   page
 }) => {
   const sheet = page.getByRole('dialog');
@@ -501,9 +502,16 @@ test('a past trip over two days opens on All, and Last day and Earlier days narr
   await expect(deleteTrip).toBeFocused();
 
   await deleteTrip.click();
+  await expect(ask).toBeVisible();
+  await page.touchscreen.tap(160, 12);
+  await expect(ask).toBeHidden();
+  await expect(deleteTrip).toBeFocused();
+
+  await deleteTrip.click();
   await holdStorage(page);
   await ask.getByRole('button', { name: 'Delete trip' }).click();
   for (const leave of [
+    () => page.touchscreen.tap(160, 12),
     () => ask.getByRole('button', { name: 'Keep trip' }).click({ force: true }),
     () => page.keyboard.press('Escape')
   ]) {
@@ -670,9 +678,11 @@ test('two past trips on the same day show their start times, and Delete trip nam
 }) => {
   const ask = page.getByRole('alertdialog');
   const main = page.getByRole('main');
+  await holdFixes(page);
   await page.clock.install({ time: MORNING });
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, { ...MADE_UP_SEA, accuracy: 8 });
   await positionReady(page);
   await dropOf(page, 'Pot', 'Pot 1');
   await dropOf(page, 'Net', 'Net 1');

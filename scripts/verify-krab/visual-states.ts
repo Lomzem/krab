@@ -40,6 +40,7 @@ test('visual inventory through a dense overnight trip', async ({
 }, info) => {
   test.setTimeout(90000);
   const { capture, keep, log } = recorder(page, info, 'visual-inventory', 'UI');
+  await page.context().grantPermissions(['geolocation']);
   await holdFixes(page);
   await installClockWithoutSheetSprings(page, EVENING);
   await page.clock.pauseAt(EVENING);
@@ -82,6 +83,7 @@ test('visual inventory through a dense overnight trip', async ({
   await tab('Map').click();
   await capture('05-empty-map');
   await page.getByRole('button', { name: 'Drop pot' }).click();
+  await page.clock.runFor(500);
   await expect(
     page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeVisible();
@@ -96,6 +98,7 @@ test('visual inventory through a dense overnight trip', async ({
 
   for (let number = 1; number <= 8; number += 1) {
     if (number === 5) await page.clock.fastForward('30:00');
+    if (number > 1) await page.clock.runFor(1);
     await deliverFix(page, {
       latitude: MADE_UP_SEA.latitude + number * 0.001,
       longitude: MADE_UP_SEA.longitude
@@ -268,7 +271,13 @@ test('visual inventory through a dense overnight trip', async ({
   await capture('17-delete-confirmation');
   await checkFocus('delete');
   await ask.getByRole('button', { name: 'Keep trip' }).click();
-  keep('indexeddb-after.json', await readTrips(page));
+  const trips = await readTrips(page);
+  keep('indexeddb-after.json', trips);
+  expect(trips[0]?.drops.map((drop) => drop.position?.lat)).toEqual(
+    [0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.008].map(
+      (offset) => MADE_UP_SEA.latitude + offset
+    )
+  );
   log(
     'Map filter, end confirmation, past-trip list and detail, delete confirmation; keep trip'
   );
@@ -366,6 +375,7 @@ test('visual inventory for bait picker', async ({ page }, info) => {
     'visual-inventory',
     'Bait'
   );
+  await page.context().grantPermissions(['geolocation']);
   await holdFixes(page);
   await installClockWithoutSheetSprings(page, EVENING);
   await page.clock.pauseAt(EVENING);

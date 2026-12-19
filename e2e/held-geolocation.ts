@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
 
 type Fix = { latitude: number; longitude: number; accuracy?: number };
 
@@ -8,38 +8,60 @@ type HeldFix = {
   fixAges?: boolean;
 };
 
-export const holdFixes = (page: Page) =>
-  page.addInitScript(() => {
-    const held = window as HeldFix;
-    let last: GeolocationCoordinates | null = null;
-    let report: PositionCallback | null = null;
-    let renewal: ReturnType<typeof setInterval> | undefined;
-    const renew = () => {
-      if (last && report && !held.fixAges)
-        report({ coords: last, timestamp: Date.now() } as GeolocationPosition);
+function installReceiver(source: 'browser' | 'held') {
+  const geo = (navigator as Partial<Navigator>).geolocation;
+  if (!geo) return;
+  const watch = geo.watchPosition.bind(geo);
+  const clear = geo.clearWatch.bind(geo);
+  const held = window as HeldFix;
+  const sample = (coords: GeolocationCoordinates) =>
+    ({ coords, timestamp: Date.now() }) as GeolocationPosition;
+  let last: GeolocationCoordinates | null = null;
+
+  geo.getCurrentPosition = (success) => {
+    if (!last || held.fixAges) return;
+    const position = sample(last);
+    queueMicrotask(() => {
+      success(position);
+    });
+  };
+  geo.watchPosition = (success, error, options) => {
+    const deliver: PositionCallback = (position) => {
+      last = position.coords;
+      success(position);
     };
-    navigator.geolocation.watchPosition = (success, error) => {
-      report = success;
-      held.deliverFix = (position) => {
-        last = position.coords;
-        success(position);
-      };
-      held.failLocation = (failure) => {
-        last = null;
-        error?.(failure);
-      };
-      clearInterval(renewal);
-      renewal = setInterval(renew, 4000);
-      queueMicrotask(renew);
-      return 1;
+    const fail: PositionErrorCallback = (failure) => {
+      last = null;
+      error?.(failure);
     };
-    navigator.geolocation.clearWatch = () => {
-      report = null;
+    if (source === 'browser') {
+      return watch(
+        ({ coords }) => {
+          deliver(sample(coords));
+        },
+        fail,
+        options
+      );
+    }
+    held.deliverFix = deliver;
+    held.failLocation = fail;
+    return 1;
+  };
+  geo.clearWatch = (id) => {
+    last = null;
+    if (source === 'browser') clear(id);
+    else {
       held.deliverFix = undefined;
       held.failLocation = undefined;
-      clearInterval(renewal);
-    };
-  });
+    }
+  };
+}
+
+export const stationaryFixes = (context: BrowserContext) =>
+  context.addInitScript(installReceiver, 'browser' as const);
+
+export const holdFixes = (page: Page) =>
+  page.addInitScript(installReceiver, 'held' as const);
 
 export const letFixAge = async (page: Page) => {
   const ages = () => {

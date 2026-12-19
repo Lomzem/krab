@@ -1,5 +1,5 @@
 import { Equal, Result } from 'effect';
-import { SvelteMap } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import {
   checkedDetails,
   gearCodeKey,
@@ -11,13 +11,19 @@ import {
 } from '#lib/features/trip/index.js';
 import type { NextDrop } from './next-drop.svelte';
 import { setupSummary, type PrepSetup } from './next-drop-prep';
-import { buildGearBoard, gearEntry, type RosterGear } from './roster-board';
+import {
+  buildGearBoard,
+  gearEntry,
+  type GearBoard,
+  type RosterGear
+} from './roster-board';
 
 export { gearEntry };
 export type { BoardSlot, GearBoard, RosterGear } from './roster-board';
 export type AddRosterOutcome = 'added' | 'empty' | 'duplicate' | 'failed';
 export type SaveGearInput = {
   readonly item: RosterGear;
+  readonly also?: readonly RosterGear[];
   readonly code: string;
   readonly kind: Kind;
   readonly identityChanged: boolean;
@@ -55,6 +61,11 @@ export type SharedRosterBridge = {
   ) => Promise<boolean>;
   readonly remove: (gearId: string) => Promise<boolean>;
 };
+
+export const preparationChoices = (board: GearBoard, target: RosterGear) =>
+  board.available
+    .filter((slot) => slot.state === 'available' && slot.item !== target)
+    .map((slot) => slot.item);
 
 export class GearRoster {
   readonly #next: NextDrop;
@@ -177,6 +188,22 @@ export class GearRoster {
   }
 
   async saveGear(input: SaveGearInput): Promise<SaveGearOutcome> {
+    const { item, also, details } = input;
+    if (also?.length) {
+      const board = this.board(input.gear);
+      const choices = new SvelteSet(preparationChoices(board, item));
+      if (
+        input.identityChanged ||
+        !details ||
+        !board.available.some((slot) => slot.item === item) ||
+        !also.every((extra) => choices.delete(extra))
+      )
+        return { kind: 'prep-failed' };
+      const selected = input.select ? item : (board.selected ?? item);
+      return this.#next.prepareMany([item, ...also], details, selected)
+        ? { kind: 'saved', code: item.code }
+        : { kind: 'prep-failed' };
+    }
     if (this.#bridge?.active()) return this.#saveGearShared(input);
     return this.#saveGearSolo(input);
   }

@@ -4,7 +4,7 @@ Use the [runner](../SKILL.md) for retained evidence. Follow the assertions in ea
 
 - **View loading and navigation**: [view-loading.test.ts](../../../../e2e/view-loading.test.ts)
 - **Drop and restore**: [placing-drop.ts](../../../../scripts/verify-krab/placing-drop.ts), [drop-and-restore.test.ts](../../../../e2e/drop-and-restore.test.ts), [prepare-drop.test.ts](../../../../e2e/prepare-drop.test.ts), [position-problems.test.ts](../../../../e2e/position-problems.test.ts), [position-watch.test.ts](../../../../src/lib/features/location/position-watch.test.ts)
-- **Named gear**: [roster.test.ts](../../../../e2e/roster.test.ts), [prepare-drop.test.ts](../../../../e2e/prepare-drop.test.ts), [roster-storage.test.ts](../../../../e2e/roster-storage.test.ts), [named-gear.ts](../../../../scripts/verify-krab/named-gear.ts)
+- **Named gear**: [roster.test.ts](../../../../e2e/roster.test.ts), [prepare-drop.test.ts](../../../../e2e/prepare-drop.test.ts), [multi-prepare.test.ts](../../../../e2e/multi-prepare.test.ts), [roster-storage.test.ts](../../../../e2e/roster-storage.test.ts), [named-gear.ts](../../../../scripts/verify-krab/named-gear.ts)
 - **Gear sheet**: [drop-details.ts](../../../../scripts/verify-krab/drop-details.ts), [move-drop.test.ts](../../../../e2e/move-drop.test.ts), [gear-sheet.test.ts](../../../../e2e/gear-sheet.test.ts), [gear sheet drafts](../../../../src/lib/features/on-water/gear-sheet.test.ts), [bait.test.ts](../../../../e2e/bait.test.ts)
 - **Bring aboard**: [bring-aboard.test.ts](../../../../e2e/bring-aboard.test.ts)
 - **Collect and drop again**: [collecting.ts](../../../../scripts/verify-krab/collecting.ts), [collect-and-catch.test.ts](../../../../e2e/collect-and-catch.test.ts)

@@ -1132,6 +1132,7 @@ const copyOf = async (name: string, command: Command) => {
       'src/app.css',
       'e2e/builds.ts',
       'e2e/convex-relay.ts',
+      'e2e/held-geolocation.ts',
       'convex',
       'playwright.config.ts',
       'src/lib/features/trip',

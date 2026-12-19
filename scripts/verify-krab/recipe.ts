@@ -11,6 +11,7 @@ import {
   test as fixtureProviders,
   type Providers
 } from '../../e2e/fixtures';
+import { stationaryFixes } from '../../e2e/held-geolocation';
 import { doctor } from './doctor';
 
 export { expect };
@@ -43,6 +44,7 @@ export const test = base.extend<
   doctorReceipt: [runDoctor, { auto: true }],
   providers: [
     async ({ context, liveProviders }, use) => {
+      await stationaryFixes(context);
       if (liveProviders) await use(null);
       else await serveProviders(context, use);
     },

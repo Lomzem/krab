@@ -784,3 +784,158 @@ it('validates before writing, skips landed prep on shared retry, and sends captu
   next.setSharedSession('sess-1', records);
   expect(roster.snapshotOf(openedItem)).toBeNull();
 });
+
+const batch = (item: RosterGear, ...also: RosterGear[]) => ({
+  item,
+  also,
+  code: item.code,
+  kind: item.kind,
+  identityChanged: false,
+  details: { ...squid, label: 'Do not copy' },
+  select: true,
+  gear: null
+});
+
+it('prepares selected gear in one write without copying a name or type and keeps edits independent', async () => {
+  phoneStorage();
+  const next = new NextDrop();
+  const roster = new GearRoster(next);
+  roster.addMany('A\nB\nC', 'pot', null);
+  roster.add('D', 'net');
+  const [a, b, , d] = roster.items;
+  const input = batch(b, a, d);
+  const refused = refuseWrites();
+  expect(await roster.saveGear(input)).toEqual({ kind: 'prep-failed' });
+  expect(
+    roster.board(null).slots.every((slot) => slot.state === 'available')
+  ).toBe(true);
+  refused.mockRestore();
+  const writes = vi.spyOn(localStorage, 'setItem');
+  expect(await roster.saveGear(input)).toEqual({ kind: 'saved', code: 'B' });
+  expect(writes).toHaveBeenCalledTimes(1);
+  const restored = new NextDrop();
+  const board = new GearRoster(restored).board(null);
+  expect(board.selected?.code).toBe('B');
+  expect(
+    board.slots.map(({ item, state }) => [item.code, item.kind, state])
+  ).toEqual([
+    ['A', 'pot', 'ready'],
+    ['B', 'pot', 'ready'],
+    ['C', 'pot', 'available'],
+    ['D', 'net', 'ready']
+  ]);
+  expect(restored.detailsFor('D')).toEqual(squid);
+  next.saveFor('A', { ...squid, depthFt: 120 });
+  next.placed(next.detailsFor('D'), 'drop-D', 'D');
+  expect(next.isReadyFor('D')).toBe(false);
+  next.undone('drop-D', 'D');
+  expect(next.detailsFor('A').depthFt).toBe(120);
+  expect(next.detailsFor('B')).toEqual(squid);
+  expect(next.detailsFor('D')).toEqual(squid);
+});
+
+it('refuses the entire preparation if any gear is already ready, replaced, deployed, or being renamed', async () => {
+  phoneStorage();
+  const water = await onWater();
+  const roster = water.roster;
+  roster.addMany('A\nB\nC\nD\nE', 'pot', null);
+  const [a, b, c, d, e] = roster.items;
+  roster.remove('B');
+  roster.add('B', 'pot');
+  roster.prepare(c).onsave(prepared);
+  await water.drop('pot', 'D');
+  assert(water.trip);
+  const gear = activeGear(water.trip, null, Date.now(), 'all');
+  const writes = vi.spyOn(localStorage, 'setItem');
+  for (const input of [
+    batch(a, e, e),
+    batch(a, e, b),
+    batch(a, e, c),
+    batch(a, e, d),
+    batch(d, e),
+    { ...batch(a, e), identityChanged: true, code: 'Z' }
+  ]) {
+    expect((await roster.saveGear({ ...input, gear })).kind).not.toBe('saved');
+  }
+  expect(writes).not.toHaveBeenCalled();
+  expect(water.next.detailsFor('C')).toEqual(prepared);
+});
+
+it('rechecks shared identities and writes all preparations only to the current device session', async () => {
+  const kept = phoneStorage();
+  const next = new NextDrop();
+  const roster = new GearRoster(next);
+  const records: SharedGearRecord[] = ['A', 'B', 'C'].map((code) => ({
+    gearId: 'id-' + code,
+    code,
+    kind: 'pot',
+    number: 0,
+    inRoster: true,
+    deleted: false,
+    kindRev: 0,
+    rev: 1,
+    updatedBy: 'host'
+  }));
+  next.setSharedSession('one', records);
+  const send = vi.fn(() => Promise.resolve(true));
+  roster.setSharedBridge({
+    active: () => true,
+    upsert: send,
+    rename: send,
+    remove: send
+  });
+  roster.prepare(roster.items[1]).onsave(squid);
+  const selection = () =>
+    batch(roster.items[1], roster.items[0], roster.items[2]);
+  const writes = vi.spyOn(localStorage, 'setItem');
+  for (const change of [
+    { code: 'New' },
+    { kind: 'net' as const },
+    { gearId: 'replacement' },
+    { deleted: true }
+  ]) {
+    next.setSharedSession('one', records);
+    const input = selection();
+    next.setSharedSession('one', [
+      records[0],
+      records[1],
+      { ...records[2], ...change }
+    ]);
+    expect((await roster.saveGear(input)).kind).not.toBe('saved');
+  }
+  next.setSharedSession('one', records);
+  const renamed = selection();
+  next.setSharedSession('one', [
+    records[0],
+    { ...records[1], code: 'New' },
+    records[2]
+  ]);
+  expect((await roster.saveGear(renamed)).kind).not.toBe('saved');
+  expect(writes).not.toHaveBeenCalled();
+  writes.mockRestore();
+  next.setSharedSession('one', records);
+  const input = selection();
+  next.setSharedSession('one', records);
+  const refused = refuseWrites();
+  expect(await roster.saveGear(input)).toEqual({ kind: 'prep-failed' });
+  expect(roster.board(null).slots.map((slot) => slot.state)).toEqual([
+    'available',
+    'ready',
+    'available'
+  ]);
+  refused.mockRestore();
+  const saved = vi.spyOn(localStorage, 'setItem');
+  expect(await roster.saveGear(input)).toEqual({ kind: 'saved', code: 'B' });
+  expect(saved).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(kept.get('krab.shared-prep.one') ?? 'null')).toEqual({
+    selectedGearId: 'id-B',
+    drafts: { 'id-A': squid, 'id-B': squid, 'id-C': squid }
+  });
+  expect(send).not.toHaveBeenCalled();
+  next.setSharedSession('two', records);
+  expect((await roster.saveGear(input)).kind).not.toBe('saved');
+  expect(saved).toHaveBeenCalledTimes(1);
+  expect(
+    roster.board(null).slots.every((slot) => slot.state === 'available')
+  ).toBe(true);
+});

@@ -198,6 +198,7 @@ test('the focused gear direction returns to North up during sensor silence and r
   await orient(90);
   await expect(compass).toHaveAccessibleDescription(/^110 feet south, gear /);
   const before = await boxOf(compass);
+  await deliverFix(page, moveNorth);
   await page.clock.fastForward(5000);
   await expect(compass).toHaveAccessibleName('110 ft S North up · Retry');
   await expect(compass).toHaveAccessibleDescription('North up, 110 feet south');

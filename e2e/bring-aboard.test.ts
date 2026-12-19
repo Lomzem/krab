@@ -131,6 +131,7 @@ test('dropping named gear from Aboard uses a new preparation once', async ({
   await page.getByRole('button', { name: 'Turn on location' }).tap();
   await positionReady(page);
   await gear.tap();
+  await page.getByRole('button', { name: 'Add gear', exact: true }).tap();
   await page.getByLabel('Gear name', { exact: true }).fill('B7');
   await page.getByRole('button', { name: 'Add pot', exact: true }).tap();
   await prepare('52', 'Squid');

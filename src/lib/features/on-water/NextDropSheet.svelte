@@ -1,11 +1,13 @@
 <script lang="ts" module>
   import type { DropDetails, Kind } from '#lib/features/trip/index.js';
+  import type { RosterGear } from './roster.svelte';
 
   export type NextDropSaveInput = {
     readonly details: DropDetails | null;
     readonly kind: Kind;
     readonly code: string;
     readonly identityChanged: boolean;
+    readonly also: readonly RosterGear[];
   };
 </script>
 
@@ -23,6 +25,7 @@
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import { KIND_NAMES, KINDS } from '#lib/features/trip/index.js';
   import { savedBait, type SetupChoices } from './setup-options';
+  import AlsoPrepare from './AlsoPrepare.svelte';
   import Confirm from './Confirm.svelte';
   import { KIND_CHOICE, PROBLEM } from './controls';
   import DetailsFields from './DetailsFields.svelte';
@@ -37,7 +40,11 @@
   import type { PrepSetup } from './next-drop-prep';
   import RepeatSetup from './RepeatSetup.svelte';
   import type { Notice } from './on-water.svelte';
-  import type { RosterGear, SaveGearOutcome } from './roster.svelte';
+  import {
+    preparationChoices,
+    type GearBoard,
+    type SaveGearOutcome
+  } from './roster.svelte';
   import Sheet from './Sheet.svelte';
 
   const FORM_ID = 'next-drop-form';
@@ -53,6 +60,7 @@
     shared = false,
     target = null,
     liveTarget = null,
+    board,
     kind = 'pot',
     details,
     prepared,
@@ -69,6 +77,7 @@
     shared?: boolean;
     target?: RosterGear | null;
     liveTarget?: RosterGear | null;
+    board: GearBoard;
     kind?: Kind;
     details: DropDetails;
     prepared: boolean;
@@ -93,6 +102,7 @@
   let openedCode = $state('');
   let draftCode = $state('');
   let identityOpen = $state(false);
+  let also = $state.raw<readonly RosterGear[]>([]);
   let openedSuggestions = $state.raw<SetupChoices>({ baits: [], depths: [] });
   let openedPrior = $state.raw<PrepSetup | null>(null);
   let asking = $state(false);
@@ -103,7 +113,12 @@
   let removeFailed = $state(false);
   let saving = $state(false);
   let closingSelf = $state(false);
-  const draftVersion = $derived({ ...draft, kind: draftKind, code: draftCode });
+  const draftVersion = $derived({
+    ...draft,
+    kind: draftKind,
+    code: draftCode,
+    also
+  });
   let saveError = $state.raw<{
     attempt: typeof draftVersion;
     message: string;
@@ -143,6 +158,7 @@
       return;
     }
     untrack(() => {
+      also = [];
       opened = draftOf(details);
       draft = { ...opened };
       fieldsVersion += 1;
@@ -180,7 +196,22 @@
     )
   );
   const dirty = $derived(
-    (!coded && draftKind !== openedKind) || identityDirty || prepDirty
+    also.length > 0 ||
+      (!coded && draftKind !== openedKind) ||
+      identityDirty ||
+      prepDirty
+  );
+
+  const choices = $derived(target ? preparationChoices(board, target) : []);
+  const stale = $derived(also.filter((item) => !choices.includes(item)));
+  const saveTarget = $derived(
+    identityDirty && !prepDirty ? liveTarget : target
+  );
+  const targetChanged = $derived(
+    coded && !board.available.some((slot) => slot.item === saveTarget)
+  );
+  const blocked = $derived(
+    saving || removingBusy || targetChanged || stale.length > 0
   );
 
   const identityCue = $derived(
@@ -265,7 +296,7 @@
   };
 
   const commitClear = () => {
-    if (saving || removingBusy || removedRemotely) return;
+    if (blocked) return;
     saveError = null;
     if (!onclear()) {
       saveError = { attempt: draftVersion, message: CLEAR_FAILED };
@@ -283,11 +314,14 @@
   };
 
   const commitSave = async () => {
-    if (saving || removingBusy || removedRemotely) return;
+    if (blocked) return;
     saveError = null;
     identityFailure = null;
     const wantsPrep =
-      !coded || prepDirty || (!identityDirty && !openedPrepared);
+      also.length > 0 ||
+      !coded ||
+      prepDirty ||
+      (!identityDirty && !openedPrepared);
     let checked: DropDetails | null = null;
     if (wantsPrep) {
       checked = checkDetails(coded ? { ...pending, label: '' } : pending);
@@ -302,6 +336,7 @@
       details: checked,
       kind: draftKind,
       code: draftCode,
+      also,
       identityChanged: identityDirty
     });
     if (outcome.kind === 'saved') {
@@ -339,7 +374,7 @@
   };
 
   const confirmRemove = async () => {
-    if (!onremove || removingBusy || saving) return;
+    if (!onremove || blocked) return;
     removingBusy = true;
     removeFailed = false;
     const removed = await onremove();
@@ -387,10 +422,7 @@
   icon={target ? targetIcon : undefined}
   subtitle={target ? targetSubtitle : undefined}
   onclose={leave}
-  onbackdrop={() => {
-    if (!dirty && !asking && !askingRemove && !saving && !removingBusy)
-      closeNow();
-  }}
+  swipeToClose={!dirty}
   {returnFocus}
   {notice}
 >
@@ -415,6 +447,9 @@
     >{/snippet}
 
   <form id={FORM_ID} class="grid gap-4" onsubmit={save} novalidate>
+    {#if open && target && !identityDirty && choices.length > 0 && !removedRemotely && !targetChanged}
+      <AlsoPrepare {choices} bind:selected={also} />
+    {/if}
     <RepeatSetup bind:draft prior={openedPrior} {heading} />
     {#key fieldsVersion}
       <DetailsFields
@@ -426,17 +461,17 @@
         onescape={leave}
       />
     {/key}
-    {#if openedPrepared}
+    {#if openedPrepared && !also.length}
       <UiButton
         type="button"
         variant="destructive-ghost"
         size="compact"
         class="-ml-3 justify-self-start"
-        aria-disabled={saving || removingBusy || removedRemotely}
+        aria-disabled={blocked}
         onclick={commitClear}>Clear preparation</UiButton
       >
     {/if}
-    {#if coded && target}
+    {#if coded && target && !also.length}
       <Collapsible
         bind:open={identityOpen}
         onOpenChange={(next) => {
@@ -516,9 +551,9 @@
               class="-ml-3 justify-self-start"
               aria-label="Remove {target.code}"
               aria-haspopup="dialog"
-              aria-disabled={saving || removingBusy || removedRemotely}
+              aria-disabled={blocked}
               onclick={(event: MouseEvent) => {
-                if (saving || removingBusy || removedRemotely) return;
+                if (blocked) return;
                 if (event.currentTarget instanceof HTMLElement) {
                   removeOpener = event.currentTarget;
                 }
@@ -568,7 +603,24 @@
   </Confirm>
 
   {#snippet footer()}
-    {#if saveError?.attempt === draftVersion}
+    {#if targetChanged && !removedRemotely && !saving && !closingSelf && !removingBusy}
+      <p role="alert" class="w-full {PROBLEM}">
+        Gear changed, reopen to prepare
+      </p>
+    {:else if stale.length && !removedRemotely && !saving && !closingSelf}
+      <div class="flex w-full flex-wrap items-center gap-2">
+        <p role="alert" class="w-full truncate {PROBLEM}">
+          Unavailable: {stale.length === 1 ? stale[0].code : stale.length}
+        </p>
+        <UiButton
+          type="button"
+          size="compact"
+          class="w-full"
+          onclick={() => (also = also.filter((item) => choices.includes(item)))}
+          >Deselect unavailable</UiButton
+        >
+      </div>
+    {:else if saveError?.attempt === draftVersion}
       {#key saveError}
         <p role="alert" class="w-full {PROBLEM}">{saveError.message}</p>
       {/key}
@@ -578,7 +630,10 @@
       form={FORM_ID}
       variant="primary"
       class="w-full"
-      aria-disabled={saving || removingBusy || removedRemotely}>Save</UiButton
+      aria-disabled={blocked}
+      >{also.length && !blocked
+        ? `Save for ${String(also.length + 1)}`
+        : 'Save'}</UiButton
     >
   {/snippet}
 </Sheet>

@@ -647,8 +647,11 @@ test('a drop whose trip ended in another tab stays for review while Retry saves 
   await startWithLocation(page);
   await dropPot(page, 'Pot 1');
   const other = await context.newPage();
+  await holdFixes(other);
   await injectStorageFaults(other);
   await other.goto('/');
+  await expect(other.getByRole('button', { name: 'Drop pot' })).toBeVisible();
+  await deliverFix(other, { ...MADE_UP_SEA, accuracy: 8 });
   await positionReady(other);
 
   await failStorage(page, 'writes');

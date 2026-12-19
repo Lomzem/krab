@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { bindDrag } from '@ui-sdk/core';
   import {
     createToaster,
     Toast,
@@ -13,6 +14,7 @@
   import { elementRef } from '#lib/shared/element-ref.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import Confirm from './Confirm.svelte';
+  import DismissNotice from './DismissNotice.svelte';
   import UnsavedDrop from './UnsavedDrop.svelte';
   import { Countdown } from './countdown';
   import { coverRow } from './cover-row';
@@ -34,8 +36,9 @@
     'undo-end': 8000
   };
   const STEP_MS = 1000;
+  const SWIPE_PX = 48;
   const ACTION =
-    'min-h-11 min-w-11 flex-none touch-manipulation rounded-control px-3 text-base font-semibold';
+    'min-h-11 min-w-11 flex-none touch-manipulation rounded-control px-3 text-base font-semibold @max-[16rem]:px-1';
 
   let {
     notice,
@@ -47,7 +50,6 @@
     onretry,
     ondiscard,
     returnFocus,
-    ondismiss,
     blocked = false,
     children
   }: {
@@ -60,7 +62,6 @@
     onretry: (id: string) => Promise<unknown>;
     ondiscard: (id: string) => void;
     returnFocus: () => HTMLElement | null | undefined;
-    ondismiss: (key: number) => void;
     blocked?: boolean;
     children?: Snippet;
   } = $props();
@@ -148,6 +149,7 @@
   $effect.pre(() => {
     const next = notice;
     untrack(() => {
+      if (next?.key !== toastShows?.key) cancelSwipe();
       if (!next) {
         if (toastId !== null) toaster.dismiss(toastId);
         toastId = null;
@@ -167,6 +169,7 @@
   });
 
   $effect(() => () => {
+    cancelSwipe();
     toaster.dismiss();
   });
 
@@ -184,6 +187,7 @@
   $effect(() => {
     if (!covered) return;
     untrack(() => {
+      cancelSwipe();
       touches.clear();
       release('touch')();
       release('pointer')();
@@ -207,10 +211,7 @@
       return;
     }
     const shownMs = SHOWN_MS[notice.offer.action];
-    const { key } = notice;
-    const current = new Countdown(shownMs, () => {
-      ondismiss(key);
-    });
+    const current = new Countdown(shownMs, notice.dismiss);
     untrack(() => {
       if (!item?.contains(document.activeElement)) held.delete('focus');
       for (const reason of held) current.hold(reason);
@@ -247,6 +248,49 @@
     countdown?.release(reason);
     repaint?.();
   };
+
+  let stopDrag: (() => void) | undefined;
+  let pressedNotice: number | undefined;
+  const cancelSwipe = () => {
+    stopDrag?.();
+    stopDrag = undefined;
+    item?.style.removeProperty('transform');
+  };
+
+  const swipe = (down: PointerEvent) => {
+    cancelSwipe();
+    if (!item || !notice || covered || !down.isPrimary || down.button !== 0)
+      return;
+    if (down.target instanceof Element && down.target.closest('button')) {
+      pressedNotice = notice.key;
+      return;
+    }
+    const target = item;
+    const { dismiss } = notice;
+    const horizontal = (event: PointerEvent) =>
+      Math.abs(event.clientX - down.clientX) >
+      Math.abs(event.clientY - down.clientY);
+    const motion = !reduced();
+    stopDrag = bindDrag(target, down, {
+      threshold: 8,
+      onStart: horizontal,
+      onMove: ({ x }) => {
+        if (motion)
+          target.style.transform = `translateX(${String(x - down.clientX)}px)`;
+      },
+      onEnd: (up, cancelled) => {
+        stopDrag = undefined;
+        target.style.removeProperty('transform');
+        if (
+          !cancelled &&
+          horizontal(up) &&
+          Math.abs(up.clientX - down.clientX) >= SWIPE_PX
+        )
+          dismiss();
+      }
+    });
+  };
+
   const touchStart = (event: TouchEvent) => {
     for (const touch of event.changedTouches) touches.add(touch.identifier);
     hold('touch')();
@@ -406,16 +450,25 @@
   aria-label="Messages"
   shortcut={covered ? null : 'F6'}
   inert={covered}
-  class="pointer-events-none *:grid *:h-full {covered ? 'opacity-0' : ''}"
+  class="@container pointer-events-none *:grid *:h-full {covered
+    ? 'opacity-0'
+    : ''}"
   {@attach showing && row ? coverRow(row) : undefined}
 >
   <Toast
-    class="pointer-events-auto relative flex min-w-0 items-center gap-1.5 bg-inverse py-1.5 pr-2 pl-4 text-inverse-foreground transition-[opacity,translate] duration-(--motion-receipt-in) ease-[cubic-bezier(0.16,1,0.3,1)] data-starting-style:translate-y-1 data-starting-style:opacity-0 {FOCUS}"
+    class="pointer-events-auto relative flex min-w-0 touch-pan-y touch-pinch-zoom items-center gap-1.5 bg-inverse py-1.5 pr-2 pl-4 text-inverse-foreground transition-[opacity,translate] duration-(--motion-receipt-in) ease-[cubic-bezier(0.16,1,0.3,1)] data-starting-style:translate-y-1 data-starting-style:opacity-0 @max-[16rem]:gap-1 @max-[16rem]:pr-1 @max-[16rem]:pl-2 {FOCUS}"
     {@attach (element: HTMLElement) => {
       item = element;
       return () => {
         if (item === element) item = undefined;
       };
+    }}
+    onpointerdown={swipe}
+    onkeydown={(event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !covered) {
+        event.preventDefault();
+        notice?.dismiss();
+      }
     }}
     onpointerenter={(event: PointerEvent) => {
       if (event.pointerType !== 'touch') hold('pointer')();
@@ -435,7 +488,7 @@
     {#snippet render({ props })}
       <li {...props} tabindex="-1">
         <ToastTitle
-          class="line-clamp-2 flex-1 text-base leading-snug font-medium"
+          class="line-clamp-2 min-w-0 flex-1 text-base leading-snug font-medium [overflow-wrap:anywhere]"
         />
         {#if notice && notice.offer.action !== 'none'}
           {@const undo = notice.offer}
@@ -443,11 +496,20 @@
             class="{ACTION} text-inverse-action underline underline-offset-4 {FOCUS_INVERSE} aria-disabled:text-inverse-foreground/70 aria-disabled:no-underline"
             aria-disabled={blocked ? 'true' : undefined}
             dismiss={false}
-            onAction={() => (blocked ? undefined : onundo(undo))}
-            >Undo</ToastAction
+            onAction={(event) => {
+              if (blocked) return;
+              if (
+                event instanceof MouseEvent &&
+                event.detail > 0 &&
+                pressedNotice !== notice.key
+              )
+                return;
+              return onundo(undo);
+            }}>Undo</ToastAction
           >
         {/if}
         {#if notice}
+          <DismissNotice {notice} />
           <span
             class="absolute inset-x-0 bottom-0 h-0.75 origin-left bg-inverse-action"
             style:transform="scaleX({left})"

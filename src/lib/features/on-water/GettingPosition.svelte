@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { FOCUS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
 
@@ -31,13 +30,15 @@
 >
   <div class="flex items-center gap-2.5 pl-1 compact:flex-1">
     <Icon name="location" size={16} class="shrink-0 text-action" />
-    <div class="min-w-0">
+    <div
+      class="min-w-0 rounded-xs has-focus-visible:outline-2 has-focus-visible:outline-ring"
+    >
       <h2
         id="finding-drop-position-title"
         aria-describedby={DEADLINE_ID}
         bind:this={heading}
         tabindex="-1"
-        class="text-base leading-4 font-semibold text-foreground {FOCUS}"
+        class="text-base leading-4 font-semibold text-foreground focus-visible:outline-none"
       >
         Waiting for position
       </h2>

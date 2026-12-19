@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     AlertDialog,
+    AlertDialogBackdrop,
     AlertDialogContent,
     AlertDialogDescription,
     AlertDialogTitle
@@ -10,6 +11,7 @@
   import { untrack, type Snippet } from 'svelte';
   import { doublePressGuard } from './double-press';
   import { openModal } from './modal.svelte';
+  import ModalNotice from './ModalNotice.svelte';
   import type { Notice } from './on-water.svelte';
 
   let {
@@ -47,7 +49,6 @@
 
   let keepButton = $state<HTMLButtonElement>();
   let openedAt = $state(0);
-  const said = $derived(notice && notice.key > openedAt ? notice.text : '');
 
   const presses = doublePressGuard();
 
@@ -101,16 +102,20 @@
 <AlertDialog
   {open}
   container={sheetAnchor?.ownerDocument.body}
+  onDismissAttempt={({ reason }) => {
+    if (reason === 'outside-press') keepUnlessBusy();
+  }}
   onOpenChange={(next, details) => {
     if (next) return;
     details.cancel();
     keepUnlessBusy();
   }}
 >
+  <AlertDialogBackdrop class="fixed inset-0 bg-overlay" />
   <AlertDialogContent
     initialFocus={() => keepButton}
     {finalFocus}
-    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-panel border border-input bg-card p-5 text-foreground shadow-md backdrop:bg-overlay"
+    class="fixed inset-0 m-auto h-fit max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100%-2rem))] overflow-y-auto overscroll-contain rounded-panel border border-input bg-card p-5 text-foreground shadow-md"
   >
     <AlertDialogTitle class="text-title font-semibold [overflow-wrap:anywhere]"
       >{title}</AlertDialogTitle
@@ -124,14 +129,7 @@
         {/snippet}
       </AlertDialogDescription>
     {/if}
-    <p
-      role={said ? 'status' : undefined}
-      class={said
-        ? 'pointer-events-none fixed top-2 right-4 left-4 z-30 mx-auto w-fit max-w-[calc(100%-2rem)] rounded-control bg-inverse px-3 py-1.5 text-base leading-snug font-medium text-inverse-foreground shadow-sm'
-        : 'sr-only'}
-    >
-      {said}
-    </p>
+    <ModalNotice {notice} {openedAt} returnFocus={focusKeep} />
     <div class="mt-5 flex flex-wrap gap-2">
       <UiButton
         attach={elementRef<HTMLButtonElement>((element) => {

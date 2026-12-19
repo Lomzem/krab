@@ -1,4 +1,5 @@
 import { Result, Schema } from 'effect';
+import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import {
   checkedDetails,
@@ -130,7 +131,8 @@ const move = <T>(map: Map<DraftKey, T>, previous: string, key: string) => {
 };
 
 const buildSharedRosterMap = (
-  records: readonly SharedGearRecord[]
+  records: readonly SharedGearRecord[],
+  previous?: ReadonlyMap<string, RosterGear>
 ): SvelteMap<string, RosterGear> => {
   const items = new SvelteMap<string, RosterGear>();
   for (const record of records) {
@@ -138,7 +140,16 @@ const buildSharedRosterMap = (
     const code = record.code.trim();
     const key = gearCodeKey(code);
     if (key && !items.has(key)) {
-      items.set(key, { code, kind: record.kind, gearId: record.gearId });
+      const prior = previous?.get(key);
+      items.set(
+        key,
+        prior &&
+          prior.gearId === record.gearId &&
+          prior.code === code &&
+          prior.kind === record.kind
+          ? prior
+          : { code, kind: record.kind, gearId: record.gearId }
+      );
     }
   }
   return items;
@@ -193,6 +204,10 @@ export class NextDrop {
       }
       return;
     }
+    const previous =
+      this.#sharedSessionId === sessionId
+        ? untrack(() => this.#sharedItems)
+        : undefined;
     if (this.#sharedSessionId !== sessionId) {
       const loaded = readSharedPrep(sessionId);
       this.#sharedSessionId = sessionId;
@@ -200,7 +215,7 @@ export class NextDrop {
       this.#sharedDrafts = loaded.drafts;
       this.#sharedTaken.clear();
     }
-    this.#sharedItems = buildSharedRosterMap(sharedGear);
+    this.#sharedItems = buildSharedRosterMap(sharedGear, previous);
   }
 
   get roster(): Roster {
@@ -243,6 +258,38 @@ export class NextDrop {
     this.#roster = roster;
     this.#drafts = drafts;
     if (previous) move(this.#taken, previous, key);
+    return true;
+  }
+
+  prepareMany(
+    items: readonly RosterGear[],
+    details: DropDetails,
+    selected: RosterGear
+  ): boolean {
+    const session = this.#sharedSessionId;
+    const drafts = new SvelteMap(
+      session === null ? this.#drafts : this.#sharedDrafts
+    );
+    const keys = items.map((item) => item.gearId ?? gearCodeKey(item.code));
+    for (const key of keys) {
+      if (!prepare(drafts, key, details)) return false;
+    }
+    if (session === null) {
+      const roster = { ...this.#roster, selected: gearCodeKey(selected.code) };
+      if (!this.#writeRoster(roster, drafts)) return false;
+      this.#roster = roster;
+      this.#drafts = drafts;
+      for (const key of keys) this.#taken.delete(key);
+    } else {
+      if (
+        !selected.gearId ||
+        !this.#writeSharedPrep(session, selected.gearId, drafts)
+      )
+        return false;
+      this.#sharedSelectedId = selected.gearId;
+      this.#sharedDrafts = drafts;
+      for (const key of keys) this.#sharedTaken.delete(key);
+    }
     return true;
   }
 

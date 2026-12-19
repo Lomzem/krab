@@ -197,9 +197,8 @@
 <Sheet
   {open}
   onclose={dismiss}
-  onbackdrop={() => {
-    session.backdrop();
-  }}
+  closeOnOutsidePress={!session.dirty || !busy}
+  swipeToClose={!session.dirty}
   {returnFocus}
   {notice}
   noticeInContent={notice?.offer.action === 'undo-collect' &&

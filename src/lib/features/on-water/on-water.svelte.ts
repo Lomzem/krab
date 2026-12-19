@@ -74,7 +74,12 @@ export type Undo = Exclude<Offer, { action: 'none' }>;
 
 type UndoCollect = Extract<Offer, { action: 'undo-collect' }>;
 
-export type Notice = { key: number; text: string; offer: Offer };
+export type Notice = {
+  key: number;
+  text: string;
+  offer: Offer;
+  dismiss: () => void;
+};
 
 export type PendingDrop = {
   kind: Kind;
@@ -1000,7 +1005,14 @@ export class OnWater {
   }
 
   #say(text: string, offer: Offer = { action: 'none' }) {
-    this.#noticeKey += 1;
-    this.#notice = { key: this.#noticeKey, text, offer };
+    const key = ++this.#noticeKey;
+    this.#notice = {
+      key,
+      text,
+      offer,
+      dismiss: () => {
+        this.dismiss(key);
+      }
+    };
   }
 }

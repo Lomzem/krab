@@ -275,6 +275,13 @@ test('shares an active solo trip through sign-in, joins via OAuth link with code
   await hostPage.getByRole('button', { name: 'Add pot', exact: true }).click();
   await expect(hostPage.getByRole('main')).toContainText('A1');
 
+  const add = hostPage.getByRole('button', { name: 'Add gear', exact: true });
+  await add.click();
+  await hostPage.getByLabel('Gear name').fill('Private draft');
+  await closeSheet(hostPage.getByRole('dialog', { name: 'Add gear' }));
+  await expect(
+    hostPage.getByRole('button', { name: 'Resume draft' })
+  ).toBeVisible();
   await hostPage.getByRole('button', { name: 'Share trip' }).click();
   await signInEmailInOpenSheet(hostPage, HOST);
 
@@ -290,6 +297,10 @@ test('shares an active solo trip through sign-in, joins via OAuth link with code
   const code = await readCodeFromCrew(hostPage);
   const formatted = `${code.slice(0, 3)}-${code.slice(3)}`;
   await closeSheet(crewDialog(hostPage));
+
+  await add.click();
+  await expect(hostPage.getByLabel('Gear name')).toHaveValue('');
+  await closeSheet(hostPage.getByRole('dialog', { name: 'Add gear' }));
 
   await tabOf(hostPage, 'Map').click();
   const mapCrew = crewButton(hostPage);
@@ -368,8 +379,7 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
   await hostPage.getByLabel('Gear name').fill('R1');
   await hostPage.getByRole('button', { name: 'Add pot', exact: true }).click();
   await expect(hostPage.getByRole('main')).toContainText('R1');
-  const addAgain = hostPage.getByRole('button', { name: 'Add gear' });
-  if (await addAgain.isVisible()) await addAgain.click();
+  await hostPage.getByRole('button', { name: 'Add gear' }).click();
   await hostPage.getByLabel('Gear name').fill('R2');
   await hostPage.getByRole('button', { name: 'Add pot', exact: true }).click();
   await expect(hostPage.getByRole('main')).toContainText('R2');
@@ -894,12 +904,44 @@ test('converges offline bursts, enforces host remove rotation with two-account i
   await closeSheet(crewDialog(crewPage));
 });
 
+const centerOf = (control: Locator) =>
+  control.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return box.y + box.height / 2;
+  });
+
+const onOneLine = (matches: Element[]) => {
+  const count = matches.find((node) => node.getBoundingClientRect().width > 1);
+  if (!count) return false;
+  const range = document.createRange();
+  range.selectNodeContents(count);
+  const rects = [...range.getClientRects()];
+  return (
+    Math.max(...rects.map((rect) => rect.top)) <
+    Math.min(...rects.map((rect) => rect.bottom))
+  );
+};
+
 test('passes WCAG 2.2 AA, focus trap, and responsive geometry on CrewSheet, JoinTripSheet, and compact viewports', async ({
   makeContext
 }) => {
   const { hostPage, crewPage, code } = await setupSharedPair(makeContext, {
     dropInitialPot: true
   });
+
+  for (const width of [393, 320]) {
+    await hostPage.setViewportSize({ width, height: 700 });
+    const end = hostPage.getByRole('button', { name: 'End trip' });
+    const crew = crewButton(hostPage);
+    const heading = hostPage.getByRole('heading', { name: 'Gear' });
+    const add = hostPage.getByRole('button', { name: 'Add gear' });
+    expect(await centerOf(heading)).toBeCloseTo(await centerOf(add), 0);
+    expect(await centerOf(crew)).toBeCloseTo(await centerOf(end), 0);
+    expect((await end.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await expect(end).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    const count = hostPage.getByText('1 in the water', { exact: true });
+    expect(await count.evaluateAll(onOneLine)).toBe(true);
+  }
 
   await crewButton(hostPage).click();
   await expect(crewDialog(hostPage)).toBeVisible();
@@ -911,6 +953,9 @@ test('passes WCAG 2.2 AA, focus trap, and responsive geometry on CrewSheet, Join
 
   await crewPage.setViewportSize({ width: 320, height: 640 });
   await tabOf(crewPage, 'Gear').click();
+  await expect(crewPage.getByRole('button', { name: 'End trip' })).toHaveCount(
+    0
+  );
   await hostPage.getByRole('button', { name: 'Add gear' }).click();
   await hostPage.getByLabel('Gear name').fill('B1');
   await hostPage.getByRole('button', { name: 'Add pot', exact: true }).click();

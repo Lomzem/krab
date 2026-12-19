@@ -2,8 +2,14 @@
   let {
     count,
     label,
-    spoken
-  }: { count: number; label: string; spoken?: string } = $props();
+    spoken,
+    inline = false
+  }: {
+    count: number;
+    label: string;
+    spoken?: string;
+    inline?: boolean;
+  } = $props();
 </script>
 
 <p class="text-sm font-medium text-muted-foreground">
@@ -12,8 +18,9 @@
   {/if}
   <span aria-hidden={spoken ? 'true' : undefined}>
     <strong
-      class="block text-display font-semibold text-foreground tabular-nums"
-      >{count}</strong
+      class="font-semibold text-foreground tabular-nums {inline
+        ? 'text-control'
+        : 'block text-display'}">{count}</strong
     >
     {label}
   </span>

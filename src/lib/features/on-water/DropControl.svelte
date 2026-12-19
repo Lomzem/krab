@@ -27,7 +27,7 @@
     attachPrepare,
     denied,
     busy = false,
-    pending = false,
+    pending,
     repeat,
     ondrop,
     onprepare,
@@ -40,7 +40,7 @@
     attachPrepare: Attachment<HTMLButtonElement>;
     denied: boolean;
     busy?: boolean;
-    pending?: boolean;
+    pending: string | null;
     repeat: PrepSetup | null;
     ondrop: (repeat?: boolean) => void;
     onprepare: () => void;
@@ -186,10 +186,10 @@
                     : undefined}
                   value={item.code}
                   class={[
-                    'relative flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]/dock:px-0.5 @max-[13rem]/dock:text-sm',
+                    'flex min-h-11 max-w-[min(11rem,100%)] min-w-11 flex-none cursor-pointer touch-manipulation items-center gap-1.5 rounded-control border px-3 text-base font-semibold whitespace-nowrap data-checked:border-primary data-checked:bg-primary data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground @max-[13rem]/dock:px-0.5 @max-[13rem]/dock:text-sm',
                     FOCUS_INSET,
                     itemReady
-                      ? 'border-primary-ink bg-accent text-accent-foreground'
+                      ? 'border-primary-ink bg-accent text-accent-foreground underline decoration-2 underline-offset-4'
                       : 'border-border bg-secondary text-foreground'
                   ]}
                 >
@@ -203,12 +203,6 @@
                   ><span class="sr-only"
                     >{itemReady ? `${item.code}, ready` : item.code}</span
                   >
-                  {#if itemReady}
-                    <span
-                      class="size-2 flex-none rounded-full bg-action @max-[13rem]/dock:absolute @max-[13rem]/dock:top-0 @max-[13rem]/dock:right-0"
-                      aria-hidden="true"
-                    ></span>
-                  {/if}
                 </Radio>
               {/each}
             </RadioGroup>
@@ -255,7 +249,7 @@
         {@attach attachPrepare}
         aria-label={board.prepared ? 'Next drop ready' : 'Next drop'}
         class={[
-          'relative flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-control border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]/dock:w-13 @max-[13rem]/dock:w-11 compact:min-h-14',
+          'flex min-h-16 w-14 flex-none touch-manipulation flex-col items-center justify-center gap-0.5 rounded-control border px-1.5 text-center text-xs leading-none font-semibold @max-[21rem]/dock:w-13 @max-[13rem]/dock:w-11 compact:min-h-14',
           FOCUS,
           PRESS,
           board.prepared
@@ -264,20 +258,14 @@
         ]}
         onclick={onprepare}
       >
-        <Icon name="prepare" size={16} />
+        <Icon name={board.prepared ? 'check' : 'prepare'} size={16} />
         <span aria-hidden="true">Next<br />drop</span>
-        {#if board.prepared}
-          <span
-            class="absolute top-1.5 right-1.5 size-2 rounded-full bg-action ring-2 ring-accent"
-            aria-hidden="true"
-          ></span>
-        {/if}
       </Button>
       <Button
         {@attach attachButton}
         aria-disabled={busy || undefined}
-        aria-busy={pending || undefined}
-        data-pending={pending || undefined}
+        aria-busy={pending ? true : undefined}
+        data-pending={pending ? true : undefined}
         aria-describedby={summary ? 'drop-summary' : undefined}
         class={[
           'relative flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-control bg-action px-3 py-1.5 text-title leading-tight font-semibold text-action-foreground active:brightness-95 aria-disabled:opacity-60 data-pending:opacity-100 @max-[21rem]/dock:px-2 compact:min-h-14 compact:py-1',
@@ -310,7 +298,7 @@
           <span
             aria-hidden="true"
             class="absolute inset-0 flex items-center justify-center rounded-control bg-action px-1 text-base"
-            >Saving drop</span
+            >{pending}</span
           >
         {/if}
         <span class="flex max-w-full items-center gap-2">

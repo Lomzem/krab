@@ -20,9 +20,14 @@ const OPEN_FREE_MAP = 'https://tiles.openfreemap.org/';
 const STREET_TILE = /^https:\/\/tiles\.openfreemap\.org\/.*\.png$/;
 const CREDIT_LINE = '© OpenMapTiles © OpenStreetMap';
 
-const dropPotAndOpenMap = async (page: Page) => {
+const dropPotAndOpenMap = async (
+  page: Page,
+  gps: 'browser' | 'held' = 'browser'
+) => {
+  if (gps === 'held') await holdFixes(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
+  if (gps === 'held') await deliverFix(page, { ...MADE_UP_SEA, accuracy: 8 });
   await positionReady(page);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
@@ -616,7 +621,7 @@ test('a Street style that has not arrived after 10 seconds is cancelled and says
   });
   await page.clock.install();
   providers.hold();
-  await dropPotAndOpenMap(page);
+  await dropPotAndOpenMap(page, 'held');
 
   const loading = outageNotice(page, 'Loading map');
   const retryMap = mapArea(page).getByRole('button', { name: 'Retry map' });
@@ -1242,7 +1247,7 @@ test('on a 320 by 568 screen with two named pots and Catch saved, the map credit
   await positionReady(page);
   await tab('Gear').tap();
   for (const name of ['Amber', 'Birch']) {
-    if (name === 'Birch') await button('Add gear').tap();
+    await button('Add gear').tap();
     await page
       .getByRole('textbox', { name: 'Gear name', exact: true })
       .fill(name);
@@ -2067,7 +2072,7 @@ test('on an 852 by 340 screen with text at 200%, Show collected leaves the map r
   await page.clock.install();
   const sheet = page.getByRole('dialog');
   const reveal = mapControl(page, 'Show collected');
-  await dropPotAndOpenMap(page);
+  await dropPotAndOpenMap(page, 'held');
   await potOnMap(page).click();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
   await sheet.getByRole('button', { name: 'Close' }).click();

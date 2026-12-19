@@ -8,7 +8,7 @@
   import GearIcon from './GearIcon.svelte';
   import UncollectedMark from './UncollectedMark.svelte';
   import { DEFAULT_MAP_FILTER, type MapFilter } from './map-filter';
-  import SelectedCheck from './SelectedCheck.svelte';
+  import { DAY_CHOICE } from './controls';
   import Sheet from './Sheet.svelte';
 
   const TITLE_ID = 'map-filter-title';
@@ -37,7 +37,6 @@
   const choiceClass =
     'relative flex min-h-14 touch-manipulation items-center gap-3 bg-secondary px-3.5 py-2 text-base font-medium text-foreground has-data-checked:bg-accent has-data-checked:text-accent-foreground';
   const overlayClass = `peer absolute inset-0 size-full cursor-pointer ${FOCUS_INSET}`;
-  const dayChoiceClass = `relative flex min-h-12 cursor-pointer touch-manipulation items-center justify-center gap-1 rounded-tag px-2 text-center text-base font-medium text-muted-foreground data-checked:bg-primary data-checked:font-semibold data-checked:text-primary-foreground data-checked:focus-visible:outline-primary-foreground ${FOCUS_INSET} ${PRESS}`;
 </script>
 
 <Sheet {open} {onclose} {returnFocus}>
@@ -112,7 +111,7 @@
   </fieldset>
 
   {#if multiDay}
-    <div class="mt-5">
+    <div class="@container mt-5">
       <p
         id="{TITLE_ID}-days"
         class="mb-2 text-xs font-semibold tracking-wider text-muted-foreground uppercase"
@@ -120,7 +119,7 @@
         Days on this trip
       </p>
       <RadioGroup
-        class="grid grid-cols-3 gap-1 rounded-control bg-muted p-1 ring-1 ring-border/80 ring-inset"
+        class="grid gap-1 rounded-control bg-muted p-1 ring-1 ring-border/80 ring-inset @2xs:grid-cols-3"
         aria-labelledby="{TITLE_ID}-days"
         name="map-filter-days"
         bind:value={
@@ -128,9 +127,12 @@
         }
       >
         {#each DAY_CHOICES as choice (choice.days)}
-          <Radio value={choice.days} class={dayChoiceClass}>
-            {choice.name}
-            <SelectedCheck shown={filter.days === choice.days} />
+          <Radio
+            value={choice.days}
+            aria-label={choice.name}
+            class="{DAY_CHOICE} rounded-tag text-muted-foreground data-checked:focus-visible:outline-primary-foreground {FOCUS_INSET} {PRESS}"
+          >
+            {choice.days === 'earlier' ? 'Earlier' : choice.name}
           </Radio>
         {/each}
       </RadioGroup>

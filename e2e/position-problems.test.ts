@@ -4,6 +4,7 @@ import {
   holdStorage,
   positionReady,
   releaseStorage,
+  storedPlacements,
   test,
   toastOf
 } from './fixtures';
@@ -177,6 +178,106 @@ const START = new Date('2031-03-04T05:00:00Z');
 const PAUSED = new Date('2031-03-04T06:00:00Z');
 const MADE_UP_SEA = { latitude: -47.1, longitude: -128.6, accuracy: 5 };
 
+test('a stationary boat keeps direction and saves the next drop at the tap after a silent watch', async ({
+  page
+}) => {
+  await holdFixes(page);
+  await page.clock.install({ time: START });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await page.clock.pauseAt(PAUSED);
+  await deliverFix(page, MADE_UP_SEA);
+  const drop = page.getByRole('button', { name: 'Drop pot' });
+  await drop.click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  const away = { ...MADE_UP_SEA, latitude: -47.1009 };
+  await page.clock.runFor(1000);
+  await deliverFix(page, away);
+  await page.clock.runFor(12000);
+  await expect(
+    page.getByRole('button', { name: /^Nearest gear: / })
+  ).toBeVisible();
+  await page.getByRole('button', { name: /^Nearest gear: / }).click();
+  const sheet = page.getByRole('dialog');
+  await expect(sheet).toContainText('330 ft');
+  await page.keyboard.press('Escape');
+  await drop.click();
+  await expect(toastOf(page)).toContainText('Pot 2 dropped');
+  expect(await storedPlacements(page)).toEqual([
+    { kind: 'pot', placedAt: PAUSED.getTime(), lat: MADE_UP_SEA.latitude },
+    { kind: 'pot', placedAt: PAUSED.getTime() + 13000, lat: away.latitude }
+  ]);
+});
+
+const reportPrompt = (page: Page) =>
+  page.addInitScript(() => {
+    navigator.permissions.query = () =>
+      Promise.resolve({ state: 'prompt' } as PermissionStatus);
+  });
+
+test('a prompt permission query lets the fix expire and the next watch reading place one waiting drop', async ({
+  page
+}) => {
+  await holdFixes(page);
+  await reportPrompt(page);
+  await page.clock.install({ time: START });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await page.clock.pauseAt(PAUSED);
+  await deliverFix(page, MADE_UP_SEA);
+  await page.clock.runFor(5000);
+  await positionReady(page);
+  await page.clock.runFor(1);
+  await expect(
+    page.getByRole('button', { name: 'Centre on my position' })
+  ).toHaveAttribute('aria-disabled', 'true');
+
+  const drop = page.getByRole('button', { name: 'Drop pot', exact: true });
+  await drop.click();
+  await page.clock.runFor(500);
+  await expect(
+    page.getByRole('heading', { name: 'Waiting for position' })
+  ).toBeFocused();
+  await page.clock.runFor(4499);
+  const away = { ...MADE_UP_SEA, latitude: -47.1009 };
+  await deliverFix(page, away, new Date(PAUSED.getTime() + 12000));
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await expect(drop).toBeFocused();
+  await page.clock.runFor(1);
+  expect(await storedPlacements(page)).toEqual([
+    { kind: 'pot', placedAt: PAUSED.getTime() + 5001, lat: away.latitude }
+  ]);
+});
+
+test('a brief wait for GPS keeps keyboard focus and stores one drop at the tap', async ({
+  page
+}) => {
+  await holdFixes(page);
+  await page.clock.install({ time: START });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await page.clock.pauseAt(PAUSED);
+  const drop = page.getByRole('button', { name: 'Drop pot' });
+  await drop.focus();
+  await page.keyboard.press('Enter');
+  await expect(drop).toBeFocused();
+  await expect(drop).toHaveAttribute('aria-busy', 'true');
+  await expect(drop.getByText('Getting position')).toBeVisible();
+  await page.clock.runFor(499);
+  await expect(
+    page.getByRole('button', { name: 'Save without position' })
+  ).toHaveCount(0);
+  const gear = page.getByRole('tab', { name: 'Gear', exact: true });
+  await gear.focus();
+  await deliverFix(page, MADE_UP_SEA);
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await page.clock.runFor(5000);
+  await expect(gear).toBeFocused();
+  expect(await storedPlacements(page)).toEqual([
+    { kind: 'pot', placedAt: PAUSED.getTime(), lat: MADE_UP_SEA.latitude }
+  ]);
+});
+
 const resume = () => {
   document.dispatchEvent(new Event('visibilitychange'));
 };
@@ -285,7 +386,13 @@ test('a fix goes stale just after 5 seconds or on resume without passive Finding
   await expect(page.getByText('Finding position')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Drop pot' }).click();
+  await page.clock.runFor(500);
   await expect.poll(() => waitingForPositionShown(page)).toBe(1);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('button', { name: 'Drop pot' })).toBeFocused();
+  await deliverFix(page, MADE_UP_SEA);
+  await page.clock.runFor(5000);
+  expect(await storedPlacements(page)).toEqual([]);
 });
 
 test('a stale fix shows as Last position with no distances, and Centre on my position waits for a fresh fix', async ({
@@ -376,6 +483,7 @@ test('Drop again from a sheet on Gear shows Waiting for position with Cancel and
 
   await expect(sheet).toBeHidden();
   await expect(gearTab).toHaveAttribute('aria-selected', 'true');
+  await page.clock.runFor(500);
   await expect(
     page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeFocused();
@@ -562,15 +670,15 @@ test('a touch on the nearest gear opens that gear even when a new fix makes othe
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 
-  await deliverFix(page, pot2Pos, PAUSED);
+  await page.clock.runFor(1);
+  await deliverFix(page, pot2Pos);
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 2 dropped');
   await page.mouse.move(0, 0);
   await page.clock.runFor(8001);
   await expect(toastOf(page)).toBeHidden();
 
-  const afterToast = new Date(PAUSED.getTime() + 8001);
-  await deliverFix(page, nearPot1, afterToast);
+  await deliverFix(page, nearPot1);
   await expect(nearest).toContainText('Pot 1');
   await expect(nearest.getByText(/^Nearest(?: ·)?$/)).toBeInViewport({
     ratio: 1
@@ -583,7 +691,8 @@ test('a touch on the nearest gear opens that gear even when a new fix makes othe
     (box?.y ?? 0) + (box?.height ?? 0) / 2
   );
   await page.mouse.down();
-  await deliverFix(page, nearPot2, new Date(afterToast.getTime() + 500));
+  await page.clock.runFor(500);
+  await deliverFix(page, nearPot2);
   await expect(nearest).toContainText('Pot 2');
   await page.mouse.up();
 
@@ -612,12 +721,13 @@ test('a drop with no fix within 5 seconds saves without a position by itself, a 
   const waiting = page.getByRole('heading', { name: 'Waiting for position' });
 
   await dropPot.click();
+  await page.clock.runFor(500);
   await expect(waiting).toBeFocused();
   await expect(waiting).toHaveAccessibleDescription(
     'Saves without position soon'
   );
   await expect(page.getByText('Saves without position in 5s')).toBeVisible();
-  await page.clock.runFor(2000);
+  await page.clock.runFor(1500);
   await expect(page.getByText('Saves without position in 3s')).toBeVisible();
   await page.clock.runFor(2999);
   await expect(page.getByText('Saves without position in 1s')).toBeVisible();
@@ -629,7 +739,8 @@ test('a drop with no fix within 5 seconds saves without a position by itself, a 
   await expect(waiting).toHaveCount(0);
   await expect(dropPot).toBeFocused();
 
-  await deliverFix(page, MADE_UP_SEA, new Date('2031-03-04T06:00:05.500Z'));
+  await page.clock.runFor(500);
+  await deliverFix(page, MADE_UP_SEA);
   await positionReady(page);
   await dropPot.click();
   await expect(toastOf(page)).toContainText('Pot 2 dropped');
@@ -637,9 +748,10 @@ test('a drop with no fix within 5 seconds saves without a position by itself, a 
 
   await page.clock.runFor(5501);
   await dropPot.click();
+  await page.clock.runFor(500);
   await expect(waiting).toBeFocused();
-  await page.clock.runFor(4999);
-  await deliverFix(page, MADE_UP_SEA, new Date('2031-03-04T06:00:15.500Z'));
+  await page.clock.runFor(4499);
+  await deliverFix(page, MADE_UP_SEA);
   await expect(toastOf(page)).toContainText('Pot 3 dropped');
   await expect(toastOf(page)).not.toContainText('no position');
 
@@ -663,12 +775,13 @@ test('once a fix arrives, Cancel and Save without position give way to saving fe
   ).toHaveAttribute('aria-disabled', 'true');
   await page.clock.pauseAt(PAUSED);
   await page.getByRole('button', { name: 'Drop pot' }).click();
+  await page.clock.runFor(500);
   await expect(
     page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeFocused();
 
   await holdStorage(page);
-  await deliverFix(page, MADE_UP_SEA, PAUSED);
+  await deliverFix(page, MADE_UP_SEA);
 
   await expect(
     page.getByRole('heading', { name: 'Saving drop' })
@@ -939,10 +1052,7 @@ test('a dismissed location prompt offers Turn on, which asks again in one tap', 
 }) => {
   await holdFixes(page);
   await page.addInitScript(countAsks);
-  await page.addInitScript(() => {
-    navigator.permissions.query = () =>
-      Promise.resolve({ state: 'prompt' } as PermissionStatus);
-  });
+  await reportPrompt(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await denyLocation(page);

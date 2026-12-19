@@ -1085,13 +1085,14 @@ test('on a long trip the nearest shortcut opens the right pot without duplicatin
   await expect(rows.first().getByRole('button')).toHaveAccessibleName(
     /^Pot 1\b.*30 minutes.*360 feet south, North up/
   );
-  const frame = page.getByText('North up', { exact: true });
-  await expect(frame).toBeInViewport({ ratio: 1 });
+  await expect(rows.first().getByText('S', { exact: true })).toBeVisible();
+  const northUp = page.getByText('North up', { exact: true });
+  await expect(northUp).toBeHidden();
   await expect(rows.last()).toContainText('Pot 10');
   const shortcut = nearest.getByRole('button');
   await expect(shortcut).toBeInViewport({ ratio: 1 });
   await rows.last().scrollIntoViewIfNeeded();
-  await expect(frame).toBeInViewport({ ratio: 1 });
+  await expect(northUp).toBeHidden();
   await shortcut.click();
   await expect(sheet.getByRole('heading', { name: 'Pot 10' })).toBeVisible();
   await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
@@ -1100,13 +1101,14 @@ test('on a long trip the nearest shortcut opens the right pot without duplicatin
   await expect(sheet).toBeHidden();
   await expect(nearest).not.toContainText('Pot 10');
   await expect(nearest).toContainText('ft');
+  await expect(shortcut).toHaveAccessibleName(/360 feet south, North up/);
 
   await letFixAge(page);
   const first = rows.first();
   const before = await first.boundingBox();
   await page.clock.fastForward(6000);
   await expect(first).not.toContainText('ft');
-  await expect(frame).toBeHidden();
+  await expect(northUp).toBeHidden();
   await expect(shortcut).toHaveCount(0);
   expect(await first.boundingBox()).toEqual(before);
 });
