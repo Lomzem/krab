@@ -249,7 +249,7 @@
         data-pending={pending || undefined}
         aria-describedby={summary ? 'drop-summary' : undefined}
         class={[
-          'flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-control bg-action px-3 py-1.5 text-title leading-tight font-semibold text-action-foreground active:brightness-95 aria-disabled:opacity-60 data-pending:opacity-100 @max-[21rem]/dock:px-2 compact:min-h-14 compact:py-1',
+          'relative flex min-h-16 min-w-0 grow-999 touch-manipulation flex-col items-center justify-center rounded-control bg-action px-3 py-1.5 text-title leading-tight font-semibold text-action-foreground active:brightness-95 aria-disabled:opacity-60 data-pending:opacity-100 @max-[21rem]/dock:px-2 compact:min-h-14 compact:py-1',
           FOCUS,
           PRESS,
           selected
@@ -275,6 +275,13 @@
           ondrop();
         }}
       >
+        {#if pending}
+          <span
+            aria-hidden="true"
+            class="absolute inset-0 flex items-center justify-center rounded-control bg-action px-1 text-base"
+            >Saving drop</span
+          >
+        {/if}
         <span class="flex max-w-full items-center gap-2">
           <span class="flex-none @max-[21rem]/dock:hidden"
             ><GearIcon kind={selected?.kind ?? kind} size={22} /></span

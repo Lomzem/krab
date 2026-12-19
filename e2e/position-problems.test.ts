@@ -680,7 +680,7 @@ test('once a fix arrives, Cancel and Save without position give way to saving fe
   await expect(page.getByRole('button', { name: 'Drop pot' })).toBeFocused();
 });
 
-test('a drop with a fresh fix shows saving feedback only once saving has taken half a second, a quick save leaves focus where it is, the map stays in place, and End trip on Gear waits while it saves', async ({
+test('a drop with a fresh fix shows saving feedback immediately and moves focus after half a second, a quick save leaves focus where it is, the map stays in place, and End trip on Gear waits while it saves', async ({
   page
 }) => {
   await holdFixes(page);
@@ -701,6 +701,8 @@ test('a drop with a fresh fix shows saving feedback only once saving has taken h
   await page.keyboard.press('Enter');
   await expect(dropPot).toHaveAttribute('aria-disabled', 'true');
   await expect(dropPot).toHaveAttribute('aria-busy', 'true');
+  await expect(dropPot.getByText('Saving drop')).toBeVisible();
+  await expect(toastOf(page)).toBeHidden();
   await page.clock.runFor(499);
   await expect(saving).toHaveCount(0);
   await expect(dropPot).toHaveAttribute('aria-disabled', 'true');
