@@ -250,6 +250,7 @@
   };
 
   let stopDrag: (() => void) | undefined;
+  let pressedNotice: number | undefined;
   const cancelSwipe = () => {
     stopDrag?.();
     stopDrag = undefined;
@@ -260,6 +261,10 @@
     cancelSwipe();
     if (!item || !notice || covered || !down.isPrimary || down.button !== 0)
       return;
+    if (down.target instanceof Element && down.target.closest('button')) {
+      pressedNotice = notice.key;
+      return;
+    }
     const target = item;
     const { dismiss } = notice;
     const horizontal = (event: PointerEvent) =>
@@ -491,8 +496,16 @@
             class="{ACTION} text-inverse-action underline underline-offset-4 {FOCUS_INVERSE} aria-disabled:text-inverse-foreground/70 aria-disabled:no-underline"
             aria-disabled={blocked ? 'true' : undefined}
             dismiss={false}
-            onAction={() => (blocked ? undefined : onundo(undo))}
-            >Undo</ToastAction
+            onAction={(event) => {
+              if (blocked) return;
+              if (
+                event instanceof MouseEvent &&
+                event.detail > 0 &&
+                pressedNotice !== notice.key
+              )
+                return;
+              return onundo(undo);
+            }}>Undo</ToastAction
           >
         {/if}
         {#if notice}

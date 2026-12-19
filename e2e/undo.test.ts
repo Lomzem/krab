@@ -72,6 +72,43 @@ const expectExpiresAfter = async (page: Page, remaining: number) => {
 const dismissOf = (page: Page) =>
   toastOf(page).getByRole('button', { name: 'Dismiss notification' });
 
+const pressAndSlip = async (page: Page, button: Locator) => {
+  const { clientX, clientY } = (await touchesAt(button)).touches[0];
+  await page.mouse.move(clientX, clientY);
+  await page.mouse.down();
+  await page.mouse.move(clientX + 16, clientY, { steps: 4 });
+};
+
+test('a sideways slip inside Undo or Dismiss still activates that button', async ({
+  page
+}) => {
+  await openWithPausedClock(page);
+  await dropPot(page, 'Pot 1');
+  expect(await storedDrops(page)).toBe(1);
+  await pressAndSlip(page, undoOf(page));
+  await page.mouse.up();
+  await expect(toastOf(page)).toContainText('Pot 1 removed');
+  expect(await storedDrops(page)).toBe(0);
+  await pressAndSlip(page, dismissOf(page));
+  await page.mouse.up();
+  await expect(toastOf(page)).toBeHidden();
+});
+
+test('releasing Undo after a new drop cannot undo the new drop', async ({
+  page
+}) => {
+  await openWithPausedClock(page);
+  await dropPot(page, 'Pot 1');
+  await pressAndSlip(page, undoOf(page));
+  await page.getByRole('button', { name: 'Drop pot' }).press('Enter');
+  await expect(toastOf(page)).toContainText('Pot 2 dropped');
+  await page.mouse.up();
+
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await expect(page.getByRole('main')).toContainText('2 in the water');
+  expect(await storedDrops(page)).toBe(2);
+});
+
 test('horizontal swipes dismiss only the notice that was pressed and never Undo a drop', async ({
   page
 }) => {
