@@ -3,25 +3,46 @@ import { PositionWatch } from './position-watch.svelte';
 
 type Settings = PermissionState | 'no permissions api';
 
-const DENIED = {
-  code: 1,
-  message: 'denied',
-  PERMISSION_DENIED: 1,
-  POSITION_UNAVAILABLE: 2,
-  TIMEOUT: 3
-} as GeolocationPositionError;
+const failure = (code: 1 | 2 | 3) =>
+  ({
+    code,
+    message: 'failed',
+    PERMISSION_DENIED: 1,
+    POSITION_UNAVAILABLE: 2,
+    TIMEOUT: 3
+  }) as GeolocationPositionError;
+
+const DENIED = failure(1);
 
 const phone = (settings: Settings) => {
-  const watches = new Map<number, PositionErrorCallback>();
+  vi.useFakeTimers();
+  type Request = {
+    success: PositionCallback;
+    error: PositionErrorCallback;
+    options: PositionOptions;
+  };
+  const watches = new Map<number, Request>();
+  const requests: Request[] = [];
   let next = 0;
   vi.stubGlobal(
     'document',
     Object.assign(new EventTarget(), { visibilityState: 'visible' })
   );
   const geolocation = {
-    watchPosition: (_: PositionCallback, error: PositionErrorCallback) => {
+    getCurrentPosition: (
+      success: PositionCallback,
+      error: PositionErrorCallback,
+      options: PositionOptions
+    ) => {
+      requests.push({ success, error, options });
+    },
+    watchPosition: (
+      success: PositionCallback,
+      error: PositionErrorCallback,
+      options: PositionOptions
+    ) => {
       next += 1;
-      watches.set(next, error);
+      watches.set(next, { success, error, options });
       return next;
     },
     clearWatch: (id: number) => {
@@ -40,12 +61,18 @@ const phone = (settings: Settings) => {
         }
   );
   const deny = () => {
-    for (const error of watches.values()) error(DENIED);
+    for (const { error } of watches.values()) error(DENIED);
   };
-  return { deny, watching: () => watches.size };
+  return {
+    deny,
+    watching: () => watches.size,
+    current: () => watches.get(next),
+    requests
+  };
 };
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -105,4 +132,190 @@ it('settles an earlier Try again without a fresh page once a newer one starts, a
 it('answers Try again at once when the watch never started', async () => {
   phone('granted');
   await expect(new PositionWatch().retry()).resolves.toBe('answered');
+});
+
+const reading = (timestamp = Date.now()) =>
+  ({
+    timestamp,
+    coords: { latitude: -47.1, longitude: -128.6, accuracy: 5 }
+  }) as GeolocationPosition;
+
+const visible = (shown: boolean) => {
+  Object.assign(document, { visibilityState: shown ? 'visible' : 'hidden' });
+  document.dispatchEvent(new Event('visibilitychange'));
+};
+
+it('renews only after a valid fix and watch silence, before the fix expires', async () => {
+  const { current, requests } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  await vi.advanceTimersByTimeAsync(8000);
+  for (let n = 0; n < 8; n++) {
+    current()?.success(reading());
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  await vi.advanceTimersByTimeAsync(2499);
+  expect(requests).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(501);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.options).toMatchObject({
+    maximumAge: 0,
+    enableHighAccuracy: true
+  });
+  expect(requests[0]?.options.timeout).toBeLessThanOrEqual(10000);
+  await vi.advanceTimersByTimeAsync(700);
+  requests[0]?.success(reading());
+  expect(watch.latest()?.at).toBe(Date.now());
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(2);
+  watch.stop();
+});
+
+it('requests a fresh position on return from a long pause and ignores old callbacks', async () => {
+  const { current, requests } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  const previous = current();
+  previous?.success(reading());
+  const at = Date.now();
+  visible(false);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(requests).toHaveLength(0);
+  visible(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(requests).toHaveLength(1);
+  previous?.success(reading());
+  expect(watch.latest()?.at).toBe(at);
+  requests[0]?.success(reading());
+  expect(watch.latest()?.at).toBe(Date.now());
+  watch.stop();
+});
+
+it('keeps a transient watch error until a new fix, then resumes renewal', async () => {
+  const { current, requests } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  current()?.success(reading());
+  current()?.error(failure(2));
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(watch.off).toBe('unavailable');
+  expect(requests).toHaveLength(0);
+  current()?.success(reading());
+  expect(watch.off).toBeNull();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(1);
+  watch.stop();
+});
+
+it('does not overlap a slow request or let an older response displace a newer fix', async () => {
+  const { current, requests } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  current()?.success(reading());
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(1);
+  const older = reading();
+  await vi.advanceTimersByTimeAsync(1800);
+  const newer = reading();
+  current()?.success(newer);
+  requests[0]?.success(older);
+  current()?.success(older);
+  expect(watch.latest()?.at).toBe(newer.timestamp);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(requests).toHaveLength(2);
+  requests[1]?.success(reading());
+  expect(watch.latest()?.at).toBe(newer.timestamp);
+  watch.stop();
+});
+
+it('does not restart a stopped watch or accept a pending renewal after teardown', async () => {
+  const { current, requests } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  const first = reading();
+  const initial = current();
+  initial?.success(first);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(1);
+  watch.stop();
+  initial?.success(reading());
+  requests[0]?.success(reading());
+  expect(watch.latest()?.at).toBe(first.timestamp);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(requests).toHaveLength(1);
+});
+
+it('preserves a temporary renewal failure as silence and recovers without movement', async () => {
+  const { current, requests } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  const first = reading();
+  current()?.success(first);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(1);
+  requests[0]?.error(failure(3));
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(requests).toHaveLength(1);
+  expect(watch.latest()?.at).toBe(first.timestamp);
+  expect(watch.off).toBeNull();
+  await vi.advanceTimersByTimeAsync(2800);
+  expect(requests).toHaveLength(2);
+  requests[1]?.success(reading());
+  expect(watch.latest()?.at).toBe(Date.now());
+  watch.stop();
+});
+
+it('a renewal denial clears the fix and stops further requests until explicit retry', async () => {
+  const { current, requests, watching } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  current()?.success(reading());
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(1);
+  requests[0]?.error(DENIED);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(watch.denied()).toBe(true);
+  expect(watch.latest()).toBeNull();
+  visible(false);
+  visible(true);
+  expect(watching()).toBe(0);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(requests).toHaveLength(1);
+  watch.stop();
+});
+
+it.each(['denied', 'prompt'] as const)(
+  'never requests a renewal when the permission changes to %s',
+  async (permission) => {
+    const { current, requests } = phone(permission);
+    const watch = new PositionWatch();
+    watch.start();
+    current()?.success(reading());
+    await vi.advanceTimersByTimeAsync(12000);
+    expect(requests).toHaveLength(0);
+    expect(watch.denied()).toBe(true);
+    expect(watch.latest()).toBeNull();
+    watch.stop();
+  }
+);
+
+it('discarding a repeated reading does not extend its lifetime or cause a request loop', async () => {
+  const { current, requests } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  const first = reading();
+  current()?.success(first);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(requests).toHaveLength(1);
+  requests[0]?.success(first);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(requests).toHaveLength(1);
+  expect(watch.latest()?.at).toBe(first.timestamp);
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(requests).toHaveLength(2);
+  requests[1]?.success(reading());
+  expect(watch.latest()?.at).toBe(Date.now());
+  watch.stop();
 });

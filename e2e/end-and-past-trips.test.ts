@@ -302,6 +302,7 @@ test('a past trip lists its collected and uncollected gear, saves an edited catc
   await letFixAge(page);
   await page.clock.fastForward('00:06');
   await page.getByRole('button', { name: 'Drop net' }).click();
+  await page.clock.runFor(500);
   await page.getByRole('button', { name: 'Save without position' }).click();
   await expect(toastOf(page)).toContainText('Net 2 dropped');
   await endTheTrip(page, '2 uncollected');

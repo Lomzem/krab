@@ -83,7 +83,7 @@
   import { TABS, tabOf, type Tab } from './tabs';
 
   const TICK_MS = 15_000;
-  const SAVING_SHOWN_AFTER_MS = 500;
+  const DROP_PANEL_AFTER_MS = 500;
   const FONT_WAIT_MS = 120;
   const PREFETCH_MS = 1500;
   const INTER = 'Inter Variable Web';
@@ -315,18 +315,22 @@
   const busy = $derived(water.pending !== null || water.retrying);
   let skippedAttempt = $state.raw<DropAttempt | null>(null);
   const savingAttempt = $derived(water.pending?.attempt ?? null);
+  const waitedForPosition = $derived(
+    water.pending?.waited && water.pending.attempt !== skippedAttempt
+  );
   const acquiringAttempt = $derived(
-    water.pending?.phase === 'acquiring' &&
-      water.pending.attempt !== skippedAttempt
+    waitedForPosition && water.pending?.phase === 'acquiring'
       ? water.pending.attempt
       : null
   );
   const acquiring = $derived(acquiringAttempt !== null);
-  const savingShown = $derived(
-    water.pending !== null &&
-      ((water.pending.waited && skippedAttempt !== water.pending.attempt) ||
-        slowAttempt === water.pending.attempt)
+  const showDropPanel = $derived(
+    savingAttempt !== null && slowAttempt === savingAttempt
   );
+  const pendingLabel = $derived.by(() => {
+    if (acquiring) return 'Getting position';
+    return water.pending ? 'Saving drop' : null;
+  });
 
   const gearSheet = new GearSheetSession({
     trips: () => allTrips,
@@ -389,7 +393,7 @@
       : null
   );
   const panelShown = $derived(
-    tab === 'map' || (tab === 'gear' && (acquiring || savingShown))
+    tab === 'map' || (tab === 'gear' && (waitedForPosition || showDropPanel))
   );
   const rowShown = $derived(
     tab === 'map' ||
@@ -476,14 +480,14 @@
     if (!attempt) return;
     const timer = setTimeout(() => {
       slowAttempt = attempt;
-    }, SAVING_SHOWN_AFTER_MS);
+    }, DROP_PANEL_AFTER_MS);
     return () => {
       clearTimeout(timer);
     };
   });
 
   $effect(() => {
-    if (acquiring || savingShown) dropReplaced = true;
+    if (showDropPanel) dropReplaced = true;
   });
 
   $effect(() => {
@@ -778,7 +782,7 @@
     };
 
   const sheetReturnFocus = $derived(
-    pastShow !== null || (droppingAgain && (acquiring || savingShown))
+    pastShow !== null || (droppingAgain && showDropPanel)
       ? 'none'
       : () =>
           showOnMap === null
@@ -1528,14 +1532,14 @@
       <div
         class="row-start-2 mx-auto grid min-h-20 w-full max-w-2xl content-center px-3 py-2 md:pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] compact:min-h-18 compact:py-1 md:compact:pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]"
       >
-        {#if acquiringAttempt}
+        {#if showDropPanel && acquiringAttempt}
           <GettingPosition
             deadline={acquiringAttempt.deadline}
             now={acquireNow}
             oncancel={acquiringAttempt.cancel}
             onskip={acquiringAttempt.saveWithoutPosition}
           />
-        {:else if savingShown}
+        {:else if showDropPanel}
           <SavingDrop />
         {:else if tab === 'map' && locationMode !== 'intro'}
           <section aria-label="Drop gear">
@@ -1547,7 +1551,7 @@
               })}
               denied={locationOff !== null}
               busy={water.placementBlocked(board.selected?.code)}
-              pending={water.pending !== null}
+              pending={pendingLabel}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
                 prepareButton = element;
               })}
@@ -1562,6 +1566,8 @@
               }}
             />
           </section>
+        {:else if tab === 'gear'}
+          <p role="status" class="text-center font-semibold">{pendingLabel}</p>
         {:else if tab === 'map'}
           <LocationIntro
             dropKind={board.configured ? null : kind}

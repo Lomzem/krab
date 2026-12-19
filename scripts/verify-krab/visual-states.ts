@@ -40,6 +40,7 @@ test('visual inventory through a dense overnight trip', async ({
 }, info) => {
   test.setTimeout(90000);
   const { capture, keep, log } = recorder(page, info, 'visual-inventory', 'UI');
+  await page.context().grantPermissions(['geolocation']);
   await holdFixes(page);
   await installClockWithoutSheetSprings(page, EVENING);
   await page.clock.pauseAt(EVENING);
@@ -82,6 +83,7 @@ test('visual inventory through a dense overnight trip', async ({
   await tab('Map').click();
   await capture('05-empty-map');
   await page.getByRole('button', { name: 'Drop pot' }).click();
+  await page.clock.runFor(500);
   await expect(
     page.getByRole('heading', { name: 'Waiting for position' })
   ).toBeVisible();
@@ -366,6 +368,7 @@ test('visual inventory for bait picker', async ({ page }, info) => {
     'visual-inventory',
     'Bait'
   );
+  await page.context().grantPermissions(['geolocation']);
   await holdFixes(page);
   await installClockWithoutSheetSprings(page, EVENING);
   await page.clock.pauseAt(EVENING);

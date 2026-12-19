@@ -25,6 +25,7 @@ import {
   watchMembers
 } from '../convex/shared';
 import { MADE_UP_SEA } from '../playwright.config';
+import { stationaryFixes } from './held-geolocation';
 
 export const CLERK_HOST = 'fictional-crew-42.clerk.accounts.dev';
 export const CONVEX_ORIGIN = 'https://fictional-crew-42.convex.cloud';
@@ -456,8 +457,8 @@ const serveTileRoute = (route: Route) =>
 export const createRelayContext = async (
   browser: Browser,
   options: BrowserContextOptions = {}
-): Promise<BrowserContext> =>
-  browser.newContext({
+): Promise<BrowserContext> => {
+  const context = await browser.newContext({
     ...devices['iPhone 17'],
     geolocation: { ...MADE_UP_SEA, accuracy: 8 },
     permissions: ['geolocation'],
@@ -465,6 +466,9 @@ export const createRelayContext = async (
     serviceWorkers: 'block',
     ...options
   });
+  await stationaryFixes(context);
+  return context;
+};
 
 export const openPage = async (
   context: BrowserContext,

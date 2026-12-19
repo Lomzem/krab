@@ -6,6 +6,8 @@ import {
   type Route
 } from '@playwright/test';
 
+import { stationaryFixes } from './held-geolocation';
+
 export { expect };
 
 const OPEN_FREE_MAP = 'https://tiles.openfreemap.org/**';
@@ -96,6 +98,7 @@ export const test = base.extend<{ providers: Providers }>({
   serviceWorkers: 'block',
   providers: [
     async ({ context }, use) => {
+      await stationaryFixes(context);
       await serveProviders(context, use);
     },
     { auto: true }
