@@ -14,6 +14,7 @@ const PERMISSION_DENIED = 1;
 const MOVING_MPS = 0.5;
 const POSITION_OPTIONS = { enableHighAccuracy: true, maximumAge: 0 };
 const RENEW_AFTER_MS = 4000;
+const MAX_CLOCK_SKEW_MS = 2000;
 
 const geolocation = (): Geolocation | undefined => {
   const api = (navigator as Partial<Navigator>).geolocation;
@@ -48,6 +49,7 @@ export class PositionWatch implements PositionSource {
   #session = 0;
   #renewal: ReturnType<typeof setTimeout> | undefined;
   #nextRequestAt = 0;
+  #lastSourceAt = 0;
 
   readonly latest = () => this.fix;
 
@@ -137,7 +139,8 @@ export class PositionWatch implements PositionSource {
       revision === this.#revision && document.visibilityState === 'visible';
     const permission = await settingNow();
     if (!current()) return;
-    if (permission === 'prompt' || permission === 'denied') {
+    if (permission === 'prompt') return;
+    if (permission === 'denied') {
       this.#deny(permission);
       return;
     }
@@ -161,23 +164,26 @@ export class PositionWatch implements PositionSource {
   #onPosition(position: GeolocationPosition, renewalDeadline?: number) {
     const renewal = renewalDeadline !== undefined;
     const now = Date.now();
+    const { timestamp } = position;
+    const at = Math.min(timestamp, now);
     if (
-      !Number.isFinite(position.timestamp) ||
-      position.timestamp > now ||
-      (this.fix && position.timestamp < this.fix.at) ||
-      (renewal &&
-        (now > renewalDeadline || position.timestamp === this.fix?.at))
+      !Number.isFinite(timestamp) ||
+      timestamp > now + MAX_CLOCK_SKEW_MS ||
+      timestamp <= this.#lastSourceAt ||
+      (this.fix && at < this.fix.at) ||
+      (renewal && now > renewalDeadline)
     ) {
       if (renewal) this.#scheduleRenewal();
       return;
     }
     this.#revision += 1;
     this.off = null;
+    this.#lastSourceAt = timestamp;
     this.fix = {
       lat: position.coords.latitude,
       lon: position.coords.longitude,
       accuracyM: position.coords.accuracy,
-      at: position.timestamp
+      at
     };
     this.courseDeg = courseOf(position.coords);
     this.#scheduleRenewal();
@@ -197,6 +203,7 @@ export class PositionWatch implements PositionSource {
 
   #deny(permission?: PermissionState) {
     this.#sync(false);
+    this.#lastSourceAt = 0;
     this.fix = null;
     this.courseDeg = null;
     this.off = 'denied';

@@ -290,25 +290,66 @@ it('a renewal denial clears the fix and stops further requests until explicit re
   watch.stop();
 });
 
-it.each(['denied', 'prompt'] as const)(
-  'never requests a renewal when the permission changes to %s',
-  async (permission) => {
-    const { current, requests } = phone(permission);
-    const watch = new PositionWatch();
-    watch.start();
-    current()?.success(reading());
-    await vi.advanceTimersByTimeAsync(12000);
-    expect(requests).toHaveLength(0);
-    expect(watch.denied()).toBe(true);
-    expect(watch.latest()).toBeNull();
-    watch.stop();
-  }
-);
+it('stops the watch and clears the fix when permission changes to denied', async () => {
+  const { current, requests, watching } = phone('denied');
+  const watch = new PositionWatch();
+  watch.start();
+  current()?.success(reading());
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(requests).toHaveLength(0);
+  expect(watch.off).toBe('denied');
+  expect(watching()).toBe(0);
+  expect(watch.latest()).toBeNull();
+  watch.stop();
+});
+
+it('skips renewal on prompt and keeps the same watch as the fix ages', async () => {
+  const { current, requests, watching } = phone('prompt');
+  const watch = new PositionWatch();
+  watch.start();
+  const original = current();
+  const first = reading();
+  original?.success(first);
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(requests).toHaveLength(0);
+  expect(watching()).toBe(1);
+  expect(watch.off).toBeNull();
+  expect(watch.latest()?.at).toBe(first.timestamp);
+  original?.success(reading());
+  expect(watch.latest()?.at).toBe(Date.now());
+  watch.stop();
+});
+
+it('bounds fast GPS clocks at receipt and ignores repeated or older readings from either source', async () => {
+  const { current, requests } = phone('granted');
+  const watch = new PositionWatch();
+  watch.start();
+  const start = Date.now();
+  const first = reading(start + 2000);
+  current()?.success(first);
+  expect(watch.latest()?.at).toBe(start);
+  await vi.advanceTimersByTimeAsync(1000);
+  current()?.success(first);
+  current()?.success(reading(start + 1500));
+  expect(watch.latest()?.at).toBe(start);
+
+  await vi.advanceTimersByTimeAsync(3000);
+  requests[0]?.success(first);
+  expect(watch.latest()?.at).toBe(start);
+  await vi.advanceTimersByTimeAsync(4000);
+  const renewed = reading(Date.now() + 1);
+  requests[1]?.success(renewed);
+  expect(watch.latest()?.at).toBe(start + 8000);
+  await vi.advanceTimersByTimeAsync(1000);
+  current()?.success(renewed);
+  expect(watch.latest()?.at).toBe(start + 8000);
+  watch.stop();
+});
 
 it.each([
   { kind: 'repeated', reply: (first: GeolocationPosition) => first },
   { kind: 'nonfinite', reply: () => reading(NaN) },
-  { kind: 'future', reply: () => reading(Date.now() + 1) }
+  { kind: 'out of range', reply: () => reading(Date.now() + 2001) }
 ])('retries after a $kind timestamp without looping', async ({ reply }) => {
   const { current, requests } = phone('granted');
   const watch = new PositionWatch();

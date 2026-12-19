@@ -209,6 +209,46 @@ test('a stationary boat keeps direction and saves the next drop at the tap after
   ]);
 });
 
+const reportPrompt = (page: Page) =>
+  page.addInitScript(() => {
+    navigator.permissions.query = () =>
+      Promise.resolve({ state: 'prompt' } as PermissionStatus);
+  });
+
+test('a prompt permission query lets the fix expire and the next watch reading place one waiting drop', async ({
+  page
+}) => {
+  await holdFixes(page);
+  await reportPrompt(page);
+  await page.clock.install({ time: START });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await page.clock.pauseAt(PAUSED);
+  await deliverFix(page, MADE_UP_SEA);
+  await page.clock.runFor(5000);
+  await positionReady(page);
+  await page.clock.runFor(1);
+  await expect(
+    page.getByRole('button', { name: 'Centre on my position' })
+  ).toHaveAttribute('aria-disabled', 'true');
+
+  const drop = page.getByRole('button', { name: 'Drop pot', exact: true });
+  await drop.click();
+  await page.clock.runFor(500);
+  await expect(
+    page.getByRole('heading', { name: 'Waiting for position' })
+  ).toBeFocused();
+  await page.clock.runFor(4499);
+  const away = { ...MADE_UP_SEA, latitude: -47.1009 };
+  await deliverFix(page, away, new Date(PAUSED.getTime() + 12000));
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await expect(drop).toBeFocused();
+  await page.clock.runFor(1);
+  expect(await storedPlacements(page)).toEqual([
+    { kind: 'pot', placedAt: PAUSED.getTime() + 5001, lat: away.latitude }
+  ]);
+});
+
 test('a brief wait for GPS keeps keyboard focus and stores one drop at the tap', async ({
   page
 }) => {
@@ -1012,10 +1052,7 @@ test('a dismissed location prompt offers Turn on, which asks again in one tap', 
 }) => {
   await holdFixes(page);
   await page.addInitScript(countAsks);
-  await page.addInitScript(() => {
-    navigator.permissions.query = () =>
-      Promise.resolve({ state: 'prompt' } as PermissionStatus);
-  });
+  await reportPrompt(page);
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   await denyLocation(page);
