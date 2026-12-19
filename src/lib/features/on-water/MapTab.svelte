@@ -71,7 +71,7 @@
     onshown: () => void;
     onopen: (origin: SheetOrigin) => void;
     newest: string | null;
-    ongear: () => void;
+    ongear: (event: MouseEvent) => void;
     crew?: {
       readonly count: number;
       readonly status: SharedStatus;

@@ -1206,10 +1206,14 @@
           newest={water.notice?.offer.action === 'undo-drop'
             ? water.notice.offer.dropId
             : null}
-          ongear={() =>
+          ongear={({ currentTarget }) =>
             void switchTo('gear').then(async () => {
               await gearListView.request();
-              if (tab === 'gear' && document.activeElement === document.body)
+              const active = document.activeElement;
+              if (
+                tab === 'gear' &&
+                (active === currentTarget || active === document.body)
+              )
                 gearHeading?.focus();
             })}
           crew={mapCrew}

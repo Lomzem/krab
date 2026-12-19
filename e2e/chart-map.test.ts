@@ -2800,13 +2800,7 @@ for (const [colorScheme, ring] of [
   });
 }
 
-test('when the map cannot start, Show on map leaves no pending show, so a gear sheet closed later on Gear returns focus to its row', async ({
-  page
-}) => {
-  const sheet = page.getByRole('dialog');
-  const gearTab = page.getByRole('tab', { name: 'Gear', exact: true });
-  const pot1 = gearRow(page, 'Pot 1');
-
+const dropWithoutWebGL = async (page: Page) => {
   await page.addInitScript(() => {
     const canvas: {
       getContext: (
@@ -2827,6 +2821,29 @@ test('when the map cannot start, Show on map leaves no pending show, so a gear s
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await expect(page.getByText("This phone can't show maps")).toBeVisible();
+};
+
+test('when the map cannot start, Enter on Show gear list focuses the heading even after Gear has loaded', async ({
+  page
+}) => {
+  await dropWithoutWebGL(page);
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await expect(gearRow(page, 'Pot 1')).toBeVisible();
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await page.getByRole('button', { name: 'Show gear list' }).press('Enter');
+  await expect(
+    page.getByRole('heading', { name: 'Gear', level: 1 })
+  ).toBeFocused();
+});
+
+test('when the map cannot start, Show on map leaves no pending show, so a gear sheet closed later on Gear returns focus to its row', async ({
+  page
+}) => {
+  const sheet = page.getByRole('dialog');
+  const gearTab = page.getByRole('tab', { name: 'Gear', exact: true });
+  const pot1 = gearRow(page, 'Pot 1');
+
+  await dropWithoutWebGL(page);
   await page.getByRole('button', { name: 'Show gear list' }).click();
   await expect(gearTab).toHaveAttribute('aria-selected', 'true');
   await expect(
