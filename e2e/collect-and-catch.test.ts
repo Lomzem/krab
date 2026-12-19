@@ -948,7 +948,7 @@ test('the open sheet shows what Collect and End trip did, including a failed wri
   await expect(ask.getByRole('button', { name: 'End trip' })).toBeVisible();
 });
 
-test('on a long unnamed trip, Collected stays open with Show more past 20, and Search finds collected and in-water gear with a one-tap Clear search', async ({
+test('on a long unnamed trip, Collected stays open with Show more past 20, and Search finds collected and in-water gear by name or label with a one-tap Clear search', async ({
   page
 }) => {
   await page.goto('/');
@@ -972,13 +972,25 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
   ).toHaveCount(0);
   await expect(rows.nth(20).getByRole('button')).toBeFocused();
 
+  const potButton = (name: string) =>
+    page
+      .getByRole('main')
+      .getByRole('button', { name: new RegExp(`^${name}`) });
+  await potButton('Pot 24').click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByLabel('Label').fill('red float');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet).toBeHidden();
+
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   const search = page.getByRole('textbox', { name: 'Search gear' });
   await search.fill('Pot 2');
   await expect(rows).toHaveText([/Pot 22 /, /Pot 21 /, /Pot 20 /, /Pot 2 /]);
-  await expect(
-    page.getByRole('main').getByRole('button', { name: /^Pot 24/ })
-  ).toBeVisible();
+  await expect(potButton('Pot 24')).toBeVisible();
+  await search.fill('Red Float');
+  await expect(potButton('Pot 24')).toBeVisible();
+  await expect(potButton('Pot 23')).toHaveCount(0);
+  await expect(rows).toHaveCount(0);
   await search.fill('Pot 99');
   await expect(page.getByText('No matching gear')).toBeVisible();
   await page

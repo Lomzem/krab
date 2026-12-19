@@ -399,25 +399,32 @@
       count: liveGear?.inWater.length ?? 0
     }
   ] as const);
-  const matches = (name: string) =>
-    !search || gearCodeKey(name).includes(gearCodeKey(search));
+  const matches = (name: string, label = '') => {
+    if (!search) return true;
+    const key = gearCodeKey(search);
+    return gearCodeKey(name).includes(key) || gearCodeKey(label).includes(key);
+  };
   const aboard = $derived(
     filter === 'all'
       ? (liveGear?.aboard
-          .filter((row) => matches(row.name))
+          .filter((row) => matches(row.name, row.drop.label))
           .toSorted(compareGearRows) ?? [])
       : []
   );
   const matchingSlots = (source: GearBoard) =>
     source.slots.filter(
       (slot) =>
-        (filter === 'all' || slot.state === filter) && matches(slot.item.code)
+        (filter === 'all' || slot.state === filter) &&
+        matches(
+          slot.item.code,
+          slot.state === 'in-water' ? slot.row.drop.label : ''
+        )
     );
   const slots = $derived(matchingSlots(liveBoard));
   const extras = $derived(
     filter === 'all' || filter === 'in-water'
       ? liveBoard.extraInWater
-          .filter((row) => matches(row.name))
+          .filter((row) => matches(row.name, row.drop.label))
           .toSorted(compareGearRows)
       : []
   );
@@ -425,7 +432,9 @@
   const COLLECTED_SHOWN = 20;
   let collectedExpanded = $state(false);
   const matchingCollected = $derived(
-    filter === 'all' ? collected.filter((row) => matches(row.name)) : []
+    filter === 'all'
+      ? collected.filter((row) => matches(row.name, row.drop.label))
+      : []
   );
   const collectedCut = $derived(
     !collectedExpanded && !search && matchingCollected.length > COLLECTED_SHOWN
