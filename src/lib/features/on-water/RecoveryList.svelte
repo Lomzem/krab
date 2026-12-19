@@ -24,6 +24,8 @@
   let busy = $state(false);
   let error = $state('');
   let copied = $state('');
+  let section = $state<HTMLElement>();
+  let reviewHeight = $state(0);
   let heading = $state<HTMLHeadingElement>();
   let undoButton = $state<HTMLButtonElement>();
 
@@ -36,6 +38,9 @@
 
   const discard = async () => {
     if (busy || !selected) return;
+    if (section && shared.recovery.length === 1) {
+      reviewHeight = Math.min(section.offsetHeight, window.innerHeight / 2);
+    }
     busy = true;
     error = '';
     const discarded = await shared.discardRecovery(selected.id);
@@ -64,10 +69,17 @@
   };
 </script>
 
-{#if shared.recovery.length > 0 || shared.canUndoDiscard}
+{#if shared.recovery.length > 0 || shared.canUndoDiscard || busy}
   <section
+    bind:this={section}
+    style:min-height={busy || shared.canUndoDiscard
+      ? `${String(reviewHeight)}px`
+      : undefined}
     aria-label="Unsent edits"
-    class={['grid gap-2', inAccount && 'mb-4 border-b border-border pb-4']}
+    class={[
+      'grid content-start gap-2',
+      inAccount && 'mb-4 border-b border-border pb-4'
+    ]}
   >
     {#if shared.canUndoDiscard}
       <div
