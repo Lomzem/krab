@@ -219,7 +219,7 @@ const openAccount = async (page: Page) => {
   return page.getByRole('dialog', { name: 'Account' });
 };
 
-test('Account follows a held first install and retries a failed download without losing the trip', async ({
+test('Account stays quiet during first install and retries a failed download without losing the trip', async ({
   context,
   page
 }) => {
@@ -228,16 +228,30 @@ test('Account follows a held first install and retries a failed download without
   await page.goto(site.origin);
   await expect.poll(() => site.served()).toContain('/terms.txt');
   const account = await openAccount(page);
-  await expect(account.getByText('Preparing offline access')).toBeVisible();
+  const access = account.getByRole('status', { name: 'Offline access' });
+  await expect(
+    account.getByText(/Check existing session|Cloud sync unavailable/)
+  ).toBeVisible();
+  await expect(access).toHaveCount(0);
   const close = account.getByRole('button', { name: 'Close' });
   await close.click();
   await site.deploy(CURRENT_BUILD);
   await expect(toastOf(page)).toContainText('Retry in Account');
   await dropPot(page);
   await openAccount(page);
-  await expect(account.getByText("Can't reopen offline")).toBeVisible();
-  await account.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(account.getByText('Krab opens offline')).toBeVisible();
+  await expect(access).toHaveText("Can't reopen offline");
+  const retry = account.getByRole('button', { name: 'Retry', exact: true });
+  await site.deploy(CURRENT_BUILD, {}, '/terms.txt');
+  await retry.press('Enter');
+  await expect.poll(() => site.served()).toContain('/terms.txt');
+  await expect(access).toHaveText('Preparing offline access');
+  await expect(retry).toBeDisabled();
+  await site.deploy(CURRENT_BUILD);
+  await expect(access).toHaveText("Can't reopen offline");
+  await expect(retry).toBeFocused();
+  await retry.press('Enter');
+  await expect(access).toHaveText('Offline ready');
+  await expect(access).toBeFocused();
   await close.click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 
@@ -269,8 +283,14 @@ test('Account checks the controlling worker again even when another cache has a 
   const site = openSite(4186);
   await site.deploy(CURRENT_BUILD);
   await page.goto(site.origin);
+  await workerReady(page);
+  await expect.poll(() => controlled(page)).toBe(true);
   const account = await openAccount(page);
-  await expect(account.getByText('Krab opens offline')).toBeVisible();
+  const access = account.getByRole('status', { name: 'Offline access' });
+  await expect(
+    account.getByText(/Check existing session|Cloud sync unavailable/)
+  ).toBeVisible();
+  await expect(access).toHaveCount(0);
   await account.getByRole('button', { name: 'Close' }).click();
   const removed = await page.evaluate(async () => {
     const [active] = await caches.keys();
@@ -280,9 +300,13 @@ test('Account checks the controlling worker again even when another cache has a 
   });
   expect(removed).toBe(true);
   await openAccount(page);
-  await expect(account.getByText("Can't reopen offline")).toBeVisible();
+  await expect(access).toHaveText("Can't reopen offline");
   await account.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect(account.getByText('Krab opens offline')).toBeVisible();
+  await expect(access).toHaveText('Offline ready');
+  await account.getByRole('button', { name: 'Close' }).click();
+  await openAccount(page);
+  await expect(account).toBeVisible();
+  await expect(access).toHaveCount(0);
   await goOffline(context, site);
   const offline = await launch(context, site);
   await expect(

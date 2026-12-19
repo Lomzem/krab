@@ -24,6 +24,8 @@
   const PROBLEM_ID = 'account-problem';
   const CHECK_ID = 'account-check';
   const BACK_UP_ID = 'account-back-up';
+  const OFFLINE_ID = 'offline-access';
+  const RETRY_OFFLINE_ID = 'retry-offline';
   const RETRY_SIGN_OUT_ID = 'retry-sign-out';
 
   type Busy = 'check' | 'send' | 'verify' | Provider | 'sign-out' | null;
@@ -64,9 +66,6 @@
     offline,
     cloud,
     shared = null,
-    onshare,
-    onjoin,
-    oncrew,
     onclose,
     returnFocus
   }: {
@@ -74,9 +73,6 @@
     offline: OfflineAccess;
     cloud: CloudSync;
     shared?: SharedSessionController | null;
-    onshare?: () => void;
-    onjoin?: () => void;
-    oncrew?: () => void;
     onclose: () => void;
     returnFocus: () => HTMLElement | null | undefined;
   } = $props();
@@ -93,9 +89,6 @@
 
   const status = $derived<CloudStatus>(cloud.status);
   const activeGuest = $derived(Boolean(shared?.active && shared.isGuest));
-  const showSharedSignedOut = $derived(
-    cloud.sharedConfigured && !cloud.expired
-  );
   const codeReady = $derived(/^\d{6}$/.test(code));
   const emailInvalid = $derived(problem === 'email' || problem === 'no-email');
   const codeInvalid = $derived(
@@ -148,6 +141,14 @@
     await tick();
     if (open) document.getElementById(id)?.focus();
   };
+
+  $effect.pre(() => {
+    if (
+      offline.status === 'repaired' &&
+      document.activeElement?.id === RETRY_OFFLINE_ID
+    )
+      void focus(OFFLINE_ID);
+  });
 
   $effect(() => {
     if (busy !== 'check' || cloud.checking) return;
@@ -320,9 +321,6 @@
   {/if}
   {#if status.kind === 'unconfigured'}
     <p class="text-base text-muted-foreground">Cloud sync unavailable</p>
-    {#if showSharedSignedOut}
-      {@render sharedSection(false)}
-    {/if}
   {:else if signingOut}
     {#if busy === 'sign-out'}
       <p role="status">Signing out</p>
@@ -369,9 +367,6 @@
         </dd>
       </div>
     </dl>
-    {#if cloud.sharedConfigured}
-      {@render sharedSection(true)}
-    {/if}
   {:else if cloud.checking}
     <p role="status">Checking account</p>
   {:else}
@@ -532,32 +527,34 @@
         >
       {/if}
     </form>
-    {#if !destination && showSharedSignedOut}
-      <div class="mx-auto max-w-md">
-        {@render sharedSection(false)}
-      </div>
-    {/if}
   {/if}
-  {#if offline.status}
+  {#if offline.status && offline.status !== 'ready'}
+    {@const retrying = offline.status === 'retrying'}
     <div
       class="mx-auto mt-4 flex max-w-md flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
     >
       <p
         role="status"
+        id={OFFLINE_ID}
+        tabindex="-1"
         aria-label="Offline access"
         class="text-base text-muted-foreground"
       >
-        {#if offline.status === 'ready'}
-          Krab opens offline
+        {#if offline.status === 'repaired'}
+          Offline ready
         {:else if offline.status === 'failed'}
           Can't reopen offline
         {:else}
           Preparing offline access
         {/if}
       </p>
-      {#if offline.status === 'failed'}
-        <UiButton size="compact" onclick={() => void offline.refresh(true)}
-          >Retry</UiButton
+      {#if offline.status !== 'repaired'}
+        <UiButton
+          id={RETRY_OFFLINE_ID}
+          size="compact"
+          pending={retrying}
+          aria-disabled={retrying}
+          onclick={() => void offline.refresh(true)}>Retry</UiButton
         >
       {/if}
     </div>
@@ -590,56 +587,6 @@
     <p>Past trips when signed out</p>
   </Confirm>
 </Sheet>
-
-{#snippet sharedSection(allowShare: boolean)}
-  {@const showCrew = Boolean(shared?.active && shared.session)}
-  {@const showShare = !showCrew && allowShare && cloud.canShare}
-  {@const showJoin =
-    !showCrew && cloud.canJoin && (allowShare || cloud.guestEligible)}
-  {#if showCrew || showShare || showJoin}
-    <div class="mt-4 grid gap-3 border-t border-border pt-4">
-      <p class="text-base font-semibold">Shared trip</p>
-      {#if showCrew && shared?.session}
-        <UiButton
-          size="compact"
-          variant="outline"
-          aria-haspopup="dialog"
-          onclick={() => {
-            onclose();
-            oncrew?.();
-          }}>Crew {shared.session.memberCount}</UiButton
-        >
-      {:else if showShare || showJoin}
-        <div class="flex flex-wrap gap-2">
-          {#if showShare}
-            <UiButton
-              size="compact"
-              variant="outline"
-              class="flex-1"
-              aria-haspopup="dialog"
-              onclick={() => {
-                onclose();
-                onshare?.();
-              }}>Share trip</UiButton
-            >
-          {/if}
-          {#if showJoin}
-            <UiButton
-              size="compact"
-              variant="outline"
-              class="flex-1"
-              aria-haspopup="dialog"
-              onclick={() => {
-                onclose();
-                onjoin?.();
-              }}>Join trip</UiButton
-            >
-          {/if}
-        </div>
-      {/if}
-    </div>
-  {/if}
-{/snippet}
 
 {#snippet actions()}
   {#if status.kind === 'signed-in'}
