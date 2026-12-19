@@ -7,14 +7,14 @@ description: 'Formally verify Krab multiplayer sync protocol invariants with TLC
 
 Model-checks Krab's multiplayer and accountless guest sync protocol (`tla/KrabMultiplayer.tla`) across its 6 exhaustive TLC lanes.
 
-**Sync commit:** `bfb4ee8f838bd114f53abc467bd4cff839ef28ea`
+**Sync commit:** `4e0e6021e848021053054f3a712fa30e37a661e4`
 
 ## Workflow
 
 ### 1. Check scope against the sync commit
 
 ```sh
-git diff --stat bfb4ee8f838bd114f53abc467bd4cff839ef28ea -- \
+git diff --stat 4e0e6021e848021053054f3a712fa30e37a661e4 -- \
   convex/shared.ts convex/sharedReducer.ts \
   src/lib/features/trip/storage.ts src/lib/features/trip/sync.ts \
   src/lib/features/trip/shared-store.ts src/lib/features/trip/shared-projection.ts \
@@ -100,4 +100,5 @@ Read every TLC pass or failure with `/statechart` (invoke `/statechart` by name 
 - **Out of scope:**
   - SHA-256 hashing, CSPRNG entropy, rate-limit counters, 512 KiB ceilings, and Convex V8 runtime → `shared-backend.test.ts`, `shared-parity.test.ts`.
   - IndexedDB durability quirks, archive ID regex parsing, and multi-tab locks → `shared-storage.test.ts`, `shared.test.ts`.
+  - The model starts with typed protocol state. Use the local storage tests in `trip.test.ts` for unreadable trip records and the choice to set them aside.
   - UI rendering, WebKit offline journeys, and randomized UI properties → `e2e/`, `verify-krab`, `bun run test:properties`.
