@@ -769,6 +769,11 @@ it('fails DropNotSaved Retry with SharedSessionEnded if shared session ends befo
   if (firstFail._tag !== 'DropNotSaved') return;
 
   failWrites = false;
+  await run(book.shared.setOwner('userB'));
+  expect((await flip(book.retryDrop(firstFail.capture)))._tag).toBe(
+    'TripChanged'
+  );
+  await run(book.shared.setOwner('userA'));
   await run(
     book.shared.finalizeSession({
       owner: 'userA',
@@ -778,7 +783,7 @@ it('fails DropNotSaved Retry with SharedSessionEnded if shared session ends befo
     })
   );
 
-  const retryFail = await flip(firstFail.retry);
+  const retryFail = await flip(book.retryDrop(firstFail.capture));
   expect(retryFail._tag).toBe('SharedSessionEnded');
   expect((await run(book.trips())).active).toBeNull();
 });

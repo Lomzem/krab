@@ -1075,7 +1075,7 @@
   };
 
   const reloadSafe = () =>
-    water.unsaved.length === 0 &&
+    water.unsavedKept &&
     !water.placementBlocked() &&
     !gearSheet.dirty &&
     !gearSheet.busy;

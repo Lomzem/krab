@@ -483,15 +483,21 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   const failure = await run(Effect.flip(attempt.result));
   const afterFailure = await run(activeIn(book));
   assert(failure._tag === 'DropNotSaved');
-  expect(failure).toMatchObject({ tapAt: T0, hasPosition: true });
+  expect(failure.capture).toMatchObject({
+    command: { tapAt: T0 },
+    where: { noPosition: null }
+  });
   advance(30_000);
   report({ lat: 0.01, lon: -140, accuracyM: 4, at: state.now });
-  const first = await run(failure.retry);
+  const first = await run(book.retryDrop(failure.capture));
   const unrelated = await place(book, 'pot');
   const net = await place(book, 'net');
-  const again = await run(failure.retry);
+  const again = await run(book.retryDrop(failure.capture));
   const concurrent = await run(
-    Effect.all([failure.retry, failure.retry], { concurrency: 'unbounded' })
+    Effect.all(
+      [book.retryDrop(failure.capture), book.retryDrop(failure.capture)],
+      { concurrency: 'unbounded' }
+    )
   );
   const reopened = await run(activeIn(await open()));
   const next = await place(book, 'pot');
@@ -514,6 +520,22 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   expect(next.name).toBe('Pot 3');
 });
 
+it('refuses a failed capture after its trip ends even when a different trip is active', async () => {
+  const { open } = harness();
+  const book = await open();
+  const first = await place(book, 'pot');
+  abortNextTransaction();
+  const failure = await flip(book.placeDrop({ kind: 'net' }).result);
+  assert(failure._tag === 'DropNotSaved');
+  await run(book.endTrip(first.trip.id));
+  const second = await place(book, 'pot');
+  const reopened = await open();
+  expect((await flip(reopened.retryDrop(failure.capture)))._tag).toBe(
+    'TripChanged'
+  );
+  expect(await run(activeIn(reopened))).toEqual(second.trip);
+});
+
 const tripDrops = (trip: Trip | null) => [
   trip?.id,
   trip?.drops.map(({ id }) => id)
@@ -527,11 +549,11 @@ it('replaying a saved drop’s Retry after its trip ended and another began keep
     Effect.flip(book.placeDrop({ kind: 'pot' }).result)
   );
   assert(failure._tag === 'DropNotSaved');
-  const first = await run(failure.retry);
+  const first = await run(book.retryDrop(failure.capture));
   await run(book.endTrip(first.trip.id));
   const second = await place(book, 'net');
 
-  const replay = await run(failure.retry);
+  const replay = await run(book.retryDrop(failure.capture));
   const { active, past } = await run((await open()).trips());
 
   expect([replay.trip.id, replay.drop.id]).toEqual([
@@ -580,9 +602,12 @@ it('stores prepared details with a new drop in the write that numbers it, and re
   const afterFailure = await run(activeIn(book));
   Object.assign(details, { label: 'changed', depthFt: 1 });
   assert(failure._tag === 'DropNotSaved');
-  const first = await run(failure.retry);
+  const first = await run(book.retryDrop(failure.capture));
   const replays = await run(
-    Effect.all([failure.retry, failure.retry], { concurrency: 'unbounded' })
+    Effect.all(
+      [book.retryDrop(failure.capture), book.retryDrop(failure.capture)],
+      { concurrency: 'unbounded' }
+    )
   );
   const reopened = await run(activeIn(await open()));
 
@@ -669,8 +694,11 @@ it('fails a save on a connection that closed as not saved, and Retry saves it on
   const attempt = book.placeDrop({ kind: 'pot' });
   const failure = await run(Effect.flip(attempt.result));
   assert(failure._tag === 'DropNotSaved');
-  expect(failure).toMatchObject({ tapAt: T0, hasPosition: false });
-  const retried = await run(failure.retry);
+  expect(failure.capture).toMatchObject({
+    command: { tapAt: T0 },
+    where: { position: null }
+  });
+  const retried = await run(book.retryDrop(failure.capture));
   const reopened = await run(activeIn(await open()));
 
   expect(retried.name).toBe('Pot 1');
@@ -1796,7 +1824,10 @@ it('retries a failed drop again into exactly one new drop of the same gear', asy
   const failure = await run(Effect.flip(attempt.result));
   const retries =
     failure._tag === 'DropNotSaved'
-      ? await Promise.all([run(failure.retry), run(failure.retry)])
+      ? await Promise.all([
+          run(book.retryDrop(failure.capture)),
+          run(book.retryDrop(failure.capture))
+        ])
       : [];
   const active = await run(activeIn(book));
 
@@ -2256,7 +2287,9 @@ it('rejects a stale Retry, a second placement and a restore after another tab de
   assert(failed._tag === 'DropNotSaved');
   const deployed = await coded(await open(), ' a1 ');
 
-  expect((await flip(failed.retry))._tag).toBe('CannotDropAgain');
+  expect((await flip(book.retryDrop(failed.capture)))._tag).toBe(
+    'CannotDropAgain'
+  );
   const again = book.placeDrop({ kind: 'net', code: 'A1' });
   expect((await flip(again.result))._tag).toBe('CannotDropAgain');
   expect((await flip(book.restoreDrop(deletion)))._tag).toBe('DroppedAgain');
@@ -2264,7 +2297,9 @@ it('rejects a stale Retry, a second placement and a restore after another tab de
 
   advance(60_000);
   const lifted = await run(book.lift(deployed.drop.id));
-  expect((await flip(failed.retry))._tag).toBe('CannotDropAgain');
+  expect((await flip(book.retryDrop(failed.capture)))._tag).toBe(
+    'CannotDropAgain'
+  );
   expect(await run(activeIn(book))).toEqual(lifted.trip);
 });
 

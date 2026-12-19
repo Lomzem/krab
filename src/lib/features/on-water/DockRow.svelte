@@ -65,7 +65,9 @@
   } = $props();
 
   let review = $state<HTMLButtonElement>();
-  let reviewing = $state.raw<Capture | null>(null);
+  let reviewKey = $state<number | null>(null);
+  const reviewing = $derived(unsaved.find(({ key }) => key === reviewKey));
+  const volatile = $derived(unsaved.filter((capture) => !capture.kept).length);
   const oldest = $derived(unsaved.at(0));
   const toaster = createToaster({ duration: Infinity });
   let toastId: string | null = null;
@@ -195,7 +197,13 @@
         {retrying ? 'Retrying' : `${String(unsaved.length)} unsaved`}
         <span class="block truncate font-medium">{oldest.name}</span>
       </p>
-      <p class="text-sm font-medium text-muted-foreground">Lost on reload</p>
+      {#if volatile}
+        <p class="text-sm font-medium text-muted-foreground">
+          {unsaved.length === 1
+            ? 'Lost on reload'
+            : `${String(volatile)} lost on reload`}
+        </p>
+      {/if}
     </div>
     <UiButton
       size="compact"
@@ -213,29 +221,29 @@
         review = element;
       })}
       onclick={() => {
-        if (!retrying) reviewing = oldest;
+        if (!retrying) reviewKey = oldest.key;
       }}>Review</UiButton
     >
   </section>
 {/if}
 
 <Confirm
-  open={reviewing !== null}
+  open={reviewing !== undefined}
   title="Unsaved drop"
   keep="Keep for retry"
   go="Discard drop"
   onkeep={() => {
-    reviewing = null;
+    reviewKey = null;
   }}
   ongo={() => {
     if (reviewing) ondiscard(reviewing.key);
-    reviewing = null;
+    reviewKey = null;
   }}
   returnFocus={() => (review?.isConnected ? review : returnFocus())}
 >
   {#if reviewing}
     <UnsavedDrop capture={reviewing} />
-    <p>Reloading loses this drop</p>
+    {#if !reviewing.kept}<p>Reloading loses this drop</p>{/if}
   {/if}
 </Confirm>
 

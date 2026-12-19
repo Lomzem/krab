@@ -13,7 +13,7 @@ const Position = Schema.Struct({
 });
 export type Position = typeof Position.Type;
 
-const Located = Schema.Union([
+export const Located = Schema.Union([
   Schema.Struct({ position: Position, noPosition: Schema.Null }),
   Schema.Struct({ position: Schema.Null, noPosition: NoPosition })
 ]);

@@ -1,8 +1,11 @@
 import { Effect, Equal, Result, Schema } from 'effect';
 import { availability } from './availability';
 import {
+  parseDropCapture,
+  retryDrop,
   startDrop,
   type DropAttempt,
+  type DropCapture,
   type DropNotSaved,
   type DropPhase,
   type DropStoreError,
@@ -92,8 +95,10 @@ export type {
   Trips
 } from './types';
 export type { StorageFailed };
+export { parseDropCapture };
 export type {
   DropAttempt,
+  DropCapture,
   DropNotSaved,
   DropPhase,
   DropStoreError,
@@ -302,6 +307,10 @@ export type TripBook = {
   sync: TripSync;
   shared: SharedTripStore;
   placeDrop: (target: DropTarget) => DropAttempt;
+  readonly dropOwner: string | null;
+  retryDrop: (
+    capture: DropCapture
+  ) => Effect.Effect<PlacedDrop, DropStoreError>;
   reassign: (
     dropId: string,
     code: string,
@@ -569,6 +578,10 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
   sync: tripSync(storage),
   shared: lazySharedTripStore(storage),
   placeDrop: (target) => startDrop(deps, storage, target),
+  get dropOwner() {
+    return storage.currentDropScope().owner;
+  },
+  retryDrop: (capture) => retryDrop(storage, capture),
   reassign: (dropId, code, swapId) =>
     storage.readModifyWrite<
       NamedTrip,

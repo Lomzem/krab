@@ -1066,7 +1066,7 @@ test('closing the unsaved drop review keeps Retry until the original drop saves'
     ask.getByRole('button', { name: 'Keep for retry' })
   ).toBeFocused();
   await expect(ask).toContainText('No position');
-  await expect(ask).toContainText('Reloading');
+  await expect(ask).not.toContainText('Reloading loses this drop');
   await page.keyboard.press('Escape');
   await expect(review).toBeFocused();
   await expect(retry).toBeVisible();

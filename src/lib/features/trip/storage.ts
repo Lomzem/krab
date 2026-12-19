@@ -578,7 +578,9 @@ export type TripStorage = {
   setOwner: (owner: string | null) => Effect.Effect<void, StorageFailed>;
   subscribeShared: (listener: (state: SharedLocalState) => void) => () => void;
   subscribeGuest: (listener: (state: GuestStorageState) => void) => () => void;
-  currentSharedTarget: () => SharedTargetSession | null;
+  currentDropScope: () =>
+    | SharedTargetSession
+    | { readonly owner: string | null; readonly tripId: string | null };
 };
 
 const isolated =
@@ -886,10 +888,14 @@ export const tripStorage = (
         guestListeners = guestListeners.filter((other) => other !== listener);
       };
     },
-    currentSharedTarget: () =>
-      activeSharedTarget(
-        sharedMirror,
-        effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror)
-      )
+    currentDropScope: () => {
+      const owner = effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror);
+      return (
+        activeSharedTarget(sharedMirror, owner) ?? {
+          owner,
+          tripId: rawMirror?.find((trip) => trip.endedAt === null)?.id ?? null
+        }
+      );
+    }
   };
 };
