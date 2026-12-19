@@ -563,7 +563,15 @@ test('a failed drop warns of reload loss when both storage writes fail', async (
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(recovery).toContainText('1 unsaved');
   await expect(recovery).toContainText('Lost on reload');
+  await page.getByRole('radio', { name: 'Net' }).click();
+  await page.getByRole('button', { name: 'Drop net' }).click();
+  const status = recovery.getByRole('status');
+  await expect(status).toContainText('2 unsaved');
+  await expect(status).toContainText('First: Pot');
+  await expect(status).toContainText('7:30');
+  await expect(recovery.getByText('2 lost on reload')).toBeInViewport();
   await recovery.getByRole('button', { name: 'Review' }).click();
+  await expect(page.getByRole('alertdialog')).toContainText('Pot');
   await expect(
     page.getByRole('alertdialog', { name: 'Unsaved drop' })
   ).toContainText('Reloading loses this drop');
@@ -599,6 +607,7 @@ test('independent failed drops in two tabs survive discard and retry in the othe
   await positionReady(page);
   await page.getByRole('radio', { name: 'Pot' }).click();
   await failDrop(page, 'pot', 2);
+  await expect(recovery(page).getByRole('status')).toContainText('First: Net');
   await recovery(other).getByRole('button', { name: 'Retry' }).click();
   await expect(toastOf(other)).toContainText('Net 1 dropped');
   await other.close();

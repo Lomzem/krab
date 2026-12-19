@@ -206,9 +206,21 @@
     class="mx-auto flex max-w-2xl flex-wrap items-center gap-1.5 border-b border-border bg-card px-3 py-1.5"
   >
     <div class="min-w-0 flex-1 basis-28 text-base leading-snug">
-      <p role="status" class="font-semibold">
+      <p role="status" class="@container font-semibold">
         {retrying ? 'Retrying' : `${String(unsaved.length)} unsaved`}
-        <span class="block truncate font-medium">{oldest.name}</span>
+        {#if unsaved.length > 1}
+          <span class="flex gap-1 text-sm font-medium">
+            <span class="truncate">First: {oldest.name}</span>
+            <span class="hidden shrink-0 @min-[8.5rem]:inline">
+              · {new Date(oldest.tapAt).toLocaleTimeString('en-US', {
+                hour: 'numeric',
+                minute: '2-digit'
+              })}
+            </span>
+          </span>
+        {:else}
+          <span class="block truncate font-medium">{oldest.name}</span>
+        {/if}
       </p>
       {#if volatile}
         <p class="text-sm font-medium text-muted-foreground">
