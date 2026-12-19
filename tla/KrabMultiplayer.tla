@@ -395,16 +395,13 @@ VisibleConflicts(d) ==
   IF p = NONE THEN {}
   ELSE {c \in disk[d].conflicts : c.owner = p}
 
+RecoveryOwned(d, account, r) ==
+  IF account # NONE THEN r.owner = account
+  ELSE r.owner \in GuestIds /\
+       (r.owner = guestDisk[d].activeGuest \/ r.owner \in guestDisk[d].guestOwners)
+
 VisibleRecovery(d) ==
-  IF ~IsGuestLane THEN
-    IF auth[d].user = NONE THEN {}
-    ELSE {r \in disk[d].recovery : r.owner = auth[d].user}
-  ELSE IF auth[d].user # NONE THEN
-    {r \in disk[d].recovery : r.owner = auth[d].user}
-  ELSE
-    {r \in disk[d].recovery :
-       r.owner \in GuestIds /\
-       (r.owner = guestDisk[d].activeGuest \/ r.owner \in guestDisk[d].guestOwners)}
+  {r \in disk[d].recovery : RecoveryOwned(d, auth[d].user, r)}
 
 VisibleArchives(d) ==
   IF ~IsGuestLane THEN
@@ -448,7 +445,7 @@ SupersededByNewerOwnEdit(e, f) ==
     /\ e2.seq > e.seq
 
 FieldDismissed(e, f) ==
-  \E dm \in dismissed :
+  \E dm \in dismissed.conflicts :
     /\ dm.owner = e.owner
     /\ dm.session = e.session
     /\ dm.drop = e.drop
@@ -463,6 +460,15 @@ FieldAcceptedWithValue(e, f) ==
     /\ r.drop = e.drop
     /\ f \in r.fields
     /\ r.vals[f] = e.vals[f]
+
+RecoveryEvidence(d) == disk[d].recovery \cup dismissed.recovery[d]
+
+RecoveryMatches(r, e) ==
+  /\ r.owner = e.owner
+  /\ r.session = e.session
+  /\ r.opType = e.opType
+  /\ r.drop = e.drop
+  /\ (r.id = e.opId \/ r.id = NextSupersededChain(e.opId))
 
 FieldCoveredOnDevice(e, f, d) ==
   \/ \E i \in 1..Len(disk[d].outbox) :
@@ -481,11 +487,8 @@ FieldCoveredOnDevice(e, f, d) ==
        /\ c.drop = e.drop
        /\ f \in c.patchFields
        /\ c.vals[f] = e.vals[f]
-  \/ \E r \in disk[d].recovery :
-       /\ r.owner = e.owner
-       /\ r.session = e.session
-       /\ r.opType = "editDrop"
-       /\ r.drop = e.drop
+  \/ \E r \in RecoveryEvidence(d) :
+       /\ RecoveryMatches(r, e)
        /\ f \in r.fields
        /\ r.vals[f] = e.vals[f]
 
@@ -504,12 +507,7 @@ NonEditIntentCoveredOnDevice(e, d) ==
        /\ disk[d].outbox[i].supersededRev = 0
        /\ (disk[d].outbox[i].ackedRev > 0 =>
             IsAccepted(e.session, disk[d].outbox[i].opId, e.owner))
-  \/ \E r \in disk[d].recovery :
-       /\ r.owner = e.owner
-       /\ r.session = e.session
-       /\ r.opType = e.opType
-       /\ r.drop = e.drop
-       /\ (r.id = e.opId \/ r.id = cid)
+  \/ \E r \in RecoveryEvidence(d) : RecoveryMatches(r, e)
 
 IntentSafe(e) ==
   IF ~e.recoverable THEN TRUE
@@ -517,7 +515,6 @@ IntentSafe(e) ==
     \A f \in e.fields : EditFieldSafe(e, f)
   ELSE
     LET cid == NextSupersededChain(e.opId) IN
-    \/ \E dm \in dismissed : dm.id = e.opId \/ dm.id = cid
     \/ IsAccepted(e.session, e.opId, e.owner)
     \/ IsAccepted(e.session, cid, e.owner)
     \/ \E d \in Devices : NonEditIntentCoveredOnDevice(e, d)
@@ -1089,7 +1086,7 @@ Init ==
   /\ healed = FALSE
   /\ pullFailArmed = (Lane = "ending" /\ scenario = 1)
   /\ submitted = {}
-  /\ dismissed = {}
+  /\ dismissed = [conflicts |-> {}, recovery |-> [d \in Devices |-> {}], pending |-> {}]
   /\ supersededBy = [oid \in OpIds |-> NONE]
   /\ submittedGen = [oid \in OpIds |-> 0]
   /\ highConfirmed = [d \in Devices |-> [u \in PrincipalIds |-> [s \in Sessions |-> 0]]]
@@ -2264,13 +2261,13 @@ ResolveConflictKeepLatest(d) ==
   /\ auth[d].user # NONE
   /\ \E c \in VisibleConflicts(d) :
        /\ disk' = [disk EXCEPT ![d].conflicts = @ \ {c}]
-       /\ dismissed' = dismissed \cup {[
+       /\ dismissed' = [dismissed EXCEPT !.conflicts = @ \cup {[
             id |-> c.id,
             owner |-> c.owner,
             session |-> c.session,
             drop |-> c.drop,
             fieldOps |-> c.fieldOps
-          ]}
+          ]}]
        /\ UNCHANGED <<
             scenario, srv, members, drops, opLog, opReceipts,
             auth, inflight, delayedHead, endingResumable, uploads,
@@ -2280,6 +2277,49 @@ ResolveConflictKeepLatest(d) ==
             badGenAdmitted,
             guestVars
           >>
+
+(* One outstanding choice. Only the transaction changes durable recovery. *)
+CaptureRecovery(d) ==
+  /\ ~healed
+  /\ scenario = 1
+  /\ dismissed.pending = {}
+  /\ \/ Lane \in {"accounts-switch", "guest-identity"}
+     \/ Lane = "protocol" /\ Cardinality(RecoveryEvidence(d)) = 2
+  /\ LET undo == dismissed.recovery[d]
+         choices == IF undo = {} THEN VisibleRecovery(d)
+                    ELSE {r \in undo : RecoveryOwned(d, auth[d].user, r)}
+     IN \E r \in choices :
+          dismissed' = [dismissed EXCEPT !.pending = {[
+            device |-> d, account |-> auth[d].user, item |-> r, restore |-> undo # {}
+          ]}]
+  /\ UNCHANGED <<
+       scenario, srv, members, drops, opLog, opReceipts,
+       auth, disk, inflight, delayedHead, endingResumable, uploads,
+       healed, pullFailArmed, submitted, supersededBy, submittedGen,
+       highConfirmed, casViolated, removedEver, removedAtRev, badGenAdmitted, guestVars
+     >>
+
+DiscardRecovery(d, r) ==
+  /\ disk' = [disk EXCEPT ![d].recovery =
+       {x \in @ : x.owner # r.owner \/ x.id # r.id}]
+  /\ dismissed' = [dismissed EXCEPT !.pending = {}, !.recovery[d] = @ \cup {r}]
+
+RestoreRecovery(d, r) ==
+  /\ disk' = [disk EXCEPT ![d].recovery =
+       IF \E x \in @ : x.id = r.id THEN @ ELSE @ \cup {r}]
+  /\ dismissed' = [dismissed EXCEPT !.pending = {}, !.recovery[d] = @ \ {r}]
+
+UpdateRecovery ==
+  /\ \E req \in dismissed.pending :
+       /\ RecoveryOwned(req.device, req.account, req.item)
+       /\ IF req.restore THEN RestoreRecovery(req.device, req.item)
+          ELSE DiscardRecovery(req.device, req.item)
+  /\ UNCHANGED <<
+       scenario, srv, members, drops, opLog, opReceipts,
+       auth, inflight, delayedHead, endingResumable, uploads,
+       healed, pullFailArmed, submitted, supersededBy, submittedGen,
+       highConfirmed, casViolated, removedEver, removedAtRev, badGenAdmitted, guestVars
+     >>
 
 -----------------------------------------------------------------------------
 (* Lane 3: accounts-switch — atomic switch, remove+rotate, leave+rejoin, account change *)
@@ -2964,7 +3004,7 @@ AccountSignInViaRestore(d) ==
 
 AccountSignOut(d) ==
   /\ Lane = "guest-identity"
-  /\ scenario = 3
+  /\ (scenario = 3 \/ (scenario = 1 /\ disk[d].recovery # {} /\ dismissed.pending = {}))
   /\ ~healed
   /\ d = Device2
   /\ auth[d].user = HostUser
@@ -3446,6 +3486,7 @@ Next ==
   \/ HostRemoveMember
   \/ MemberLeaveAndRejoin
   \/ SwitchAccountOnDevice1
+  \/ UpdateRecovery
   \/ HostEndSession
   \/ ExpireRetention
   \/ GuestReadProbe
@@ -3470,6 +3511,7 @@ Next ==
        \/ DropDelayedHead(d)
        \/ ResolveConflictReapply(d)
        \/ ResolveConflictKeepLatest(d)
+       \/ CaptureRecovery(d)
        \/ FailFinalPull(d)
        \/ CrashDevice(d)
        \/ SoloArchiveUpload(d)
@@ -3579,7 +3621,9 @@ ConfirmedMonotonic ==
       disk[d].confirmedRev >= highConfirmed[d][disk[d].owner][disk[d].session]
 
 NoSilentDataLoss ==
-  \A e \in submitted : IntentSafe(e)
+  /\ \A e \in submitted : IntentSafe(e)
+  /\ \A d \in Devices : \A r \in dismissed.recovery[d] :
+       \A live \in disk[d].recovery : live.id # r.id
 
 NoCrossAccountLeak ==
   /\ \A d \in Devices :
@@ -3601,9 +3645,9 @@ NoCrossAccountLeak ==
        /\ \A c \in disk[d].conflicts :
             \E e \in submitted :
               e.opId = c.id /\ e.owner = c.owner /\ e.session = c.session
-       /\ \A r \in disk[d].recovery :
+       /\ \A r \in RecoveryEvidence(d) :
             \E e \in submitted :
-              e.opId = r.id /\ e.owner = r.owner /\ e.session = r.session
+              e.opId = r.id /\ e.device = d /\ e.owner = r.owner /\ e.session = r.session
        /\ \A a \in disk[d].archives :
             members[a.session][a.owner].status # "absent" /\
             members[a.session][a.owner].gen >= 1

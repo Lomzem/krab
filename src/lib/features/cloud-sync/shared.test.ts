@@ -1,6 +1,6 @@
 import { Effect, Result } from 'effect';
 import { IDBFactory } from 'fake-indexeddb';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
   applyOps,
   createSession,
@@ -1287,7 +1287,32 @@ it('restores active session on a second device via listActiveSession, warns befo
     expect(phone2.controller.recovery).toHaveLength(1);
     expect(phone2.controller.recovery[0]?.reason).toBe('signed-out');
   });
-  await phone2.controller.dismissRecovery();
+  const [unsent] = phone2.controller.recovery;
+  phone2.auth.setUser('user-b', true);
+  expect(phone2.controller.recovery).toEqual([]);
+  await phone2.controller.discardRecovery(unsent.id);
+  phone2.auth.setUser('user-a', true);
+  await vi.waitFor(() => {
+    expect(phone2.controller.recovery).toEqual([unsent]);
+  });
+  await phone2.controller.discardRecovery(unsent.id);
+  expect(phone2.controller.recovery).toEqual([]);
+  await phone2.controller.undoDiscardRecovery();
+  expect(phone2.controller.recovery).toEqual([unsent]);
+  await phone2.controller.discardRecovery(unsent.id);
+  expect(phone2.controller.recovery).toEqual([]);
+
+  phone2.auth.setUser('user-b', true);
+  await vi.waitFor(() => {
+    expect(phone2.controller.owner).toBe('user-b');
+  });
+  expect(phone2.controller.canUndoDiscard).toBe(false);
+  await phone2.controller.undoDiscardRecovery();
+  expect(phone2.controller.recovery).toEqual([]);
+  phone2.auth.setUser('user-a', true);
+  await vi.waitFor(() => {
+    expect(phone2.controller.owner).toBe('user-a');
+  });
   expect(phone2.controller.recovery).toEqual([]);
 
   phone1.net.setOffline(true);
@@ -3095,6 +3120,97 @@ it('enqueues both G1 and G2 on interrupted switch displacement, gates Account A 
   hostAcct.disconnect();
 });
 
+it.each([
+  { from: 'user-a', action: 'discard' },
+  { from: 'user-a', action: 'undo' },
+  { from: 'guest', action: 'undo' }
+] as const)(
+  'keeps a pending $action scoped to the original recovery row when $from switches to user-b',
+  async ({ from, action }) => {
+    const account = from === 'guest' ? null : from;
+    const host = createDevice(server, timers, 'host-recovery');
+    const { controller, auth, book, disconnect } = createDevice(
+      server,
+      timers,
+      account
+    );
+    onTestFinished(host.disconnect);
+    onTestFinished(disconnect);
+    await host.controller.createSession();
+    const code = host.controller.session?.inviteCode ?? '';
+    expect((await controller.joinSession({ code })).kind).toBe('ok');
+    const owner = controller.owner;
+    if (account === null) expect(isGuestOwner(owner)).toBe(true);
+    else expect(owner).toBe(account);
+
+    for (const id of ['keep', 'target']) {
+      await controller.enqueueSharedOp(
+        {
+          type: 'editDrop',
+          dropId: `missing-${id}`,
+          patch: { notes: `unsent-${id}` },
+          baseFieldRevs: { notes: 0 }
+        },
+        id
+      );
+    }
+    await vi.waitFor(() => {
+      expect(controller.recovery).toMatchObject([
+        { id: 'keep', owner },
+        { id: 'target', owner, op: { patch: { notes: 'unsent-target' } } }
+      ]);
+    });
+    const [keep, target] = (await run(book.shared.read())).recovery;
+    if (action === 'undo') {
+      expect(await controller.discardRecovery(target.id)).toBe(true);
+      expect(controller.canUndoDiscard).toBe(true);
+    }
+
+    const entered = makeTestGate();
+    const release = makeTestGate();
+    onTestFinished(release.open);
+    const pause = Effect.promise(() => {
+      entered.open();
+      return release.promise;
+    });
+    const update = book.shared.updateRecovery;
+    vi.spyOn(book.shared, 'updateRecovery').mockImplementationOnce((...args) =>
+      Effect.andThen(pause, update(...args))
+    );
+    const pending =
+      action === 'discard'
+        ? controller.discardRecovery(target.id)
+        : controller.undoDiscardRecovery();
+    expect(await Promise.race([entered.promise, pending])).toBeUndefined();
+    expect(controller.owner).toBe(owner);
+    if (account === null) {
+      await controller.displaceGuestForSignIn('user-b');
+      expect((await run(book.shared.readGuest())).credential).toBeNull();
+    }
+    auth.setUser('user-b');
+    await controller.syncNow();
+    expect(controller.owner).toBe('user-b');
+    expect(controller.recovery).toEqual([]);
+    expect(controller.canUndoDiscard).toBe(false);
+    expect((await run(book.shared.read())).recovery).toEqual(
+      action === 'discard' ? [keep, target] : [keep]
+    );
+
+    release.open();
+    expect(await pending).toBe(false);
+    expect(controller.recovery).toEqual([]);
+    expect(controller.canUndoDiscard).toBe(false);
+    expect(await controller.discardRecovery(keep.id)).toBe(false);
+    const expected = action === 'discard' ? [keep] : [keep, target];
+    expect((await run(book.shared.read())).recovery).toEqual(expected);
+
+    auth.setUser(account);
+    await controller.syncNow();
+    expect(controller.recovery).toEqual(expected);
+    expect(controller.canUndoDiscard).toBe(false);
+  }
+);
+
 it('displays and dismisses persisted guest recovery with zero ConvexClient construction and skips guest resume during pending account boot', async () => {
   const host = createDevice(server, timers, 'host-idle-rec');
   await host.controller.createSession();
@@ -3126,7 +3242,9 @@ it('displays and dismisses persisted guest recovery with zero ConvexClient const
   expect(idleDev.controller.status).toBe('idle');
   expect(idleDev.net.clientOpenCount()).toBe(0);
 
-  await idleDev.controller.dismissRecovery(idleDev.controller.recovery[0]?.id);
+  await idleDev.controller.discardRecovery(
+    idleDev.controller.recovery[0]?.id ?? ''
+  );
   expect(idleDev.controller.recovery).toEqual([]);
   expect(idleDev.net.clientOpenCount()).toBe(0);
   idleDev.disconnect();

@@ -22,6 +22,7 @@ const chunks = () => {
   const views = new Set<string>();
   const shared = new Set<string>();
   let cloudFiles: string[] = [];
+  let viewsFile: string | undefined;
 
   const plugin: Plugin = {
     name: 'krab-chunks',
@@ -57,6 +58,9 @@ const chunks = () => {
     },
     generateBundle(_, bundle) {
       if (this.environment.name !== 'client') return;
+      viewsFile = Object.values(bundle).find(
+        (output) => output.type === 'chunk' && output.name === 'views'
+      )?.fileName;
       cloudFiles = Object.values(bundle).flatMap((output) =>
         output.type === 'chunk' &&
         CLOUD.some(({ name }) => name === output.name)
@@ -76,6 +80,8 @@ const chunks = () => {
 
   return {
     plugin,
+    resolveDependencies: (file: string, deps: string[]) =>
+      file === viewsFile ? deps.filter((dep) => dep !== file) : deps,
     groups: [
       ...CLOUD.map((group) => ({ ...group, priority: 3 })),
       { name: 'app', test: (id: string) => boot.has(id), priority: 2 },
@@ -128,6 +134,7 @@ export default defineConfig({
   environments: {
     client: {
       build: {
+        modulePreload: { resolveDependencies: split.resolveDependencies },
         rolldownOptions: {
           output: { codeSplitting: { groups: split.groups } }
         }
@@ -137,6 +144,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     sveltekit({
+      serviceWorker: { register: false },
       adapter: preloadPage(adapter({ fallback: 'index.html' })),
       preprocess: vitePreprocess()
     }),

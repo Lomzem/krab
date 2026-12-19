@@ -16,19 +16,20 @@ import type { Drop, Gear, Position, Trip } from './types';
 
 const ROUGH_ACCURACY_M = 50;
 
+type Origin = LatLon & { accuracyM?: number };
+
 export type Direction =
   | {
       feet: number;
-      atGear: true;
+      proximity: 'At gear' | 'Within accuracy';
       bearingDeg: null;
-      distance: null;
-      distanceSpoken: null;
+      distance: string | null;
+      distanceSpoken: string | null;
       point: null;
       pointShort: null;
     }
   | {
       feet: number;
-      atGear: false;
       bearingDeg: number;
       distance: string;
       distanceSpoken: string;
@@ -143,6 +144,29 @@ export type GearRow = {
   day: Day | null;
 };
 
+const degrees = (value: number, positive: string, negative: string) => {
+  const side = value < 0 ? negative : positive;
+  const shown = Math.abs(value).toFixed(5);
+  return {
+    short: `${shown}°\u00a0${side.slice(0, 1)}`,
+    spoken: `${shown} degrees ${side}`
+  };
+};
+
+export const coordinatesText = ({
+  lat,
+  lon,
+  accuracyM
+}: Position): SpokenText => {
+  const north = degrees(lat, 'North', 'South');
+  const east = degrees(lon, 'East', 'West');
+  const within = distanceText(metresToFeet(accuracyM));
+  return {
+    short: `${north.short}, ${east.short} ±${within.short.replace(' ', '\u00a0')}`,
+    spoken: `${north.spoken}, ${east.spoken}, within ${within.spoken}`
+  };
+};
+
 export const roughness = (position: Position | null): SpokenText | null =>
   position && position.accuracyM > ROUGH_ACCURACY_M
     ? distanceText(metresToFeet(position.accuracyM))
@@ -151,26 +175,29 @@ export const roughness = (position: Position | null): SpokenText | null =>
 export const timeInWater = (drop: Drop, at: number) =>
   durationText((soakEndedAt(drop) ?? at) - drop.placedAt);
 
-const directionTo = (from: LatLon | null, drop: Drop): Direction | null => {
+const directionTo = (from: Origin | null, drop: Drop): Direction | null => {
   if (!from || !drop.position) return null;
   const feet = distanceFt(from, drop.position);
-  if (Math.round(feet) === 0) {
+  const accuracy = metresToFeet(
+    (from.accuracyM ?? 0) + drop.position.accuracyM
+  );
+  const uncertain = accuracy > 0 && feet <= accuracy;
+  const text = Math.round(feet) === 0 ? null : distanceText(feet);
+  if (uncertain || !text) {
     return {
       feet,
-      atGear: true,
+      proximity: uncertain ? 'Within accuracy' : 'At gear',
       bearingDeg: null,
-      distance: null,
-      distanceSpoken: null,
+      distance: text?.short ?? null,
+      distanceSpoken: text?.spoken ?? null,
       point: null,
       pointShort: null
     };
   }
   const bearing = bearingDeg(from, drop.position);
-  const text = distanceText(feet);
   const [point, pointShort] = compassPoint(bearing);
   return {
     feet,
-    atGear: false,
     bearingDeg: bearing,
     distance: text.short,
     distanceSpoken: text.spoken,
@@ -276,7 +303,7 @@ const standingOf = (trip: Trip): Standing => {
 
 export const activeGear = (
   trip: Trip,
-  from: LatLon | null,
+  from: Origin | null,
   at: number,
   days: DaySelection
 ): ActiveGear => {
@@ -407,13 +434,20 @@ export const pastTripSummaries = (
     };
   });
   const byDate = new Map<string, number>();
+  const byMinute = new Map<string, number>();
+  const minuteOf = (row: (typeof rows)[number]) =>
+    row.dates + String(Math.floor(row.trip.startedAt / 60_000));
   for (const row of rows) {
     byDate.set(row.dates, (byDate.get(row.dates) ?? 0) + 1);
+    const minute = minuteOf(row);
+    byMinute.set(minute, (byMinute.get(minute) ?? 0) + 1);
   }
   return rows.map((row) => ({
     ...row,
     startTime:
-      (byDate.get(row.dates) ?? 0) > 1 ? shortTime(row.trip.startedAt) : null
+      byDate.get(row.dates) === 1
+        ? null
+        : shortTime(row.trip.startedAt, byMinute.get(minuteOf(row)) !== 1)
   }));
 };
 

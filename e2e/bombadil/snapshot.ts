@@ -58,7 +58,6 @@ export type ActionTargets = {
   undoButton: ClickTarget | null;
   crewButton: ClickTarget | null;
   endTrip: ClickTarget | null;
-  dismissRecovery: ClickTarget | null;
   inWaterRows: ClickTarget[];
   collectedRows: ClickTarget[];
   pastTripRows: ClickTarget[];
@@ -84,7 +83,7 @@ export type ActionTargets = {
   confirmKeep: ClickTarget | null;
   crewReapply: ClickTarget | null;
   crewKeepLatest: ClickTarget | null;
-  crewDismissRecovery: ClickTarget | null;
+  crewDiscardRecovery: ClickTarget | null;
   crewSaveName: ClickTarget | null;
   crewLeaveTrip: ClickTarget | null;
   joinConfirm: ClickTarget | null;
@@ -114,6 +113,10 @@ export type UiSnapshot = {
   topDialogTitle: string;
   dialogAnimating: boolean;
   focusInDialogStack: boolean;
+  topDialogHasExit: boolean;
+  dropAvailable: boolean;
+  savingDrop: boolean;
+  panelExplained: boolean;
   clippedSheetControls: string[];
   nextDropOpen: boolean;
   nextDropSaveCount: number;
@@ -374,11 +377,10 @@ const isRunningAnimation = (doc: Document, el: Element): boolean =>
     );
 
 const collectClippedControls = (
-  dialogs: readonly HTMLElement[],
+  top: HTMLElement | null,
   doc: Document,
   win: Window
 ): string[] => {
-  const top = dialogs.at(-1);
   if (!top) return [];
   const clipped: string[] = [];
   const buttons = visibleButtonsIn(top, win);
@@ -867,6 +869,7 @@ const collectDialogTargets = (
             win,
             (l) =>
               l === 'End trip' ||
+              l === 'Discard edit' ||
               l === 'Discard changes' ||
               l === 'Leave trip' ||
               l === 'Remove' ||
@@ -876,16 +879,8 @@ const collectDialogTargets = (
         : null,
     confirmKeep:
       confirmDialog !== null
-        ? findTarget(
-            confirmDialog,
-            doc,
-            win,
-            (l) =>
-              l === 'Keep editing' ||
-              l === 'Keep trip' ||
-              l === 'Cancel' ||
-              l === 'Stay in trip' ||
-              l === 'Keep catch'
+        ? findTarget(confirmDialog, doc, win, (l) =>
+            /^(Keep |Stay |Cancel$)/.test(l)
           )
         : null,
     crewReapply: crewDialog
@@ -894,8 +889,8 @@ const collectDialogTargets = (
     crewKeepLatest: crewDialog
       ? findTarget(crewDialog, doc, win, (l) => l === 'Keep latest')
       : null,
-    crewDismissRecovery: crewDialog
-      ? findTarget(crewDialog, doc, win, (l) => l === 'Dismiss')
+    crewDiscardRecovery: crewDialog
+      ? findTarget(crewDialog, doc, win, (l) => l === 'Discard')
       : null,
     crewSaveName: crewDialog
       ? findTarget(crewDialog, doc, win, (l) => l === 'Save name')
@@ -945,7 +940,15 @@ export const ui = extract((state: State): UiSnapshot => {
   const dialogs = [
     ...doc.querySelectorAll('[role="dialog"], [role="alertdialog"]')
   ].filter((el): el is HTMLElement => isVisibleElement(win, el));
-  const topDialog = dialogs.at(-1) ?? null;
+  const topDialog =
+    dialogs.findLast((dialog) => {
+      const rect = dialog.getBoundingClientRect();
+      const hit = doc.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2
+      );
+      return hit?.closest('[role="dialog"], [role="alertdialog"]') === dialog;
+    }) ?? null;
   const nextDropDialog =
     dialogs.find((d) => d.querySelector('form#next-drop-form') !== null) ??
     null;
@@ -953,11 +956,12 @@ export const ui = extract((state: State): UiSnapshot => {
     dialogs.find((d) => d.querySelector('form#gear-sheet-form') !== null) ??
     null;
   const confirmDialog =
-    dialogs.find((d) => d.getAttribute('role') === 'alertdialog') ?? null;
+    topDialog?.getAttribute('role') === 'alertdialog' ? topDialog : null;
   const activeEl = doc.activeElement;
   const focusInDialogStack =
     dialogs.length === 0 ||
-    (activeEl !== null && dialogs.some((d) => d.contains(activeEl)));
+    (topDialog !== null &&
+      activeEl?.closest('[role="dialog"], [role="alertdialog"]') === topDialog);
   const dialogAnimating = dialogs.some((d) => isRunningAnimation(doc, d));
   const crew = readCrewAndConflicts(doc, win);
   const offlineActive =
@@ -996,6 +1000,26 @@ export const ui = extract((state: State): UiSnapshot => {
     (l) => l === 'Save without position'
   );
   const bodyText = cleanText(doc.body.innerText);
+  const cancelPosition = findTarget(doc, doc, win, (l) => l === 'Cancel');
+  const dropAvailable =
+    dropButton !== null ||
+    turnOnLocation !== null ||
+    (saveWithoutPosition !== null && cancelPosition !== null) ||
+    (bodyText.includes('All gear in water') &&
+      findTarget(doc, doc, win, (l) => l === 'Gear') !== null);
+  const savingDrop =
+    bodyText.includes('Saving drop') ||
+    findButton(
+      doc,
+      doc,
+      win,
+      (label, el) =>
+        /^Drop /.test(label) && el.getAttribute('aria-busy') === 'true'
+    ) !== null;
+  const panelText = main ? cleanText(main.innerText) : '';
+  const panelExplained = panelText.includes("Couldn't load")
+    ? main !== null && findTarget(main, doc, win, (l) => l === 'Retry') !== null
+    : activeTab === 'Map' || panelText !== '';
   const visibleAccountAMarkers = ACCOUNT_A_MARKERS.filter((marker) =>
     bodyText.includes(marker)
   );
@@ -1056,7 +1080,13 @@ export const ui = extract((state: State): UiSnapshot => {
     topDialogTitle: topDialog ? accessibleLabel(doc, topDialog) : '',
     dialogAnimating,
     focusInDialogStack,
-    clippedSheetControls: collectClippedControls(dialogs, doc, win),
+    topDialogHasExit: confirmDialog
+      ? dialogTargets.confirmKeep !== null
+      : dialogTargets.dialogClose !== null,
+    dropAvailable,
+    savingDrop,
+    panelExplained,
+    clippedSheetControls: collectClippedControls(topDialog, doc, win),
     nextDropOpen: nextDrop.open,
     nextDropSaveCount: nextDrop.saveCount,
     nextDropSaveWidthDeltaPx: nextDrop.saveWidthDeltaPx,
@@ -1121,14 +1151,11 @@ export const ui = extract((state: State): UiSnapshot => {
         ? findTarget(kindGroup, doc, win, (l) => l === 'Net')
         : null,
       saveWithoutPosition,
-      cancelPosition: findTarget(doc, doc, win, (l) => l === 'Cancel'),
+      cancelPosition,
       undoButton: undoTarget,
       crewButton: makeTarget(doc, win, crew.crewBtn),
       endTrip: main
         ? findTarget(main, doc, win, (l) => l === 'End trip')
-        : null,
-      dismissRecovery: main
-        ? findTarget(main, doc, win, (l) => l === 'Dismiss')
         : null,
       inWaterRows: gearList.inWaterRows,
       collectedRows: gearList.collectedRows,

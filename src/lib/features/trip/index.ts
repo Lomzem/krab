@@ -1,15 +1,18 @@
 import { Effect, Equal, Result, Schema } from 'effect';
 import { availability } from './availability';
 import {
+  parseDropCapture,
+  retryDrop,
   startDrop,
   type DropAttempt,
+  type DropCapture,
   type DropNotSaved,
   type DropPhase,
   type DropStoreError,
   type PlacedDrop
 } from './drop';
 import {
-  type AnotherTripActive,
+  AnotherTripActive,
   DropChanged,
   DropNotFound,
   type DroppedAgain,
@@ -44,7 +47,9 @@ import {
   type Retrieval
 } from './rules';
 import {
+  archiveOwnerOf,
   guestArchiveOwnerOf,
+  isArchiveTripId,
   isForeignArchive,
   isGuestArchiveTripId,
   soloWriteBlocker
@@ -89,11 +94,14 @@ export type {
   Position,
   PositionSource,
   Trip,
-  Trips
+  Trips,
+  UnreadableRecord
 } from './types';
 export type { StorageFailed };
+export { parseDropCapture };
 export type {
   DropAttempt,
+  DropCapture,
   DropNotSaved,
   DropPhase,
   DropStoreError,
@@ -245,6 +253,7 @@ export { availability, type Availability } from './availability';
 export {
   activeGear,
   collectedCount,
+  coordinatesText,
   dayGroups,
   dayOf,
   dropState,
@@ -302,6 +311,10 @@ export type TripBook = {
   sync: TripSync;
   shared: SharedTripStore;
   placeDrop: (target: DropTarget) => DropAttempt;
+  readonly dropOwner: string | null;
+  retryDrop: (
+    capture: DropCapture
+  ) => Effect.Effect<PlacedDrop, DropStoreError>;
   reassign: (
     dropId: string,
     code: string,
@@ -371,9 +384,19 @@ export type TripBook = {
   endTrip: (
     tripId: string
   ) => Effect.Effect<Trip, TripNotFound | SharedSessionActive | StorageFailed>;
+  undoEnd: (
+    tripId: string,
+    endedAt: number
+  ) => Effect.Effect<
+    Trip,
+    TripNotFound | AnotherTripActive | SharedSessionActive | StorageFailed
+  >;
   deleteTrip: (
     tripId: string
   ) => Effect.Effect<void, TripNotEnded | StorageFailed>;
+  setAsideUnreadable: (
+    ids: readonly string[]
+  ) => Effect.Effect<number, StorageFailed>;
 };
 
 const sharedActiveError = (
@@ -551,13 +574,9 @@ const lazySharedTripStore = (storage: TripStorage): SharedTripStore => {
       Effect.flatMap(ensure(), (store) =>
         store.dismissConflict(owner, conflictId)
       ),
-    dismissRecovery: (owner, recoveryId) =>
+    updateRecovery: (account, item, action) =>
       Effect.flatMap(ensure(), (store) =>
-        store.dismissRecovery(owner, recoveryId)
-      ),
-    dismissGuestRecovery: (recoveryId) =>
-      Effect.flatMap(ensure(), (store) =>
-        store.dismissGuestRecovery(recoveryId)
+        store.updateRecovery(account, item, action)
       ),
     clearActiveForSignOut: (params) =>
       Effect.flatMap(ensure(), (store) => store.clearActiveForSignOut(params))
@@ -569,6 +588,10 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
   sync: tripSync(storage),
   shared: lazySharedTripStore(storage),
   placeDrop: (target) => startDrop(deps, storage, target),
+  get dropOwner() {
+    return storage.currentDropScope().owner;
+  },
+  retryDrop: (capture) => retryDrop(storage, capture),
   reassign: (dropId, code, swapId) =>
     storage.readModifyWrite<
       NamedTrip,
@@ -746,8 +769,32 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
               ? { put: [ended], remove: [], result: ended }
               : { put: [], remove: [], result: trip }
           );
-        }
+        },
+        (trip) => trip.id === tripId
       );
+    }),
+  undoEnd: (tripId, endedAt) =>
+    storage.readModifyWrite<
+      Trip,
+      TripNotFound | AnotherTripActive | SharedSessionActive
+    >((trips, _sync, shared, activeOwner) => {
+      const blocked = sharedActiveError(shared, activeOwner);
+      if (blocked) return Result.fail(blocked);
+      const trip = tripIn(trips, tripId);
+      if (
+        !trip ||
+        isArchiveTripId(tripId) ||
+        archiveOwnerOf(shared, tripId) !== null ||
+        (trip.endedAt !== null && trip.endedAt !== endedAt)
+      )
+        return Result.fail(new TripNotFound({ tripId }));
+      if (trip.endedAt === null)
+        return Result.succeed({ put: [], remove: [], result: trip });
+      const active = activeOf(trips);
+      if (active)
+        return Result.fail(new AnotherTripActive({ tripId: active.id }));
+      const resumed = { ...trip, endedAt: null };
+      return Result.succeed({ put: [resumed], remove: [], result: resumed });
     }),
   deleteTrip: (tripId) =>
     storage.readModifyWrite<undefined, TripNotEnded>(
@@ -781,7 +828,8 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
           result: undefined
         });
       }
-    )
+    ),
+  setAsideUnreadable: (ids) => storage.setAsideUnreadable(ids)
 });
 
 const browserClock: Clock = {
@@ -793,6 +841,7 @@ const browserClock: Clock = {
 export const tripBook = ({
   positions,
   stored,
+  blocked,
   queued,
   clock = browserClock,
   idb = indexedDB,
@@ -802,6 +851,7 @@ export const tripBook = ({
     { positions, clock },
     tripStorage(idb, {
       stored,
+      blocked,
       queued,
       owner
     })

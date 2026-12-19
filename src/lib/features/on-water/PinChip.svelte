@@ -17,6 +17,7 @@
   import {
     CHIP_METRICS,
     MARK_SIZE,
+    ROUGH_WIDTH,
     nameWidth,
     SELECTED_RING,
     type ChipFace
@@ -55,6 +56,13 @@
   ]}
 >
   <GearIcon kind={face.kind} size={metrics.icon} />
+  {#if face.rough}
+    <span
+      aria-hidden="true"
+      class="shrink-0 text-center font-bold"
+      style:width={`${String(ROUGH_WIDTH)}px`}>≈</span
+    >
+  {/if}
   {#if typeof face.mark === 'string'}
     <bdi class="truncate" style:max-width={`${String(nameWidth(face.mark))}px`}
       >{face.mark}</bdi

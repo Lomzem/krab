@@ -53,7 +53,7 @@ test('Move here puts gear at a fresh fix with a new drop time, Undo puts it back
   await expect(sheet).toBeHidden();
   await expect(toastOf(page)).toContainText('Pot 1 moved');
   await expect(row).toContainText('0 min in the water');
-  await expect(row).toContainText('At gear');
+  await expect(row).toContainText('Within accuracy');
   expect(await storedPlacements(page)).toEqual([
     { kind: 'pot', placedAt: later.getTime(), lat: AWAY.latitude }
   ]);

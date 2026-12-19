@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import { deliverFix, holdFixes, letFixAge } from './held-geolocation';
 import { animationsSettled } from './settled';
 import {
   crabs,
@@ -14,7 +15,10 @@ import {
   toastOf,
   withoutTabUpdates
 } from './fixtures';
-import { expectAccessibleInBothThemes } from './accessibility';
+import {
+  expectAccessibleInBothThemes,
+  expectOnlyConfirmation
+} from './accessibility';
 import { failStorage, injectStorageFaults } from './storage-faults';
 
 const gearTab = (page: Page) =>
@@ -323,6 +327,7 @@ test('Undo collect on gear with a saved catch asks first and Keep catch keeps it
 
   await undoCollect.click();
   await expect(keepCatch).toBeFocused();
+  await expectOnlyConfirmation(page, 'Clears the catch');
   await expectAccessibleInBothThemes(page);
   await keepCatch.click();
   await expect(loss).toBeHidden();
@@ -589,20 +594,22 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
 
   await collectedRow(page, 'Pot 1').click();
   await expect(kept).toHaveValue('13');
-  for (const [keptText, releasedText, refused, guidance] of [
-    ['13', '', [released], 'Enter Dungeness released too'],
-    ['2.5', '3', [kept], 'Whole number for Dungeness kept'],
-    ['', 'x', [kept, released], 'Whole numbers only']
+  for (const [keptText, releasedText, keptError, releasedError] of [
+    ['13', '', '', 'Enter Dungeness released too'],
+    ['2.5', '3', 'Whole number for Dungeness kept', ''],
+    ['', 'x', 'Enter Dungeness kept too', 'Whole number for Dungeness released']
   ] as const) {
     await kept.fill(keptText);
     await released.fill(releasedText);
     await save.click();
     await expect(sheet).toBeVisible();
-    await expect(refused[0]).toBeFocused();
-    for (const field of [kept, released]) {
-      await expect(field).toHaveAccessibleDescription(guidance);
-      if (refused.includes(field))
-        await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await expect(keptError ? kept : released).toBeFocused();
+    for (const [field, error] of [
+      [kept, keptError],
+      [released, releasedError]
+    ] as const) {
+      await expect(field).toHaveAccessibleDescription(error);
+      if (error) await expect(field).toHaveAttribute('aria-invalid', 'true');
       else await expect(field).not.toHaveAttribute('aria-invalid');
     }
     await expect(kept).toHaveValue(keptText);
@@ -611,8 +618,12 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
   }
   const rockReleased = sheet.getByRole('textbox', { name: 'Rock released' });
   await kept.fill('13');
-  await released.fill('3');
   await rockReleased.fill('1.5');
+  await save.click();
+  for (const field of [released, rockReleased])
+    await expect(field).toHaveAccessibleDescription('Whole numbers only');
+  await released.fill('3');
+  await expect(released).toHaveAccessibleDescription('');
   await save.click();
   await expect(sheet).toBeVisible();
   await expect(rockReleased).toBeFocused();
@@ -762,9 +773,14 @@ test('leaving a fractional or one-sided count names the fix at once without stor
     await expect(released).not.toBeFocused();
     await expect(released).toHaveAttribute('aria-invalid', 'true');
     await expect(kept).not.toHaveAttribute('aria-invalid');
-    for (const field of [kept, released]) {
-      await expect(field).toHaveAccessibleDescription(guidance);
-    }
+    await expect(kept).toHaveAccessibleDescription('');
+    await expect(released).toHaveAccessibleDescription(guidance);
+    const message = sheet.getByText(guidance);
+    await expect(message).toBeInViewport({ ratio: 1 });
+    const bottom = await released.evaluate(
+      (input) => input.getBoundingClientRect().bottom
+    );
+    expect((await message.boundingBox())?.y).toBeGreaterThanOrEqual(bottom);
     expect(await catchLayout(page)).toEqual(before);
     await released.fill('3');
     await expect(released).not.toHaveAttribute('aria-invalid');
@@ -844,6 +860,7 @@ test('Up and Down Arrow in a count step it like One more and One fewer, leaving 
   const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
   const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
   const nothingCaught = sheet.getByRole('button', { name: 'Nothing caught' });
+  await page.setViewportSize({ width: 320, height: 640 });
   await collectPot(page);
   await sheet.getByRole('button', { name: 'Released', exact: true }).click();
 
@@ -889,9 +906,9 @@ test('Up and Down Arrow in a count step it like One more and One fewer, leaving 
       await stepBy();
       await expect(released).toHaveValue(typed);
       await expect(released).toHaveAttribute('aria-invalid', 'true');
-      await expect(released).toHaveAccessibleDescription(
-        'Whole number for Dungeness released'
-      );
+      const message = 'Whole number for Dungeness released';
+      await expect(released).toHaveAccessibleDescription(message);
+      await expect(sheet.getByText(message)).toBeInViewport({ ratio: 1 });
       await expect(kept).toHaveValue('0');
     }
   }
@@ -948,7 +965,7 @@ test('the open sheet shows what Collect and End trip did, including a failed wri
   await expect(ask.getByRole('button', { name: 'End trip' })).toBeVisible();
 });
 
-test('on a long unnamed trip, Collected stays open with Show more past 20, and Search finds collected and in-water gear with a one-tap Clear search', async ({
+test('on a long unnamed trip, Collected stays open with Show more past 20, and Search finds collected and in-water gear by name or label with a one-tap Clear search', async ({
   page
 }) => {
   await page.goto('/');
@@ -965,6 +982,7 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
   const collected = page.getByRole('region', { name: 'Collected' });
   const rows = collected.getByRole('listitem');
   await expect(rows).toHaveCount(20);
+  await expect(page.getByRole('region', { name: 'Nearest' })).toHaveCount(0);
   await collected.getByRole('button', { name: 'Show more' }).click();
   await expect(rows).toHaveCount(22);
   await expect(
@@ -972,13 +990,25 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
   ).toHaveCount(0);
   await expect(rows.nth(20).getByRole('button')).toBeFocused();
 
+  const potButton = (name: string) =>
+    page
+      .getByRole('main')
+      .getByRole('button', { name: new RegExp(`^${name}`) });
+  await potButton('Pot 24').click();
+  const sheet = page.getByRole('dialog');
+  await sheet.getByLabel('Label').fill('red float');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet).toBeHidden();
+
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   const search = page.getByRole('textbox', { name: 'Search gear' });
   await search.fill('Pot 2');
   await expect(rows).toHaveText([/Pot 22 /, /Pot 21 /, /Pot 20 /, /Pot 2 /]);
-  await expect(
-    page.getByRole('main').getByRole('button', { name: /^Pot 24/ })
-  ).toBeVisible();
+  await expect(potButton('Pot 24')).toBeVisible();
+  await search.fill('Red Float');
+  await expect(potButton('Pot 24')).toBeVisible();
+  await expect(potButton('Pot 23')).toHaveCount(0);
+  await expect(rows).toHaveCount(0);
   await search.fill('Pot 99');
   await expect(page.getByText('No matching gear')).toBeVisible();
   await page
@@ -991,4 +1021,61 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
     page.getByRole('button', { name: 'Search', exact: true })
   ).toBeFocused();
   await expect(rows).toHaveCount(22);
+});
+
+test('on a long trip the nearest shortcut opens the right pot without duplicating or reordering the list', async ({
+  page
+}) => {
+  const fix = { latitude: -47.123456, longitude: -128.654321 };
+  const nearest = page.getByRole('region', { name: 'Nearest' });
+  const sheet = page.getByRole('dialog');
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.clock.install({ time: new Date('2031-03-04T12:00:00Z') });
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, fix);
+  await positionReady(page);
+  for (let pot = 1; pot <= 10; pot += 1) {
+    if (pot === 10) {
+      await page.clock.fastForward('30:00');
+      await deliverFix(page, { ...fix, latitude: fix.latitude + 0.001 });
+    }
+    await page.getByRole('button', { name: 'Drop pot' }).click();
+    await expect(toastOf(page)).toContainText(`Pot ${String(pot)} dropped`);
+  }
+
+  await gearTab(page).click();
+  await expect(nearest).toContainText('Pot 10');
+  await expect(nearest).toContainText('Within accuracy');
+  const rows = page.getByRole('main').getByRole('listitem');
+  await expect(rows).toHaveCount(10);
+  expect((await rows.first().boundingBox())?.height).toBeLessThanOrEqual(64);
+  await expect(rows.first().getByRole('button')).toHaveAccessibleName(
+    /^Pot 1\b.*30 minutes.*360 feet south, North up/
+  );
+  const frame = page.getByText('North up', { exact: true });
+  await expect(frame).toBeInViewport({ ratio: 1 });
+  await expect(rows.last()).toContainText('Pot 10');
+  const shortcut = nearest.getByRole('button');
+  await expect(shortcut).toBeInViewport({ ratio: 1 });
+  await rows.last().scrollIntoViewIfNeeded();
+  await expect(frame).toBeInViewport({ ratio: 1 });
+  await shortcut.click();
+  await expect(sheet.getByRole('heading', { name: 'Pot 10' })).toBeVisible();
+  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+  await expect(sheet.getByText('Pot 10 collected')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(nearest).not.toContainText('Pot 10');
+  await expect(nearest).toContainText('ft');
+
+  await letFixAge(page);
+  const first = rows.first();
+  const before = await first.boundingBox();
+  await page.clock.fastForward(6000);
+  await expect(first).not.toContainText('ft');
+  await expect(frame).toBeHidden();
+  await expect(shortcut).toHaveCount(0);
+  expect(await first.boundingBox()).toEqual(before);
 });

@@ -499,6 +499,51 @@ test('a Street style still loading when the map reconnects or the Map tab closes
   await expect(anyOutage(page)).toHaveCount(0);
 });
 
+const isTile = (url: string) => STREET_TILE.test(url);
+
+const emptyMapActions: [string, (page: Page) => Promise<void>][] = [
+  [
+    'I turn on location',
+    async (page) => {
+      await page.getByRole('button', { name: 'Turn on location' }).click();
+      await positionReady(page);
+    }
+  ],
+  [
+    'I press Zoom in',
+    (page) => mapArea(page).getByRole('button', { name: 'Zoom in' }).click()
+  ],
+  [
+    'I choose Browse map',
+    (page) => mapArea(page).getByRole('button', { name: 'Browse map' }).click()
+  ]
+];
+
+for (const [action, act] of emptyMapActions) {
+  test(`a first visit with no gear asks OpenFreeMap for nothing until ${action}`, async ({
+    context,
+    page
+  }) => {
+    const requested: string[] = [];
+    context.on('request', (request) => {
+      if (request.url().startsWith(OPEN_FREE_MAP))
+        requested.push(request.url());
+    });
+    await page.goto('/');
+    await expect(
+      mapArea(page).getByRole('region', { name: 'Map view' })
+    ).toBeVisible();
+    const renderer = mapArea(page).locator('canvas');
+    await expect(renderer).toHaveCount(0);
+    expect(requested).toEqual([]);
+
+    await act(page);
+
+    await expect(renderer).toBeVisible();
+    await expect.poll(() => requested.some(isTile)).toBe(true);
+  });
+}
+
 test('the screen tabs take one Tab stop, arrow keys only move focus between them, and the map stays hidden and loads nothing until Enter or Space opens Map', async ({
   context,
   page
@@ -850,7 +895,7 @@ test('eight drops shown apart merge into groups as I zoom out without any marker
     dialogs.getByRole('heading', { name: '8 gear in this area' })
   ).toBeVisible();
   await expect(
-    dialogs.getByRole('button', { name: /^Pot \d, .*in the water for/ })
+    dialogs.getByRole('button', { name: /^Pot \d, .* in the water/ })
   ).toHaveCount(8);
   await page.keyboard.press('Escape');
   await expect(dialogs).toHaveCount(0);
@@ -1816,6 +1861,124 @@ const expectMapWhole = async (page: Page, names: (string | RegExp)[]) => {
 const gearRow = (page: Page, name: string) =>
   page.getByRole('main').getByRole('button').filter({ hasText: name });
 
+test('a rough saved pin keeps its warning and radius after location improves', async ({
+  page
+}) => {
+  const map = mapArea(page);
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, { ...MADE_UP_SEA, accuracy: 300 });
+  await positionReady(page);
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await dropAt(page, 2, 0.01);
+  await map.getByRole('button', { name: 'Show all gear' }).click();
+
+  const rough = potOnMap(page);
+  await expect(rough).toHaveAccessibleName(
+    /rough position, within about 980 feet/
+  );
+  await expect(rough.getByText('≈')).toBeVisible();
+  await expect(map.getByRole('button', { name: /^Pot 2,/ })).not.toContainText(
+    '≈'
+  );
+  await rough.click();
+  await expect(
+    page.getByRole('dialog').getByText(/Rough position, within about 980 ft/)
+  ).toBeVisible();
+});
+
+test('an area member can be shown as a separate selected pin from its sheet', async ({
+  page
+}) => {
+  const map = mapArea(page);
+  const sheet = page.getByRole('dialog');
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await dropAt(page, 1);
+  await dropAt(page, 2, 0.0002);
+  await dropAt(page, 3, 0.04);
+  await map.getByRole('button', { name: 'Show all gear' }).click();
+
+  await map.getByRole('button', { name: /more in this area/ }).click();
+  await sheet.getByRole('button', { name: /^Pot 2,/ }).click();
+  await expect(
+    sheet.getByRole('heading', { name: 'Pot 2', exact: true })
+  ).toBeVisible();
+  const show = sheet.getByRole('button', { name: 'Show on map' });
+  await expect(show).toBeInViewport();
+  await show.click();
+  const pin = map.getByRole('button', { name: /^Pot 2,/ });
+  await expect(pin).toHaveAttribute('aria-current', 'true');
+  await expect(pin).toBeFocused();
+});
+
+test('a large group can be searched by name or label and reopens unfiltered', async ({
+  page
+}) => {
+  const sheet = page.getByRole('dialog');
+  const group = mapArea(page).getByRole('button', { name: /\+11 more here/ });
+  await dropPotAndOpenMap(page);
+  await potOnMap(page).click();
+  await sheet.getByLabel('Label').fill('Red float');
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(sheet).toBeHidden();
+  for (let i = 2; i <= 12; i++) {
+    await page.getByRole('button', { name: 'Drop pot' }).click();
+    await expect(toastOf(page)).toContainText(`Pot ${String(i)} dropped`);
+  }
+  await group.click();
+  const search = sheet.getByRole('textbox', { name: 'Search gear' });
+  const matches = sheet.getByRole('list').getByRole('button');
+  await expect(search).toBeVisible();
+  await search.fill('missing');
+  await expect(sheet.getByText('No matching gear')).toBeVisible();
+  await search.fill('float');
+  await expect(matches).toHaveText([/Pot 1.*Red float/]);
+  await search.fill('pot 12');
+  await expect(matches).toHaveText([/Pot 12/]);
+  await expect(matches).toBeInViewport({ ratio: 1 });
+  await matches.click();
+  await expect(
+    sheet.getByRole('heading', { name: 'Pot 12', exact: true })
+  ).toBeVisible();
+  await expect(sheet.getByRole('button', { name: 'Show on map' })).toHaveCount(
+    0
+  );
+  await page.keyboard.press('Escape');
+  await expect(group).toBeFocused();
+  await group.click();
+  await expect(search).toHaveValue('');
+  await expect(matches).toHaveCount(12);
+});
+
+test('Show all restores pins hidden by the filter in one tap and keeps time labels off', async ({
+  page
+}) => {
+  const map = mapArea(page);
+  const sheet = page.getByRole('dialog');
+  const filter = map.getByRole('button', { name: /^Filter/ });
+  await dropPotAndOpenMap(page);
+  await potOnMap(page).click();
+  await sheet.getByRole('button', { name: 'Collect', exact: true }).click();
+  await expect(sheet.getByRole('heading', { name: 'Catch' })).toBeVisible();
+  await sheet.getByRole('button', { name: 'Close' }).click();
+  await filter.click();
+  await sheet.getByRole('checkbox', { name: 'Time in the water' }).uncheck();
+  await sheet.getByRole('checkbox', { name: 'Collected gear' }).uncheck();
+  await sheet.getByRole('button', { name: 'Done' }).click();
+  await expect(potOnMap(page)).toHaveCount(0);
+  const explanation = map.getByText('No matching gear');
+  await expect(explanation).toBeVisible();
+  await map.getByRole('button', { name: 'Show all', exact: true }).click();
+  await expect(potOnMap(page)).toBeInViewport();
+  await expect(explanation).toBeHidden();
+  await expect(filter).toBeFocused();
+  await expect(filter).not.toHaveAccessibleName(/time in the water/);
+});
+
 test('a group led by collected gear says how many are in the water and collected, keeps Collect on its gear in the water, and hiding collected gear leaves only that gear', async ({
   page
 }) => {
@@ -1898,6 +2061,9 @@ test('a saved label shows in the group chooser and the sheet heading, and collec
   await group.click();
   const labelled = sheet.getByRole('button', { name: /^Pot 2, Red float,/ });
   await expect(labelled).toContainText('Red float');
+  await expectAccessibleInBothThemes(page);
+  await expect(labelled).toHaveAccessibleName(/Red float, .* in the water/);
+  await expect(labelled).toHaveAccessibleDescription(/in the water for/);
   await labelled.click();
   await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 2');
   await expect(sheet.getByText('Red float', { exact: true })).toBeVisible();
@@ -2016,6 +2182,68 @@ const shareInColour = async (page: Page, clip: Box, colour: string) =>
       colour
     }
   );
+
+test('Show on map moves the Street layer with the selected pot when returning from Gear', async ({
+  page,
+  providers
+}) => {
+  const east = 0.0002;
+  const landmark = 'rgb(255, 0, 255)';
+  providers.serve({
+    version: 8,
+    sources: {
+      street: {
+        type: 'geojson',
+        data: {
+          type: 'Point',
+          coordinates: [
+            MADE_UP_SEA.longitude + east - 0.0006,
+            MADE_UP_SEA.latitude
+          ]
+        }
+      }
+    },
+    layers: [
+      {
+        id: 'landmark',
+        type: 'circle',
+        source: 'street',
+        paint: { 'circle-radius': 8, 'circle-color': landmark }
+      }
+    ]
+  });
+  await holdFixes(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await dropAt(page, 1, 0, east);
+  await dropAt(page, 2, 0.001, east);
+  await mapArea(page).getByRole('button', { name: 'Show all gear' }).click();
+  await letFixAge(page);
+  const view = await boxOf(drawnView(page));
+  const landmarkWestOfPot = async () => {
+    const pot = await boxOf(potOnMap(page));
+    return shareInColour(
+      page,
+      {
+        x: view.x,
+        y: pot.y + pot.height / 2 - 4,
+        width: pot.x - view.x,
+        height: 8
+      },
+      landmark
+    );
+  };
+  await expect.poll(landmarkWestOfPot).toBeGreaterThan(0);
+  await expect.poll(() => offCentre(page, potOnMap(page))).toBeGreaterThan(50);
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await gearRow(page, 'Pot 1').click();
+  await page.getByRole('button', { name: 'Show on map' }).click();
+  await expect(potOnMap(page)).toBeFocused();
+  await expect
+    .poll(() => offCentre(page, potOnMap(page)))
+    .toBeLessThan(CENTRED_PX);
+  await expect.poll(landmarkWestOfPot, { timeout: 1500 }).toBeGreaterThan(0);
+});
 
 test('uncollected gear from past trips grouped at the east edge of the map shows whole, its mark and full count included, at +99 and at +100', async ({
   page
@@ -2572,13 +2800,7 @@ for (const [colorScheme, ring] of [
   });
 }
 
-test('when the map cannot start, Show on map leaves no pending show, so a gear sheet closed later on Gear returns focus to its row', async ({
-  page
-}) => {
-  const sheet = page.getByRole('dialog');
-  const gearTab = page.getByRole('tab', { name: 'Gear', exact: true });
-  const pot1 = gearRow(page, 'Pot 1');
-
+const dropWithoutWebGL = async (page: Page) => {
   await page.addInitScript(() => {
     const canvas: {
       getContext: (
@@ -2599,6 +2821,29 @@ test('when the map cannot start, Show on map leaves no pending show, so a gear s
   await page.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
   await expect(page.getByText("This phone can't show maps")).toBeVisible();
+};
+
+test('when the map cannot start, Enter on Show gear list focuses the heading even after Gear has loaded', async ({
+  page
+}) => {
+  await dropWithoutWebGL(page);
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await expect(gearRow(page, 'Pot 1')).toBeVisible();
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await page.getByRole('button', { name: 'Show gear list' }).press('Enter');
+  await expect(
+    page.getByRole('heading', { name: 'Gear', level: 1 })
+  ).toBeFocused();
+});
+
+test('when the map cannot start, Show on map leaves no pending show, so a gear sheet closed later on Gear returns focus to its row', async ({
+  page
+}) => {
+  const sheet = page.getByRole('dialog');
+  const gearTab = page.getByRole('tab', { name: 'Gear', exact: true });
+  const pot1 = gearRow(page, 'Pot 1');
+
+  await dropWithoutWebGL(page);
   await page.getByRole('button', { name: 'Show gear list' }).click();
   await expect(gearTab).toHaveAttribute('aria-selected', 'true');
   await expect(

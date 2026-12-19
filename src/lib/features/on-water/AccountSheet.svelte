@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button } from '@ui-sdk/svelte/button';
   import { onMount, tick, untrack } from 'svelte';
+  import type { OfflineAccess } from '#lib/features/app-shell/index.js';
   import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import type {
@@ -15,6 +16,7 @@
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import Confirm from './Confirm.svelte';
   import { PROBLEM } from './controls';
+  import RecoveryList from './RecoveryList.svelte';
   import Sheet from './Sheet.svelte';
 
   const EMAIL_ID = 'account-email';
@@ -37,7 +39,7 @@
     | 'send-failed';
 
   const SIGN_IN: Record<Provider, { label: string; mark: string }> = {
-    google: { label: 'Continue with Google', mark: '/icons/google.png' },
+    google: { label: 'Continue with Google', mark: '/icons/google.svg' },
     facebook: { label: 'Continue with Facebook', mark: '/icons/facebook.svg' }
   };
 
@@ -59,6 +61,7 @@
 
   let {
     open,
+    offline,
     cloud,
     shared = null,
     onshare,
@@ -68,6 +71,7 @@
     returnFocus
   }: {
     open: boolean;
+    offline: OfflineAccess;
     cloud: CloudSync;
     shared?: SharedSessionController | null;
     onshare?: () => void;
@@ -120,6 +124,7 @@
       return;
     }
     untrack(() => {
+      void offline.refresh();
       cloud.openAccount();
       if (shared && shared.pendingRevocationCount > 0) {
         void shared.drainPendingRevocations();
@@ -310,6 +315,9 @@
 >
   {#snippet title()}Account{/snippet}
 
+  {#if shared && !signingOut}
+    <RecoveryList {shared} inAccount />
+  {/if}
   {#if status.kind === 'unconfigured'}
     <p class="text-base text-muted-foreground">Cloud sync unavailable</p>
     {#if showSharedSignedOut}
@@ -349,8 +357,16 @@
       <div
         class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border pt-4"
       >
-        <dt class="text-base text-muted-foreground">Trip backup</dt>
-        <dd class="text-base font-semibold" role="status">{backupText}</dd>
+        <dt id="trip-backup" class="text-base text-muted-foreground">
+          Trip backup
+        </dt>
+        <dd
+          class="text-base font-semibold"
+          role="status"
+          aria-labelledby="trip-backup"
+        >
+          {backupText}
+        </dd>
       </div>
     </dl>
     {#if cloud.sharedConfigured}
@@ -492,7 +508,9 @@
       {/if}
       {#if sessionConflict || (!destination && !cloud.expired)}
         {#if problem === 'no-session'}
-          <p role="status" class="text-center">No session found</p>
+          <p role="status" aria-label="Session check" class="text-center">
+            No session found
+          </p>
         {/if}
         <Button
           id={CHECK_ID}
@@ -520,6 +538,30 @@
       </div>
     {/if}
   {/if}
+  {#if offline.status}
+    <div
+      class="mx-auto mt-4 flex max-w-md flex-wrap items-center justify-between gap-2 border-t border-border pt-3"
+    >
+      <p
+        role="status"
+        aria-label="Offline access"
+        class="text-base text-muted-foreground"
+      >
+        {#if offline.status === 'ready'}
+          Krab opens offline
+        {:else if offline.status === 'failed'}
+          Can't reopen offline
+        {:else}
+          Preparing offline access
+        {/if}
+      </p>
+      {#if offline.status === 'failed'}
+        <UiButton size="compact" onclick={() => void offline.refresh(true)}
+          >Retry</UiButton
+        >
+      {/if}
+    </div>
+  {/if}
   <Confirm
     open={signOutConfirm}
     title="Unsent crew edits?"
@@ -544,7 +586,8 @@
     ongo={confirmGuestSignIn}
     returnFocus={() => (signInOpener?.isConnected ? signInOpener : null)}
   >
-    <p>Trip kept in Past trips</p>
+    <p>Saved on this phone</p>
+    <p>Past trips when signed out</p>
   </Confirm>
 </Sheet>
 
@@ -553,8 +596,7 @@
   {@const showShare = !showCrew && allowShare && cloud.canShare}
   {@const showJoin =
     !showCrew && cloud.canJoin && (allowShare || cloud.guestEligible)}
-  {@const showRecovery = Boolean(shared && shared.recovery.length > 0)}
-  {#if showCrew || showShare || showJoin || showRecovery}
+  {#if showCrew || showShare || showJoin}
     <div class="mt-4 grid gap-3 border-t border-border pt-4">
       <p class="text-base font-semibold">Shared trip</p>
       {#if showCrew && shared?.session}
@@ -593,21 +635,6 @@
               }}>Join trip</UiButton
             >
           {/if}
-        </div>
-      {/if}
-      {#if showRecovery && shared}
-        <div
-          role="status"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-panel border border-border bg-secondary p-3"
-        >
-          <p class="font-semibold text-destructive">
-            Unsent edits · {shared.recovery.length}
-          </p>
-          <UiButton
-            size="compact"
-            variant="outline"
-            onclick={() => void shared.dismissRecovery()}>Dismiss</UiButton
-          >
         </div>
       {/if}
     </div>

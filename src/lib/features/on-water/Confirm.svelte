@@ -14,6 +14,7 @@
 
   let {
     open,
+    sheetAnchor,
     title,
     keep,
     go,
@@ -26,9 +27,10 @@
     children
   }: {
     open: boolean;
+    sheetAnchor?: HTMLElement;
     title: string;
     keep: string;
-    go: string;
+    go?: string;
     goVariant?: 'destructive' | 'primary';
     busy?: boolean;
     onkeep: () => void;
@@ -49,11 +51,27 @@
 
   const presses = doublePressGuard();
 
+  export const focusKeep = () => {
+    keepButton?.focus();
+  };
+
   $effect(() => () => {
     presses.stop();
   });
 
   $effect(() => (open ? openModal() : undefined));
+
+  $effect.pre(() => {
+    if (!open) return;
+    const dialog = sheetAnchor?.closest<HTMLElement>('[role="dialog"]');
+    const sheet =
+      dialog?.closest<HTMLElement>('[data-slot="drawer-viewport"]') ?? dialog;
+    if (!sheet || sheet.inert) return;
+    sheet.inert = true;
+    return () => {
+      sheet.inert = false;
+    };
+  });
 
   const keepUnlessBusy = () => {
     if (!busy) onkeep();
@@ -82,6 +100,7 @@
 
 <AlertDialog
   {open}
+  container={sheetAnchor?.ownerDocument.body}
   onOpenChange={(next, details) => {
     if (next) return;
     details.cancel();
@@ -123,14 +142,16 @@
         aria-disabled={busy}
         onclick={keepUnlessBusy}>{keep}</UiButton
       >
-      <UiButton
-        variant={goVariant}
-        class="flex-1 basis-36"
-        aria-disabled={busy}
-        onclick={() => {
-          if (!busy) ongo();
-        }}>{go}</UiButton
-      >
+      {#if go}
+        <UiButton
+          variant={goVariant}
+          class="flex-1 basis-36"
+          aria-disabled={busy}
+          onclick={() => {
+            if (!busy) ongo();
+          }}>{go}</UiButton
+        >
+      {/if}
     </div>
   </AlertDialogContent>
 </AlertDialog>

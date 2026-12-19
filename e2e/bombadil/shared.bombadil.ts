@@ -346,8 +346,8 @@ const sharedCrewSheetActions = (
     }
     return choices;
   }
-  if (snap.targets.crewDismissRecovery) {
-    choices.push([10, clickOf(snap.targets.crewDismissRecovery)]);
+  if (snap.targets.crewDiscardRecovery) {
+    choices.push([10, clickOf(snap.targets.crewDiscardRecovery)]);
   }
   if (snap.targets.dialogClose) {
     choices.push([14, clickOf(snap.targets.dialogClose)]);

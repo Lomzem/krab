@@ -10,6 +10,7 @@ import {
   type RelayUser
 } from './convex-relay';
 import { expect, positionReady, test as base, toastOf } from './fixtures';
+import { animationsSettled } from './settled';
 
 const HOST: RelayUser = {
   userId: 'user_host',
@@ -675,13 +676,16 @@ test('gates all three sign-in triggers for active guests, cleanly displaces on s
   expect(guestHandle.clerkRequests()).toEqual([]);
 
   await acct.getByRole('button', { name: 'Send code' }).click();
-  await expect(leaveGate).toBeVisible();
+  await expect(leaveGate).toContainText('Saved on this phone');
+  await expect(leaveGate).toContainText('Past trips when signed out');
   await leaveGate.getByRole('button', { name: 'Leave trip' }).click();
   await expect(acct.getByLabel('6-digit code')).toBeVisible();
   await acct.getByLabel('6-digit code').fill(ACCOUNT_A.code ?? '222222');
   await acct.getByRole('button', { name: 'Verify' }).click();
   await expect(acct).toContainText(ACCOUNT_A.email);
-  await expect(acct.getByRole('status')).toHaveText('Backed up');
+  await expect(acct.getByRole('status', { name: 'Trip backup' })).toHaveText(
+    'Backed up'
+  );
   relay.setCatchUpBlocked(hostSessionId, false);
   await closeSheet(acct);
 
@@ -839,7 +843,7 @@ test('revokes an admitted guest cleanly when in-flight joinSession commits befor
   await expect(crewButton(signInTab)).toHaveCount(0);
 });
 
-test('renders persisted guest recovery after signed-out reload with zero Convex WebSockets and zero Clerk JS', async ({
+test('shows readable guest recovery after signed-out reload, undoes Discard, and needs zero Convex WebSockets or Clerk JS', async ({
   makeContext
 }) => {
   const relay = createConvexRelay();
@@ -894,15 +898,63 @@ test('renders persisted guest recovery after signed-out reload with zero Convex 
   await tabOf(guestPage, 'Gear').click();
   await expect(guestPage.getByRole('main')).toContainText('Unsent edits · 1');
 
-  await accountButton(guestPage).click();
-  await expect(accountDialog(guestPage)).toContainText('Unsent edits · 1');
+  const account = accountDialog(guestPage);
+  const unsentItem = account.locator('[data-recovery-item]');
+  await guestPage
+    .getByRole('main')
+    .getByRole('button', { name: 'Review', exact: true })
+    .click();
+  await expect(account).toContainText('Unsent edits · 1');
+  await expect(unsentItem).toHaveCount(1);
+  for (const text of ['Pot 1', 'Trip ended', 'Notes', 'Offline guest note']) {
+    await expect(unsentItem).toContainText(text);
+  }
   expect(wsAfterReload).toEqual([]);
 
-  await accountDialog(guestPage)
-    .getByRole('button', { name: 'Dismiss' })
-    .click();
-  await expect(accountDialog(guestPage)).not.toContainText('Unsent edits');
-  await closeSheet(accountDialog(guestPage));
+  await guestPage.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          (window as { __copied?: string }).__copied = text;
+          return Promise.resolve();
+        }
+      }
+    });
+  });
+  await unsentItem.getByRole('button', { name: 'Copy', exact: true }).click();
+  await expect(unsentItem).toContainText('Copied');
+  expect(
+    await guestPage.evaluate(() => (window as { __copied?: string }).__copied)
+  ).toBe('Offline guest note');
+  await account.getByRole('button', { name: 'Discard', exact: true }).click();
+  const confirm = guestPage.getByRole('alertdialog', {
+    name: 'Discard unsent edit?'
+  });
+  await expect(confirm).toContainText('Offline guest note');
+  await confirm.getByRole('button', { name: 'Keep edit' }).click();
+  await expect(unsentItem).toContainText('Offline guest note');
+  await unsentItem.getByRole('button', { name: 'Discard' }).click();
+  await confirm.getByRole('button', { name: 'Discard edit' }).click();
+  await expect(unsentItem).toHaveCount(0);
+  const undo = account.getByRole('button', { name: 'Undo', exact: true });
+  await expect(confirm).toBeHidden();
+  await expect(undo).toBeFocused();
+  await animationsSettled(guestPage);
+  await undo.click();
+  await expect(unsentItem).toContainText('Offline guest note');
+  await closeSheet(account);
+
+  await guestPage.reload();
+  await waitReady(guestPage);
+  await tabOf(guestPage, 'Gear').click();
+  await expect(guestPage.getByRole('main')).toContainText('Unsent edits · 1');
+  await accountButton(guestPage).click();
+  await expect(unsentItem).toContainText('Offline guest note');
+  await account.getByRole('button', { name: 'Discard', exact: true }).click();
+  await confirm.getByRole('button', { name: 'Discard edit' }).click();
+  await expect(account.getByRole('button', { name: 'Undo' })).toBeFocused();
+  await closeSheet(account);
   await expect(guestPage.getByRole('main')).not.toContainText('Unsent edits');
   expect(wsAfterReload).toEqual([]);
   expect(clerkChunkHits).toEqual([]);

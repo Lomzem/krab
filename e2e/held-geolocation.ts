@@ -4,7 +4,7 @@ type Fix = { latitude: number; longitude: number; accuracy?: number };
 
 type HeldFix = {
   deliverFix?: PositionCallback;
-  denyLocation?: PositionErrorCallback;
+  failLocation?: PositionErrorCallback;
   fixAges?: boolean;
 };
 
@@ -24,9 +24,9 @@ export const holdFixes = (page: Page) =>
         last = position.coords;
         success(position);
       };
-      held.denyLocation = (denial) => {
+      held.failLocation = (failure) => {
         last = null;
-        error?.(denial);
+        error?.(failure);
       };
       clearInterval(renewal);
       renewal = setInterval(renew, 4000);
@@ -36,7 +36,7 @@ export const holdFixes = (page: Page) =>
     navigator.geolocation.clearWatch = () => {
       report = null;
       held.deliverFix = undefined;
-      held.denyLocation = undefined;
+      held.failLocation = undefined;
       clearInterval(renewal);
     };
   });
@@ -63,13 +63,17 @@ export const deliverFix = (page: Page, fix: Fix, at?: Date) =>
     }
   );
 
-export const denyLocation = (page: Page) =>
-  page.evaluate(() => {
-    (window as HeldFix).denyLocation?.({
-      code: 1,
-      message: 'denied',
+const failLocation = (page: Page, code: 1 | 2 | 3) =>
+  page.evaluate((failure) => {
+    (window as HeldFix).failLocation?.({
+      code: failure,
+      message: 'failed',
       PERMISSION_DENIED: 1,
       POSITION_UNAVAILABLE: 2,
       TIMEOUT: 3
     });
-  });
+  }, code);
+
+export const denyLocation = (page: Page) => failLocation(page, 1);
+
+export const loseSignal = (page: Page, code: 2 | 3) => failLocation(page, code);

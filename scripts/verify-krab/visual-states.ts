@@ -75,7 +75,7 @@ test('visual inventory through a dense overnight trip', async ({
     .getByRole('button')
     .filter({ hasText: /\bPot 1\b/ });
   await tab('Gear').click();
-  await capture('03-empty-gear');
+  await capture('03-empty-gear', page.getByText('Nothing in the water'));
   await tab('Past trips').click();
   await expect(page.getByText('No past trips')).toBeVisible();
   await capture('04-empty-past-trips');
@@ -103,7 +103,10 @@ test('visual inventory through a dense overnight trip', async ({
     await positionReady(page);
     await page.getByRole('button', { name: 'Drop pot' }).click();
     await expect(toastOf(page)).toContainText(`Pot ${String(number)} dropped`);
-    if (number === 1) await capture('06-drop-toast');
+    if (number === 1) {
+      await page.clock.runFor(32);
+      await capture('06-drop-toast', toastOf(page));
+    }
   }
   log(
     'eight real UI drops with made-up fixes; four each side of local midnight'
@@ -286,7 +289,7 @@ test('visual inventory with location denied', async ({
     .getByRole('button', { name: 'Drop pot without position', exact: true })
     .click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped, no position');
-  await capture('02-no-position-toast');
+  await capture('02-no-position-toast', toastOf(page));
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await expect(page.getByRole('main')).toContainText('No position');
   await capture('03-no-position-gear');
@@ -295,7 +298,7 @@ test('visual inventory with location denied', async ({
   await expect(steps).toContainText(
     'Settings › Privacy & Security › Location Services'
   );
-  await capture('04-location-steps');
+  await capture('04-location-steps', steps);
   await steps.getByRole('button', { name: 'Close' }).click();
   await expect(steps).toBeHidden();
   await page.mouse.move(0, 0);

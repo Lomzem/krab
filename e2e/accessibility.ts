@@ -35,6 +35,15 @@ export const expectAccessibleInBothThemes = async (page: Page) => {
   await animationsSettled(page);
 };
 
+export const expectOnlyConfirmation = async (page: Page, title: string) => {
+  const active = page.locator(':not([inert], [inert] *)');
+  await expect(page.getByRole('dialog').and(active)).toHaveCount(0);
+  await expect(page.getByRole('alertdialog').and(active)).toHaveAccessibleName(
+    title
+  );
+  await expect(page.getByRole('heading').and(active)).toHaveText([title]);
+};
+
 type FocusStop = 'dialog' | 'outside the page' | 'page behind';
 
 export const expectFocusTrapped = async (page: Page, dialog: Locator) => {

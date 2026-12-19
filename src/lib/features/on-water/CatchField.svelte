@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { Button } from '@ui-sdk/svelte/button';
   import { Input } from '@ui-sdk/svelte/input';
   import Icon from '#lib/shared/Icon.svelte';
@@ -63,9 +63,23 @@
     onchange(empty ? null : next);
   };
 
+  const noteId = (fate: Fate) =>
+    wrong[0]?.fate === fate
+      ? `${idPrefix}-catch-note`
+      : `${idPrefix}-${fate}-note`;
+
   const leave = (side: CatchCount) => {
     if (value && countOf(value[side]) === null && !left.includes(side))
       left = [...left, side];
+  };
+
+  const revealError = async (side: CatchCount) => {
+    await tick();
+    const error = wrong.find(({ key }) => key === side);
+    if (error)
+      document
+        .getElementById(noteId(error.fate))
+        ?.scrollIntoView({ block: 'nearest' });
   };
 
   const step = (side: CatchCount, by: number) => {
@@ -73,6 +87,7 @@
     const from = countOf(text);
     if (from === null && text.trim() !== '') {
       leave(side);
+      void revealError(side);
       return;
     }
     const next = (from ?? 0) + by;
@@ -94,7 +109,6 @@
   let expanded = $state(untrack(() => releaseRequired));
   const showReleased = $derived(expanded || releaseRequired);
 
-  const noteId = $derived(`${idPrefix}-catch-note`);
   const totals = $derived.by(() => {
     if (!value) return null;
     const result = {
@@ -119,19 +133,15 @@
             countOf(value[key]) === null && (invalid || left.includes(key))
         )
   );
-  const refused = $derived(wrong.length > 0);
-  const guidance = $derived.by(() => {
-    if (value === null || wrong.length === 0) return '';
-    if (wrong.length > 1) return 'Whole numbers only';
-    const [{ key, name }] = wrong;
-    const blank = value[key].trim() === '';
-    return blank &&
-      COUNTS.every(
-        (each) => each.key === key || countOf(value[each.key]) !== null
-      )
+  const guidance = (fate: Fate) => {
+    const errors = wrong.filter((count) => count.fate === fate);
+    if (!value || errors.length === 0) return '';
+    if (errors.length > 1) return 'Whole numbers only';
+    const [{ key, name }] = errors;
+    return value[key].trim() === ''
       ? `Enter ${name} too`
       : `Whole number for ${name}`;
-  });
+  };
 
   const stepper = `flex size-11 shrink-0 touch-manipulation items-center justify-center rounded-control text-foreground select-none ${FOCUS} ${PRESS} not-aria-disabled:active:bg-muted aria-disabled:text-muted-foreground/60`;
 </script>
@@ -194,21 +204,6 @@
     <h4 class="text-sm font-semibold text-muted-foreground">Kept</h4>
     {@render counts('kept')}
   </div>
-  <p
-    id={noteId}
-    class={[
-      '-my-2 min-h-7 py-1 text-sm leading-5 font-medium [overflow-wrap:anywhere]',
-      refused
-        ? 'rounded-tag bg-destructive/10 px-2 text-destructive'
-        : 'text-muted-foreground'
-    ]}
-  >
-    {#if totals}
-      {totals.kept} kept · {totals.released} released
-    {:else}
-      {guidance}
-    {/if}
-  </p>
   <div class="flex min-h-11 items-center">
     {#if releaseRequired}
       <h4 class="text-base font-semibold text-muted-foreground">Released</h4>
@@ -239,11 +234,20 @@
 </section>
 
 {#snippet counts(fate: Fate)}
+  {@const message = guidance(fate)}
   {#each COUNTS.filter((count) => count.fate === fate) as { key, species, name } (key)}
+    {@const refused = wrong.some((each) => each.key === key)}
     {@const text = value?.[key]}
     {@const count = countOf(text ?? '')}
     <div
       role="group"
+      onfocusin={({ target }) => {
+        if (
+          target instanceof HTMLElement &&
+          target.matches('button:focus-visible')
+        )
+          void revealError(key);
+      }}
       aria-labelledby="{idPrefix}-{key}"
       class="flex touch-manipulation items-center justify-between gap-3 @max-[18rem]:flex-wrap @max-[18rem]:gap-1"
     >
@@ -276,10 +280,8 @@
           inputmode="numeric"
           autocomplete="off"
           value={text ?? ''}
-          aria-invalid={wrong.some((each) => each.key === key)
-            ? 'true'
-            : undefined}
-          aria-describedby={refused ? noteId : undefined}
+          aria-invalid={refused ? 'true' : undefined}
+          aria-describedby={refused ? noteId(fate) : undefined}
           class="h-12 w-full min-w-0 rounded-control border-2 border-input bg-card px-1 text-center {countSize(
             text ?? ''
           )} font-semibold text-foreground tabular-nums {FOCUS} aria-invalid:border-destructive"
@@ -319,4 +321,19 @@
       <output class="sr-only">{name}: {spoken(text)}</output>
     </div>
   {/each}
+  <p
+    id={noteId(fate)}
+    class={[
+      '-mt-1 -mb-2 min-h-7 py-1 text-sm leading-5 font-medium [overflow-wrap:anywhere]',
+      message
+        ? 'rounded-tag bg-destructive/10 px-2 text-destructive'
+        : 'text-muted-foreground'
+    ]}
+  >
+    {#if fate === 'kept' && totals}
+      {totals.kept} kept · {totals.released} released
+    {:else}
+      {message}
+    {/if}
+  </p>
 {/snippet}

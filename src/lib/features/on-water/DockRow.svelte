@@ -6,7 +6,7 @@
     ToastRegion,
     ToastTitle
   } from '@ui-sdk/svelte/toast';
-  import { untrack, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { watchVisibility } from '#lib/shared/page-visibility.js';
   import { FOCUS, FOCUS_INVERSE } from '#lib/shared/control-states.js';
@@ -30,7 +30,8 @@
     restore: 8000,
     'undo-collect': 8000,
     'undo-lift': 8000,
-    'undo-move': 8000
+    'undo-move': 8000,
+    'undo-end': 8000
   };
   const STEP_MS = 1000;
   const ACTION =
@@ -56,17 +57,76 @@
     unsaved: readonly Capture[];
     retrying: boolean;
     placing: boolean;
-    onretry: (key: number) => void;
-    ondiscard: (key: number) => void;
+    onretry: (id: string) => Promise<unknown>;
+    ondiscard: (id: string) => void;
     returnFocus: () => HTMLElement | null | undefined;
     ondismiss: (key: number) => void;
     blocked?: boolean;
     children?: Snippet;
   } = $props();
 
+  type Controls = { retry?: HTMLButtonElement; discard?: HTMLButtonElement };
+
   let review = $state<HTMLButtonElement>();
-  let reviewing = $state.raw<Capture | null>(null);
-  const oldest = $derived(unsaved.at(0));
+  let confirm = $state<{ focusKeep: () => void }>();
+  let reviewing = $state<{ list: boolean; asking: string | null } | null>(null);
+  const controls: Record<string, Controls> = {};
+  const asking = $derived(unsaved.find(({ id }) => reviewing?.asking === id));
+  const reviewOpen = $derived(
+    reviewing !== null &&
+      (reviewing.list ? unsaved.length > 0 : asking !== undefined)
+  );
+  const volatile = $derived(unsaved.filter((capture) => !capture.kept).length);
+  const stuck = $derived(unsaved.filter(({ problem }) => problem).length);
+  const next = $derived(
+    unsaved.find(({ problem }) => !problem) ?? unsaved.at(0)
+  );
+  const dockNote = $derived(
+    [
+      volatile &&
+        (unsaved.length === 1
+          ? 'Lost on reload'
+          : `${String(volatile)} lost on reload`),
+      stuck &&
+        (unsaved.length === 1 ? "Can't save" : `${String(stuck)} can't save`)
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  );
+
+  $effect(() => {
+    if (reviewing && !reviewOpen) reviewing = null;
+  });
+
+  const controlsOf = (id: string) => {
+    controls[id] ??= {};
+    return controls[id];
+  };
+
+  const focusSoon = async (target: () => HTMLElement | undefined) => {
+    await tick();
+    const element = target();
+    if (element) element.focus();
+    else confirm?.focusKeep();
+  };
+
+  const neighbour = (index: number, pick: keyof Controls) => {
+    const shown = unsaved.at(Math.min(index, unsaved.length - 1));
+    return shown && controls[shown.id]?.[pick];
+  };
+
+  const retryOne = async (id: string) => {
+    if (retrying || placing) return;
+    const index = unsaved.findIndex((capture) => capture.id === id);
+    await onretry(id);
+    void focusSoon(() => controls[id]?.retry ?? neighbour(index, 'retry'));
+  };
+
+  const askDiscard = (id: string) => {
+    if (retrying) return;
+    reviewing = { list: true, asking: id };
+    void focusSoon(() => undefined);
+  };
   const toaster = createToaster({ duration: Infinity });
   let toastId: string | null = null;
   let toastsShown = 0;
@@ -117,6 +177,10 @@
     })
   );
 
+  const undoCovered = $derived(
+    covered && notice !== null && notice.offer.action !== 'none'
+  );
+
   $effect(() => {
     if (!covered) return;
     untrack(() => {
@@ -124,6 +188,14 @@
       release('touch')();
       release('pointer')();
     });
+  });
+
+  $effect(() => {
+    if (!undoCovered) return;
+    untrack(() => {
+      hold('covered')();
+    });
+    return release('covered');
   });
 
   $effect(() => {
@@ -185,24 +257,38 @@
   };
 </script>
 
-{#if oldest}
+{#if next}
   <section
     aria-label="Unsaved drops"
     class="mx-auto flex max-w-2xl flex-wrap items-center gap-1.5 border-b border-border bg-card px-3 py-1.5"
   >
     <div class="min-w-0 flex-1 basis-28 text-base leading-snug">
-      <p role="status" class="font-semibold">
+      <p role="status" class="@container font-semibold">
         {retrying ? 'Retrying' : `${String(unsaved.length)} unsaved`}
-        <span class="block truncate font-medium">{oldest.name}</span>
+        {#if unsaved.length > 1}
+          <span class="flex gap-1 text-sm font-medium">
+            <span class="truncate">Next: {next.name}</span>
+            <span class="hidden shrink-0 @min-[8.5rem]:inline">
+              · {new Date(next.tapAt).toLocaleTimeString('en-US', {
+                hour: 'numeric',
+                minute: '2-digit'
+              })}
+            </span>
+          </span>
+        {:else}
+          <span class="block truncate font-medium">{next.name}</span>
+        {/if}
       </p>
-      <p class="text-sm font-medium text-muted-foreground">Lost on reload</p>
+      {#if dockNote}
+        <p class="text-sm font-medium text-muted-foreground">{dockNote}</p>
+      {/if}
     </div>
     <UiButton
       size="compact"
       variant="primary"
       aria-disabled={retrying || placing}
       onclick={() => {
-        onretry(oldest.key);
+        void onretry(next.id).then(() => returnFocus()?.focus());
       }}>Retry</UiButton
     >
     <UiButton
@@ -213,35 +299,86 @@
         review = element;
       })}
       onclick={() => {
-        if (!retrying) reviewing = oldest;
+        if (!retrying)
+          reviewing =
+            unsaved.length > 1
+              ? { list: true, asking: null }
+              : { list: false, asking: next.id };
       }}>Review</UiButton
     >
   </section>
 {/if}
 
 <Confirm
-  open={reviewing !== null}
-  title="Unsaved drop"
-  keep="Keep for retry"
-  go="Discard drop"
+  bind:this={confirm}
+  open={reviewOpen}
+  title={asking ? 'Unsaved drop' : 'Unsaved drops'}
+  keep={asking ? 'Keep for retry' : 'Close'}
+  go={asking ? 'Discard drop' : undefined}
+  {notice}
   onkeep={() => {
-    reviewing = null;
+    const id = reviewing?.asking;
+    if (reviewing?.list && id) {
+      reviewing = { list: true, asking: null };
+      void focusSoon(() => controls[id]?.discard);
+    } else reviewing = null;
   }}
   ongo={() => {
-    if (reviewing) ondiscard(reviewing.key);
-    reviewing = null;
+    if (!asking) return;
+    const { id } = asking;
+    const index = unsaved.indexOf(asking);
+    ondiscard(id);
+    if (reviewing?.list) {
+      reviewing = { list: true, asking: null };
+      void focusSoon(
+        () => controls[id]?.discard ?? neighbour(index, 'discard')
+      );
+    } else reviewing = null;
   }}
   returnFocus={() => (review?.isConnected ? review : returnFocus())}
 >
-  {#if reviewing}
-    <UnsavedDrop capture={reviewing} />
-    <p>Reloading loses this drop</p>
+  {#if asking}
+    <UnsavedDrop capture={asking} />
+    {#if !asking.kept}<p>Reloading loses this drop</p>{/if}
+    {#if asking.where.position}<p>Discarding deletes this position</p>{/if}
+  {:else}
+    <div class="space-y-3">
+      {#each unsaved as capture (capture.id)}
+        <div role="group" aria-labelledby="unsaved-{capture.id}">
+          <UnsavedDrop {capture} labelId="unsaved-{capture.id}" />
+          {#if !capture.kept}<p class="mt-1">Lost on reload</p>{/if}
+          <div class="mt-2 flex flex-wrap gap-2">
+            <UiButton
+              size="compact"
+              variant="primary"
+              class="flex-1 basis-28"
+              aria-disabled={retrying || placing}
+              attach={elementRef<HTMLButtonElement>((element) => {
+                controlsOf(capture.id).retry = element;
+              })}
+              onclick={() => void retryOne(capture.id)}>Retry</UiButton
+            >
+            <UiButton
+              size="compact"
+              class="flex-1 basis-28"
+              aria-disabled={retrying}
+              attach={elementRef<HTMLButtonElement>((element) => {
+                controlsOf(capture.id).discard = element;
+              })}
+              onclick={() => {
+                askDiscard(capture.id);
+              }}>Discard</UiButton
+            >
+          </div>
+        </div>
+      {/each}
+    </div>
   {/if}
 </Confirm>
 
 <div
   class="mx-auto grid min-h-14 w-full max-w-2xl grid-cols-2 bg-card"
-  class:hidden={oldest && !notice}
+  class:hidden={next && !notice}
 >
   <div
     class={[

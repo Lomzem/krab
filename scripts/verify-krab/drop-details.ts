@@ -163,7 +163,7 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
   log(
     'open Pot 1, Delete drop; row gone, Gear heading focused, toast Pot 1 deleted'
   );
-  await capture('07-deleted');
+  await capture('07-deleted', toastOf(page));
 
   await toastOf(page).getByRole('button', { name: 'Undo' }).click();
   await expect(toastOf(page)).toContainText('Pot 1 restored');
@@ -174,7 +174,7 @@ test('drop details stay a draft until Save, refuse a bad depth, save and survive
   log(
     'Undo; toast Pot 1 restored; IndexedDB equals the snapshot before delete'
   );
-  await capture('08-restored');
+  await capture('08-restored', toastOf(page));
   await pot1.click();
   await expect(label).toHaveValue('red float');
   await expect(depth).toHaveValue('12.5');

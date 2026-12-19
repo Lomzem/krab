@@ -49,24 +49,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each<{ settings: Settings; outcome: string }>([
-  { settings: 'granted', outcome: 'needs-fresh-page' },
-  { settings: 'denied', outcome: 'answered' },
-  { settings: 'prompt', outcome: 'answered' },
-  { settings: 'no permissions api', outcome: 'answered' }
+it.each<{ settings: Settings; outcome: string; state: string }>([
+  { settings: 'granted', outcome: 'needs-fresh-page', state: 'denied' },
+  { settings: 'denied', outcome: 'answered', state: 'denied' },
+  { settings: 'prompt', outcome: 'answered', state: 'dismissed' },
+  { settings: 'no permissions api', outcome: 'answered', state: 'denied' }
 ])(
-  'asks for a fresh page after Try again is denied only when Settings allow location ($settings)',
-  async ({ settings, outcome }) => {
+  'reports the permission state and whether Try again needs a fresh page ($settings)',
+  async ({ settings, outcome, state }) => {
     const { deny } = phone(settings);
     const watch = new PositionWatch();
     watch.start();
 
     const retried = watch.retry();
-    expect(watch.permission).toBe('prompt');
+    expect(watch.off).toBeNull();
     deny();
 
     await expect(retried).resolves.toBe(outcome);
-    expect(watch.permission).toBe('denied');
+    expect(watch.off).toBe(state);
     watch.stop();
   }
 );

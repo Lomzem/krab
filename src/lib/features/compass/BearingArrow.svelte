@@ -11,7 +11,7 @@
 </script>
 
 <span
-  class="block size-6 flex-none duration-90 ease-out motion-safe:transition-transform"
+  class="block size-6 flex-none motion-safe:transition-transform motion-safe:duration-90 motion-safe:ease-out"
   style:transform={`rotate(${String(rotation)}deg)`}
 >
   <Icon name="arrow-up" />

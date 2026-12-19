@@ -136,7 +136,7 @@ test('Show on map follows the selected gear past nearer gear until cleared or co
   const drop = page.getByRole('button', { name: 'Drop pot' });
   const sheet = page.getByRole('dialog');
   const nearest = page.getByRole('button', {
-    name: /^Nearest gear: Pot 2.*At gear/
+    name: /^Nearest gear: Pot 2.*Within accuracy/
   });
   const selected = page.getByRole('button', { name: /^Selected gear: Pot 1/ });
   const clear = page.getByRole('button', { name: 'Back to nearest' });
@@ -175,7 +175,7 @@ test('Show on map follows the selected gear past nearer gear until cleared or co
   const before = await storedPlacements(page);
   await deliverFix(page, north);
   await show();
-  await expect(selected).toContainText('At gear');
+  await expect(selected).toContainText('Within accuracy');
   await deliverFix(page, MADE_UP_SEA);
   await expect(selected).toHaveAccessibleName(/0\.5 miles north/);
   const pin = page.getByRole('button', { name: /^Pot 1,/ });

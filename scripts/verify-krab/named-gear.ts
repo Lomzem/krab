@@ -1,4 +1,8 @@
 #!/usr/bin/env bun
+import {
+  expectFocusTrapped,
+  expectOnlyConfirmation
+} from '../../e2e/accessibility';
 import { toastOf } from '../../e2e/fixtures';
 import { MADE_UP_SEA } from '../../playwright.config';
 import { readTrips, recorder } from './evidence';
@@ -100,6 +104,14 @@ test('change a label to available gear and swap two in-water labels without movi
   await expect(swap).toContainText('Times and positions stay unchanged');
   expect(await snapshot('pending')).toEqual(changed);
   await capture('06-confirm-swap');
+  await expectOnlyConfirmation(page, 'Swap labels');
+  await expect(swap.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expectFocusTrapped(page, swap);
+  await page.keyboard.press('Escape');
+  await expect(button('Change label')).toBeFocused();
+  await expect(sheet).toHaveAccessibleName('Greg');
+  await expect(sheet.getByLabel('Depth')).toHaveValue('45');
+  await button('Charlie In water').click();
   await swap.getByRole('button', { name: 'Swap labels' }).click();
   await expect(sheet.getByRole('heading', { name: 'Charlie' })).toBeVisible();
   const swapped = [
@@ -115,8 +127,8 @@ test('change a label to available gear and swap two in-water labels without movi
   await gear.click();
   await expect(row('Johnny')).toContainText('Available');
   await expect(row('Charlie')).toContainText('330 ft');
-  await expect(row('Greg')).toContainText('At gear');
+  await expect(row('Greg')).toContainText('Within accuracy');
   expect(await snapshot('restored')).toEqual(swapped);
-  log('Reload. Charlie is 330 feet away and Greg is at the current position.');
+  log('Reload. Charlie is 330 feet away and Greg is within position accuracy.');
   await capture('07-restored');
 });

@@ -158,6 +158,138 @@ test('after one online load Krab opens offline and shows the stored trip on the 
   await expectStoredPot(offline);
 });
 
+test('a first visit without a position caches the map for its first use offline', async ({
+  context,
+  page,
+  providers
+}) => {
+  const site = openSite(4183);
+  await site.deploy(CURRENT_BUILD);
+  await page.goto(site.origin);
+  await expect(page.getByRole('button', { name: 'Browse map' })).toBeVisible();
+  await workerReady(page);
+
+  providers.cutOff();
+  await goOffline(context, site);
+  const offline = await launch(context, site);
+  await dropPot(offline);
+
+  await expect(offline.getByRole('button', { name: /^Pot 1,/ })).toBeVisible();
+});
+
+test('when a provider mark is unavailable during the first load, Krab still opens offline with the stored trip', async ({
+  context,
+  page
+}) => {
+  const site = openSite(4182);
+  await site.deploy(CURRENT_BUILD, { '/icons/facebook.svg': '/missing' });
+  await page.goto(site.origin);
+  await dropPot(page);
+  await workerReady(page);
+
+  await goOffline(context, site);
+  const offline = await launch(context, site);
+
+  await expectStoredPot(offline);
+});
+
+test('a stalled icon body cannot block the first offline launch', async ({
+  context,
+  page
+}) => {
+  const site = openSite(4184);
+  const icon = '/icons/facebook.svg';
+  await site.deploy(CURRENT_BUILD, {}, icon);
+  await page.goto(site.origin);
+  await expect.poll(() => site.served()).toContain(icon);
+  await expect.poll(() => controlled(page)).toBe(true);
+
+  await goOffline(context, site);
+  const offline = await launch(context, site);
+  await expect(
+    offline.getByRole('button', { name: 'Browse map' })
+  ).toBeVisible();
+});
+
+const openAccount = async (page: Page) => {
+  await page
+    .getByRole('banner')
+    .getByRole('button', { name: /^Account/ })
+    .click();
+  return page.getByRole('dialog', { name: 'Account' });
+};
+
+test('Account follows a held first install and retries a failed download without losing the trip', async ({
+  context,
+  page
+}) => {
+  const site = openSite(4185);
+  await site.deploy(CURRENT_BUILD, {}, '/terms.txt');
+  await page.goto(site.origin);
+  await expect.poll(() => site.served()).toContain('/terms.txt');
+  const account = await openAccount(page);
+  await expect(account.getByText('Preparing offline access')).toBeVisible();
+  const close = account.getByRole('button', { name: 'Close' });
+  await close.click();
+  await site.deploy(CURRENT_BUILD);
+  await expect(toastOf(page)).toContainText('Retry in Account');
+  await dropPot(page);
+  await openAccount(page);
+  await expect(account.getByText("Can't reopen offline")).toBeVisible();
+  await account.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(account.getByText('Krab opens offline')).toBeVisible();
+  await close.click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+
+  await goOffline(context, site);
+  const offline = await launch(context, site);
+  await expectStoredPot(offline);
+});
+
+test('a first install failure leaves Undo available for a recent drop', async ({
+  page
+}) => {
+  const site = openSite(4187);
+  await site.deploy(CURRENT_BUILD, {}, '/terms.txt');
+  await page.goto(site.origin);
+  await expect.poll(() => site.served()).toContain('/terms.txt');
+  await dropPot(page);
+  await site.deploy(CURRENT_BUILD);
+  const account = await openAccount(page);
+  await expect(account.getByText("Can't reopen offline")).toBeVisible();
+  await account.getByRole('button', { name: 'Close' }).click();
+  await toastOf(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 removed');
+});
+
+test('Account checks the controlling worker again even when another cache has a copy of the shell', async ({
+  context,
+  page
+}) => {
+  const site = openSite(4186);
+  await site.deploy(CURRENT_BUILD);
+  await page.goto(site.origin);
+  const account = await openAccount(page);
+  await expect(account.getByText('Krab opens offline')).toBeVisible();
+  await account.getByRole('button', { name: 'Close' }).click();
+  const removed = await page.evaluate(async () => {
+    const [active] = await caches.keys();
+    const other = await caches.open('krab-shell-stale');
+    await other.add('/');
+    return caches.delete(active);
+  });
+  expect(removed).toBe(true);
+  await openAccount(page);
+  await expect(account.getByText("Can't reopen offline")).toBeVisible();
+  await account.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(account.getByText('Krab opens offline')).toBeVisible();
+  await goOffline(context, site);
+  const offline = await launch(context, site);
+  await expect(
+    offline.getByRole('button', { name: 'Browse map' })
+  ).toBeVisible();
+});
+
 const hashedFiles = (build: string) =>
   new Set(
     readdirSync(join(build, '_app', 'immutable'), { recursive: true })

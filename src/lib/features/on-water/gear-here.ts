@@ -2,6 +2,9 @@ import type { LatLon } from '#lib/shared/lat-lon.js';
 import { compareGearNames } from './gear-order';
 import type { ChipFace, Layer } from './pin-chip';
 
+export const pastPinId = (tripId: string, dropId: string) =>
+  `past:${tripId}:${dropId}`;
+
 export type HereItem = ChipFace & {
   id: string;
   name: string;
@@ -12,8 +15,16 @@ export type HereItem = ChipFace & {
 
 export type MapItem = HereItem & { at: LatLon; time: string | null };
 
+export const spokenDetails = (item: HereItem) =>
+  [
+    ...item.details,
+    item.rough && `rough position, within about ${item.rough.spoken}`
+  ]
+    .filter(Boolean)
+    .join(', ');
+
 export const spokenItem = (item: HereItem) =>
-  [item.name, item.label, ...item.details].filter(Boolean).join(', ');
+  [item.name, item.label, spokenDetails(item)].filter(Boolean).join(', ');
 
 const LAYER_RANK: readonly Layer[] = ['in-water', 'collected', 'past'];
 
@@ -74,7 +85,8 @@ export const groupChip = (
       `${shown} ${apart ? 'in this area' : 'here'}`,
       day === null && spread.length > 1 && ` on ${listed(spread)}`,
       layers.length > 1 && `; ${layers.join(', ')}`,
-      uncollected > 0 && `; ${status}`
+      uncollected > 0 && `; ${status}`,
+      lead.rough && `; ${lead.name} has a rough position`
     ]
       .filter(Boolean)
       .join('')

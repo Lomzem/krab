@@ -7,14 +7,14 @@ description: 'Formally verify Krab multiplayer sync protocol invariants with TLC
 
 Model-checks Krab's multiplayer and accountless guest sync protocol (`tla/KrabMultiplayer.tla`) across its 6 exhaustive TLC lanes.
 
-**Sync commit:** `ec9528db8942ed4c564f7155670de7984abfcacd`
+**Sync commit:** `4e0e6021e848021053054f3a712fa30e37a661e4`
 
 ## Workflow
 
 ### 1. Check scope against the sync commit
 
 ```sh
-git diff --stat ec9528db8942ed4c564f7155670de7984abfcacd -- \
+git diff --stat 4e0e6021e848021053054f3a712fa30e37a661e4 -- \
   convex/shared.ts convex/sharedReducer.ts \
   src/lib/features/trip/storage.ts src/lib/features/trip/sync.ts \
   src/lib/features/trip/shared-store.ts src/lib/features/trip/shared-projection.ts \
@@ -37,7 +37,7 @@ bun run test:tla
 bun run test:tla -- --lane <lane>
 ```
 
-For guest protocol changes, also run `bun scripts/check-tla.ts --mutants`: it checks that the W-series witnesses are reachable and that G1–G14 are killed. It is opt-in and stays out of CI.
+For guest or recovery changes, also run `bun scripts/check-tla.ts --mutants`. It checks reachability and kills the guest and recovery mutants. It is opt-in and stays out of CI.
 
 **Done when:** every affected lane (and all 6 lanes before finishing) exits 0 with `Model checking completed. No error has been found.` and `0 states left on queue`.
 
@@ -67,7 +67,7 @@ Read every TLC pass or failure with `/statechart` (invoke `/statechart` by name 
 | `GuestTokenScopedAndRevoked`         | Guest tokens bind one `(guestId, session, gen)` with fresh non-host IDs, and revoked or pre-revoked tombstones block joins and replays.            | Stolen, cross-session, or revoked tokens hijack a trip or strand an orphan member.      | `guest-*` |
 | `GuestSwitchLineageUnique`           | Sign-in or restore displaces guests and drains `pendingRevocations` before adoption; switches keep one lineage and preserve source on bad targets. | Split-brain dual membership or ghost guest sessions survive sign-in or failed switches. | `guest-*` |
 | `ConfirmedMonotonic`                 | A device's `confirmedRev` for any `(principal, session)` never moves backwards.                                                                    | Delayed responses roll back newer crew drops.                                           | All 6     |
-| `NoSilentDataLoss`                   | Every recoverable edit or drop is committed, kept in owner-scoped outbox/conflicts/recovery, dismissed, or superseded by a newer own edit.         | Offline drops or edits vanish silently during sync, rebase, switch, or displacement.    | All 6     |
+| `NoSilentDataLoss`                   | Each recoverable intent needs a commit, owner copy, explicit dismissal or newer own edit. Undo removes the dismissal as evidence.                  | Offline drops or edits vanish silently during sync, rebase, switch, or displacement.    | All 6     |
 | `NoIncompleteArchiveBeforeFinalSync` | Final `ended` archives require `confirmedRev >= srv.rev`, and ended-source switches keep source read access until the final archive is saved.      | Final crew drops are lost when a trip ends or during an ended-source switch.            | All 6     |
 | `ExactFieldCASNoStaleOverwrite`      | Committed field edits match exact per-field `baseFieldRev` and rejected edits mutate zero fields.                                                  | Stale offline edits silently overwrite a partner's newer field values.                  | All 6     |
 | `SingleActivePhysicalGearDeployment` | At most one in-water drop exists per canonical physical gear per session across aliases, collect, restore, and undo.                               | The same physical pot or net appears deployed in two places at once.                    | All 6     |
@@ -86,6 +86,7 @@ Read every TLC pass or failure with `/statechart` (invoke `/statechart` by name 
 - **`src/lib/features/trip/storage.ts`** (`tripStorage` `readModifyWrite` on `sync['state']`, `sync['shared']`, `sync['guest']`, `queue`) → atomic single-step device disk transitions on `disk[d]` and `guestDisk[d]` (all 6 lanes).
 - **`src/lib/features/trip/sync.ts`** (`tripSync`: `remotePlan`, `ackPlan`, `isExcludedFromSoloSync`) → `UploadEligible`, `SoloArchiveUpload`, `NoCrossAccountLeak`, `GuestNoCrossAccountLeak` (`accounts-switch`, `ending`, `guest-identity`).
 - **`src/lib/features/trip/shared-store.ts`**, **`src/lib/features/trip/shared-types.ts`** (`sharedTripStore`: `installSnapshot`, `enqueueOp`, `applyRemoteOps`, `recordOpResults`, `finalizeSession`, `quarantineStaleOutbox`, `displaceGuestForSignIn`, `prepareGuestJoin`, `commitGuestJoin`, `clearPreparedGuestJoin`, `enqueuePendingRevocations`, `settlePendingRevocation`, `clearActiveForSignOut`) → `EnqueueLocal`, `DeliverApplyAck`, `ApplyContiguousOp`, `CompleteSnapshot`, `FinalizeState`, `QuarantineStaleOutbox`, `DisplaceGuestOnSignIn`, `CompleteGuestJoin`, `BootReconcilePreparedJoin`, `DrainPendingRevocation`, `RebaseOwnEdit` (all 6 lanes).
+- **`src/lib/features/cloud-sync/shared-controller.svelte.ts`** (`#syncRecovery`, `discardRecovery`, `undoDiscardRecovery`) and **`src/lib/features/trip/shared-store.ts`** (`updateRecovery`) → `VisibleRecovery`, `CaptureRecovery`, `UpdateRecovery` (`DiscardRecovery`, `RestoreRecovery`). Scenario 1 covers two rejected items (`protocol`), a member account switch (`accounts-switch`), and guest removal, sign-in and sign-out (`guest-identity`). Only a visible choice can start. Settlement checks the captured account or the device's current guest lineage.
 - **`src/lib/features/trip/shared-projection.ts`** (`projectVisibleTrips`, `isGuestArchiveTripId`, `guestArchiveOwnerOf`, `archiveOwnerOf`, `isArchiveOwnedBy`, `isForeignArchive`, `isSharedActiveFor`, `activeSharedTarget`) → `VisibleSession`, `VisibleConflicts`, `VisibleRecovery`, `VisibleArchives`, `IsGuestArchive` (`accounts-switch`, `guest-identity`).
 - **`src/lib/features/cloud-sync/controller.svelte.ts`** (`onBeforeSignIn`, `onBeforeSignOut`, `#restore`, `#signIn`, `signOut`, `#begin`) → `AccountSignInInteractive`, `AccountSignInViaRestore`, `AccountSignOut`, `SwitchAccountOnDevice1`, `DisplaceGuestOnSignIn` (`accounts-switch`, `guest-identity`).
 - **`src/lib/features/cloud-sync/shared-controller.svelte.ts`** (`displaceGuestForSignIn`, `drainPendingRevocations`, `reconcilePreparedJoin`, `#runReconcilePreparedJoin`, `#finishEndedGuestBeforeSwitch`, `#finishEndedSourceAfterSwitchRefusal`, `#finishEnded`, `#joinSessionGuest`, `#attemptGuestJoin`, `joinSession`, `endSession`, `leaveSession`, `removeMember`, `rotateInvite`, `resolveConflictReapply`, `resolveConflictKeepLatest`, `#adoptServerSession`, `#applyPulledPage`, `signOut`) → `SendOutboxOp`, `DeliverHead`, `PullNextOp`, `AdoptServerSession`, `ResolveConflictReapply`, `ResolveConflictKeepLatest`, `FailFinalPull`, `FinishEnded`, `GuestAtomicSwitch`, `GuestJoinAfterEndedSwitch`, `BootReconcilePreparedJoin`, `DrainPendingRevocation` (all 6 lanes).
@@ -95,7 +96,9 @@ Read every TLC pass or failure with `/statechart` (invoke `/statechart` by name 
 
 - **Why TLC:** Sync bugs come from interleavings of concurrent devices, offline outboxes, lost acks, mid-join crashes, delayed heads, and sign-in displacement races. `scripts/check-tla.ts` runs exhaustive BFS across all 6 lanes and enforces the lane configs.
 - **Finite bounds:** `Devices = 2`, `Users <= 3`, `GuestIds <= 3`, `Sessions <= 2`, `Drops <= 2`, `Gear <= 2`, `OpIds <= 4`, `MaxOutbox = 2`, `MaxRev <= 4`, `MaxGen <= 2`. Each Convex mutation and each IndexedDB `readModifyWrite` is modeled as one atomic step.
+- **Recovery bounds:** The model allows one pending choice across both devices and one outstanding discard per device. A choice starts before network healing. The protocol lane requires two rows before the first discard. Guest sign-out in scenario 1 requires a retained row and no pending choice. The model omits pending account boot, Undo lifetime across reload and concurrent clicks. Use controller and storage tests for those cases.
 - **Out of scope:**
   - SHA-256 hashing, CSPRNG entropy, rate-limit counters, 512 KiB ceilings, and Convex V8 runtime → `shared-backend.test.ts`, `shared-parity.test.ts`.
   - IndexedDB durability quirks, archive ID regex parsing, and multi-tab locks → `shared-storage.test.ts`, `shared.test.ts`.
+  - The model starts with typed protocol state. Use the local storage tests in `trip.test.ts` for unreadable trip records and the choice to set them aside.
   - UI rendering, WebKit offline journeys, and randomized UI properties → `e2e/`, `verify-krab`, `bun run test:properties`.

@@ -449,7 +449,7 @@ const holds: Record<string, (page: Page) => Promise<void>> = {
 };
 
 for (const [hold, start] of Object.entries(holds)) {
-  test(`a ${hold} hold on the Undo toast ends when a gear sheet covers it, so the toast expires behind the sheet and stays gone after it closes`, async ({
+  test(`a ${hold} hold on the Undo toast ends when a gear sheet covers it, and the hidden toast keeps its remaining time until the sheet closes`, async ({
     page
   }) => {
     await openWithPausedClock(page);
@@ -467,17 +467,16 @@ for (const [hold, start] of Object.entries(holds)) {
 
     await inWaterRow(page, 'Pot 1').dispatchEvent('click');
     await expect(page.getByRole('dialog')).toBeVisible();
-    await page.clock.runFor(5999);
-    await expect(toastBehindSheet(page)).toHaveCount(1);
-    await page.clock.runFor(1);
+    await page.clock.runFor(60_000);
     await expect(
       toastBehindSheet(page),
-      `The ${hold} hold outlived the gear sheet that covered the toast.`
-    ).toHaveCount(0);
+      'Time behind the gear sheet used up the Undo.'
+    ).toHaveCount(1);
 
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toBeHidden();
-    await expect(toastOf(page)).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await expectExpiresAfter(page, 6000);
   });
 }
 
@@ -637,7 +636,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
     toastOf(page),
     'A save that records no catch commits nothing Undo would clear; keep its offer.'
   ).toContainText('Pot 1 collected');
-  await expectExpiresAfter(page, 6000);
+  await expectExpiresAfter(page, 8000);
 
   await collectInSheet(page, 'Pot 2');
   await sheet.getByRole('textbox', { name: 'Dungeness kept' }).fill('4');
@@ -828,7 +827,7 @@ test('a catch Save that fails to store keeps its Collect Undo for the remaining 
   ]);
   await closeSheet(page, 'Discard');
   await expect(toastOf(page)).toContainText('Pot 1 collected');
-  await expectExpiresAfter(page, 6000);
+  await expectExpiresAfter(page, 8000);
   expect(await storedCollections(page)).toEqual([
     { collected: true, catch: null }
   ]);
@@ -968,6 +967,8 @@ test('a toast never hides the end of the Gear list: its last row scrolls clear w
     'the last row starts under the toast'
   ).toBeGreaterThan((await edgesOf(toastOf(page))).top);
   await lastRow.focus();
+  await expect(lastRow).toBeInViewport({ ratio: 1 });
+  await expect(lastRow).toBeFocused();
   expect(
     (await edgesOf(lastRow)).bottom,
     'focus scrolls the row clear of the toast'
@@ -1066,7 +1067,7 @@ test('closing the unsaved drop review keeps Retry until the original drop saves'
     ask.getByRole('button', { name: 'Keep for retry' })
   ).toBeFocused();
   await expect(ask).toContainText('No position');
-  await expect(ask).toContainText('Reloading');
+  await expect(ask).not.toContainText('Reloading loses this drop');
   await page.keyboard.press('Escape');
   await expect(review).toBeFocused();
   await expect(retry).toBeVisible();
@@ -1226,7 +1227,7 @@ test('two failed drops share one Retry that saves the oldest, then offers the ot
   await expect(failedSave('1 unsaved')).toBeVisible();
   await failedSave('1 unsaved').getByRole('button', { name: 'Review' }).click();
   const ask = page.getByRole('alertdialog', { name: 'Unsaved drop' });
-  await expect(ask).toContainText('Position captured');
+  await expect(ask).toContainText('10.50000° N, 150.25000° W');
   await expect(ask).toContainText(/:00:01/);
   await ask.getByRole('button', { name: 'Discard drop' }).click();
   await expect(ask).toBeHidden();
@@ -1258,7 +1259,7 @@ test('explicitly discarding an unsaved drop when ending the trip retires Retry s
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   await page.getByRole('button', { name: 'End trip' }).click();
   await expect(confirmation).toContainText('1 unsaved drop');
-  await expect(confirmation).toContainText('Position captured');
+  await expect(confirmation).toContainText('10.50000° N, 150.25000° W');
   await expect(confirmation).toContainText('Keep going to retry');
   await expect(
     confirmation.getByRole('button', { name: 'End trip', exact: true })

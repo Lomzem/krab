@@ -205,6 +205,10 @@ const serveAccount = async (
 };
 
 const account = (page: Page) => page.getByRole('dialog', { name: 'Account' });
+const tripBackup = (page: Page) =>
+  account(page).getByRole('status', { name: 'Trip backup' });
+const offlineAccess = (page: Page) =>
+  account(page).getByRole('status', { name: 'Offline access' });
 const observeAccountRequests = (page: Page) => {
   const requests: string[] = [];
   page.on('request', (request) => {
@@ -229,7 +233,7 @@ const expectCrew = async (page: Page) => {
   const dialog = account(page);
   await expect(dialog).toContainText(email);
   await expect(dialog.getByRole('button', { name: 'Sign out' })).toBeVisible();
-  await expect(dialog.getByRole('status')).toHaveText('Backed up');
+  await expect(tripBackup(page)).toHaveText('Backed up');
   await expect(dialog).not.toContainText('On this phone only');
 };
 const signInByEmail = async (page: Page) => {
@@ -292,11 +296,15 @@ test.describe('Clerk rejects sign-in without a usable session', () => {
     await expect(alert).toHaveText('Session already open');
     expect(await page.evaluate(hasSignInMarker)).toBe(false);
     expect(requests).not.toContain('/v1/client/sessions');
-    await dialog.getByRole('button', { name: 'Sign out' }).click();
+    await dialog
+      .getByRole('button', { name: 'Sign out' })
+      .click({ scroll: 'none' });
     await expect(alert).toBeHidden();
     expect(requests).toContain('/v1/client/sessions');
     await dialog.getByRole('textbox', { name: /email/i }).fill(email);
-    await dialog.getByRole('button', { name: 'Send code' }).click();
+    await dialog
+      .getByRole('button', { name: 'Send code' })
+      .click({ scroll: 'none' });
     await dialog.getByLabel('6-digit code').fill(code);
     expect(requests).not.toContainEqual(expect.stringMatching(/^\/api\//));
     await dialog.getByRole('button', { name: 'Verify' }).click();
@@ -338,7 +346,7 @@ test('an empty session check offers a retry and leaves a new phone signed out on
   await open(page);
   const dialog = account(page);
   const check = dialog.getByRole('button', { name: 'Check existing session' });
-  const status = dialog.getByRole('status');
+  const status = dialog.getByRole('status', { name: 'Session check' });
   const checkSession = async () => {
     await expect(check).toBeVisible();
     expect(requests).toEqual([]);
@@ -484,6 +492,7 @@ test.describe('offline relaunch', () => {
   }) => {
     await context.route(WORKER_SCRIPT, refuse);
     await signInByEmail(page);
+    await expect(offlineAccess(page)).toHaveText("Can't reopen offline");
     await close(page);
     await page.getByRole('button', { name: 'Turn on location' }).click();
     await positionReady(page);
@@ -531,7 +540,8 @@ test.describe('offline relaunch', () => {
     ).toBeVisible();
     await open(relaunched);
     await expect(account(relaunched)).toContainText(email);
-    await expect(account(relaunched).getByRole('status')).toHaveText('Offline');
+    await expect(tripBackup(relaunched)).toHaveText('Offline');
+    await expect(offlineAccess(relaunched)).toHaveText('Krab opens offline');
     const after = await syncState(relaunched);
     expect(after).toMatchObject({
       owner: before.owner,
@@ -548,7 +558,7 @@ test('Trip backup shows a new drop as not backed up until Back up now succeeds, 
 }) => {
   await signInByEmail(page);
   const dialog = account(page);
-  const status = dialog.getByRole('status');
+  const status = tripBackup(page);
   const rowHeight = async () =>
     (await status.locator('xpath=..').boundingBox())?.height;
   const heights = [await rowHeight()];

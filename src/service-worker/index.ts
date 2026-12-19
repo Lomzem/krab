@@ -7,6 +7,7 @@ import { CACHE_PREFIX, deleteCaches } from './caches';
 const CACHE = `${CACHE_PREFIX}${version}`;
 const SHELL = '/';
 const FETCHES = 6;
+const ICON_TIMEOUT_MS = 1500;
 
 const isDeploymentMetadata = (path: string) => path.startsWith('_');
 
@@ -31,11 +32,12 @@ const fits = (path: string, response: Response) =>
   new URL(response.url).origin === self.location.origin &&
   isHtml(response) === (path === SHELL);
 
-const download = (path: string, cache: RequestCache) =>
-  fetch(new Request(path, { cache, redirect: 'error' })).then((response) =>
-    fits(path, response)
-      ? response
-      : Promise.reject(new Error(`Unexpected response for ${path}`))
+const download = (path: string, cache: RequestCache, signal?: AbortSignal) =>
+  fetch(new Request(path, { cache, redirect: 'error', signal })).then(
+    (response) =>
+      fits(path, response)
+        ? response
+        : Promise.reject(new Error(`Unexpected response for ${path}`))
   );
 
 const completed = (key: string) =>
@@ -89,8 +91,14 @@ const fill = (cache: Cache, prior: Cache | null) => {
             cache.put(path, response)
           )
     );
-  const refresh = (path: string) =>
-    download(path, 'no-cache').then((response) => cache.put(path, response));
+  const refresh = (path: string) => {
+    const icon = path.startsWith('/icons/');
+    const signal = icon ? AbortSignal.timeout(ICON_TIMEOUT_MS) : undefined;
+    const stored = download(path, 'no-cache', signal).then((response) =>
+      cache.put(path, response)
+    );
+    return icon ? stored.catch(() => undefined) : stored;
+  };
   const one = (path: string) =>
     reusable.has(path) ? store(path) : refresh(path);
   return download(SHELL, 'no-cache').then((shell) =>
@@ -127,6 +135,34 @@ const cachedPath = (request: Request) => {
 
 self.addEventListener('install', (event) => {
   event.waitUntil(precache());
+});
+
+let repair: Promise<void> | undefined;
+
+self.addEventListener('message', (event) => {
+  const port = event.ports.at(0);
+  if (
+    !port ||
+    (event.data !== 'check-offline' && event.data !== 'retry-offline')
+  )
+    return;
+  if (event.data === 'retry-offline') {
+    repair ??= precache().finally(() => {
+      repair = undefined;
+    });
+  }
+  event.waitUntil(
+    Promise.resolve(repair)
+      .then(() => completed(CACHE))
+      .then(
+        (cache) => {
+          port.postMessage(cache !== null);
+        },
+        () => {
+          port.postMessage(false);
+        }
+      )
+  );
 });
 
 self.addEventListener('activate', (event) => {

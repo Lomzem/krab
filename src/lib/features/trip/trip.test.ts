@@ -8,6 +8,7 @@ import {
 import { afterEach, assert, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   activeGear,
+  archiveTripIdFor,
   canDropAgain,
   checkedDetails,
   canUndoCollect,
@@ -214,13 +215,13 @@ const dropAt = async (
   book: TripBook,
   state: Harness['state'],
   kind: 'pot' | 'net',
-  offset: { north: number; east: number } | null
+  offset: { north: number; east: number; accuracyM?: number } | null
 ) => {
   state.denied = offset === null;
   state.fix = offset && {
     lat: SEA.lat + offset.north,
     lon: SEA.lon + offset.east,
-    accuracyM: 5,
+    accuracyM: offset.accuracyM ?? 5,
     at: state.now
   };
   return place(book, kind);
@@ -483,15 +484,21 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   const failure = await run(Effect.flip(attempt.result));
   const afterFailure = await run(activeIn(book));
   assert(failure._tag === 'DropNotSaved');
-  expect(failure).toMatchObject({ tapAt: T0, hasPosition: true });
+  expect(failure.capture).toMatchObject({
+    command: { tapAt: T0 },
+    where: { noPosition: null }
+  });
   advance(30_000);
   report({ lat: 0.01, lon: -140, accuracyM: 4, at: state.now });
-  const first = await run(failure.retry);
+  const first = await run(book.retryDrop(failure.capture));
   const unrelated = await place(book, 'pot');
   const net = await place(book, 'net');
-  const again = await run(failure.retry);
+  const again = await run(book.retryDrop(failure.capture));
   const concurrent = await run(
-    Effect.all([failure.retry, failure.retry], { concurrency: 'unbounded' })
+    Effect.all(
+      [book.retryDrop(failure.capture), book.retryDrop(failure.capture)],
+      { concurrency: 'unbounded' }
+    )
   );
   const reopened = await run(activeIn(await open()));
   const next = await place(book, 'pot');
@@ -514,6 +521,22 @@ it('stores nothing when a save fails, and replaying its Retry saves that drop on
   expect(next.name).toBe('Pot 3');
 });
 
+it('refuses a failed capture after its trip ends even when a different trip is active', async () => {
+  const { open } = harness();
+  const book = await open();
+  const first = await place(book, 'pot');
+  abortNextTransaction();
+  const failure = await flip(book.placeDrop({ kind: 'net' }).result);
+  assert(failure._tag === 'DropNotSaved');
+  await run(book.endTrip(first.trip.id));
+  const second = await place(book, 'pot');
+  const reopened = await open();
+  expect((await flip(reopened.retryDrop(failure.capture)))._tag).toBe(
+    'TripChanged'
+  );
+  expect(await run(activeIn(reopened))).toEqual(second.trip);
+});
+
 const tripDrops = (trip: Trip | null) => [
   trip?.id,
   trip?.drops.map(({ id }) => id)
@@ -527,11 +550,11 @@ it('replaying a saved drop’s Retry after its trip ended and another began keep
     Effect.flip(book.placeDrop({ kind: 'pot' }).result)
   );
   assert(failure._tag === 'DropNotSaved');
-  const first = await run(failure.retry);
+  const first = await run(book.retryDrop(failure.capture));
   await run(book.endTrip(first.trip.id));
   const second = await place(book, 'net');
 
-  const replay = await run(failure.retry);
+  const replay = await run(book.retryDrop(failure.capture));
   const { active, past } = await run((await open()).trips());
 
   expect([replay.trip.id, replay.drop.id]).toEqual([
@@ -580,9 +603,12 @@ it('stores prepared details with a new drop in the write that numbers it, and re
   const afterFailure = await run(activeIn(book));
   Object.assign(details, { label: 'changed', depthFt: 1 });
   assert(failure._tag === 'DropNotSaved');
-  const first = await run(failure.retry);
+  const first = await run(book.retryDrop(failure.capture));
   const replays = await run(
-    Effect.all([failure.retry, failure.retry], { concurrency: 'unbounded' })
+    Effect.all(
+      [book.retryDrop(failure.capture), book.retryDrop(failure.capture)],
+      { concurrency: 'unbounded' }
+    )
   );
   const reopened = await run(activeIn(await open()));
 
@@ -669,8 +695,11 @@ it('fails a save on a connection that closed as not saved, and Retry saves it on
   const attempt = book.placeDrop({ kind: 'pot' });
   const failure = await run(Effect.flip(attempt.result));
   assert(failure._tag === 'DropNotSaved');
-  expect(failure).toMatchObject({ tapAt: T0, hasPosition: false });
-  const retried = await run(failure.retry);
+  expect(failure.capture).toMatchObject({
+    command: { tapAt: T0 },
+    where: { position: null }
+  });
+  const retried = await run(book.retryDrop(failure.capture));
   const reopened = await run(activeIn(await open()));
 
   expect(retried.name).toBe('Pot 1');
@@ -967,25 +996,59 @@ it('sorts by great-circle distance with bearing, compass point and distance text
   expect(rows[2]?.direction?.feet).toBeCloseTo(392.9, 1);
 });
 
-it('marks gear under 0.5 ft away as at gear with no bearing', async () => {
+it('with no reported uncertainty, marks gear under 0.5 ft away as at gear with no bearing', async () => {
   const { state, open } = harness();
   const book = await open();
-  await dropAt(book, state, 'pot', { north: 0, east: 0 });
-  await dropAt(book, state, 'pot', { north: 0.000001, east: 0 });
-  const last = await dropAt(book, state, 'net', { north: 0.000002, east: 0 });
+  await dropAt(book, state, 'pot', { north: 0, east: 0, accuracyM: 0 });
+  await dropAt(book, state, 'pot', { north: 0.000001, east: 0, accuracyM: 0 });
+  const last = await dropAt(book, state, 'net', {
+    north: 0.000002,
+    east: 0,
+    accuracyM: 0
+  });
 
   const rows = activeGear(last.trip, SEA, state.now, 'all').inWater;
 
-  expect(rows[0]?.direction).toMatchObject({ atGear: true, bearingDeg: null });
-  expect(rows[1]?.direction).toMatchObject({ atGear: true, bearingDeg: null });
+  expect(rows[0]?.direction).toMatchObject({
+    proximity: 'At gear',
+    bearingDeg: null
+  });
+  expect(rows[1]?.direction).toMatchObject({
+    proximity: 'At gear',
+    bearingDeg: null
+  });
   expect(rows[1]?.direction?.feet).toBeLessThan(0.5);
   expect(rows[2]?.direction?.feet).toBeGreaterThanOrEqual(0.5);
   expect(rows[2]?.direction).toMatchObject({
-    atGear: false,
+    distanceSpoken: '1 foot',
     distance: '1 ft',
     point: 'north'
   });
   expect(rows[2]?.direction?.bearingDeg).toBeCloseTo(0, 3);
+});
+
+it('withholds bearings while the two position accuracy circles overlap', async () => {
+  const { open } = harness();
+  const book = await open();
+  const { trip } = await place(book, 'pot');
+  const at = (lat: number, accuracyM: number) =>
+    activeGear(trip, { ...SEA, lat, accuracyM }, T0, 'all').nearest?.direction;
+
+  expect(at(0, 8)).toMatchObject({
+    proximity: 'Within accuracy',
+    bearingDeg: null
+  });
+  for (const lat of [-0.000072, 0.000072]) {
+    expect(at(lat, 4)).toMatchObject({
+      proximity: 'Within accuracy',
+      distance: '26 ft',
+      distanceSpoken: '26 feet',
+      bearingDeg: null,
+      point: null,
+      pointShort: null
+    });
+  }
+  expect(at(0.000072, 2)).toMatchObject({ distance: '26 ft', point: 'south' });
 });
 
 it('finds the nearest gear in the water with a position, skipping a closer collected drop even once its gear is dropped again, or none without my position', async () => {
@@ -1796,7 +1859,10 @@ it('retries a failed drop again into exactly one new drop of the same gear', asy
   const failure = await run(Effect.flip(attempt.result));
   const retries =
     failure._tag === 'DropNotSaved'
-      ? await Promise.all([run(failure.retry), run(failure.retry)])
+      ? await Promise.all([
+          run(book.retryDrop(failure.capture)),
+          run(book.retryDrop(failure.capture))
+        ])
       : [];
   const active = await run(activeIn(book));
 
@@ -2256,7 +2322,9 @@ it('rejects a stale Retry, a second placement and a restore after another tab de
   assert(failed._tag === 'DropNotSaved');
   const deployed = await coded(await open(), ' a1 ');
 
-  expect((await flip(failed.retry))._tag).toBe('CannotDropAgain');
+  expect((await flip(book.retryDrop(failed.capture)))._tag).toBe(
+    'CannotDropAgain'
+  );
   const again = book.placeDrop({ kind: 'net', code: 'A1' });
   expect((await flip(again.result))._tag).toBe('CannotDropAgain');
   expect((await flip(book.restoreDrop(deletion)))._tag).toBe('DroppedAgain');
@@ -2264,7 +2332,9 @@ it('rejects a stale Retry, a second placement and a restore after another tab de
 
   advance(60_000);
   const lifted = await run(book.lift(deployed.drop.id));
-  expect((await flip(failed.retry))._tag).toBe('CannotDropAgain');
+  expect((await flip(book.retryDrop(failed.capture)))._tag).toBe(
+    'CannotDropAgain'
+  );
   expect(await run(activeIn(book))).toEqual(lifted.trip);
 });
 
@@ -2409,6 +2479,188 @@ it('ends the trip once, keeping its gear in the water as uncollected drops, and 
   expect(await run(pastIn(book))).toEqual([ended]);
   expect([nextNet.name, nextPot.name]).toEqual(['Net 1', 'Pot 1']);
   expect(nextPot.trip.id).not.toBe(pot1.trip.id);
+});
+
+it('queues a resumed trip once and refuses a stale Undo after another tab ends it again or starts a trip', async () => {
+  const { open, advance } = withoutLocation();
+  const a = await open();
+  const b = await open();
+  const { trip } = await place(a, 'pot');
+  const first = await run(a.endTrip(trip.id));
+  assert(first.endedAt !== null);
+  const [sent] = (await run(a.sync.readSyncState())).outbox;
+  assert(sent);
+  await run(a.undoEnd(trip.id, first.endedAt));
+  const resumed = await run(a.sync.readSyncState());
+  expect(resumed.outbox).toMatchObject([{ trip }]);
+  await run(a.undoEnd(trip.id, first.endedAt));
+  await run(
+    a.sync.ackSyncBatch([
+      { tripId: trip.id, generation: sent.generation, serverRevision: 1 }
+    ])
+  );
+  expect((await run(a.sync.readSyncState())).outbox).toEqual([
+    { ...resumed.outbox[0], expectedRevision: 1 }
+  ]);
+  advance(60_000);
+  const second = await run(b.endTrip(trip.id));
+  assert(second.endedAt !== null);
+  expect((await flip(a.undoEnd(trip.id, first.endedAt)))._tag).toBe(
+    'TripNotFound'
+  );
+  const next = await place(b, 'net');
+  expect((await flip(a.undoEnd(trip.id, second.endedAt)))._tag).toBe(
+    'AnotherTripActive'
+  );
+  expect(await run(a.trips())).toEqual({ active: next.trip, past: [second] });
+});
+
+it('reports good history and the damaged active record without allowing a new trip or exposing another account’s archive', async () => {
+  const { idb, open } = withoutLocation();
+  const reports: unknown[] = [];
+  const book = await open({
+    stored: (trips, recovery) => reports.push({ trips, recovery })
+  });
+  const { trip } = await place(book, 'pot');
+  const ended = await run(book.endTrip(trip.id));
+  const damaged = { id: 'broken', endedAt: null };
+  const archive = {
+    ...ended,
+    id: archiveTripIdFor('fictional-session', 'ana')
+  };
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(archive));
+  assert(archive.endedAt !== null);
+  expect((await flip(book.undoEnd(archive.id, archive.endedAt)))._tag).toBe(
+    'TripNotFound'
+  );
+  await withStoredTrips(idb, 'readwrite', (store) =>
+    store.put({ ...archive, gear: null })
+  );
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(damaged));
+  expect((await flip(book.trips()))._tag).toBe('StorageFailed');
+  expect(reports.at(-1)).toEqual({
+    trips: { active: null, past: [ended] },
+    recovery: { records: [damaged], activeUnreadable: true }
+  });
+  expect((await flip(book.placeDrop({ kind: 'net' }).result))._tag).toBe(
+    'DropNotSaved'
+  );
+  expect(await withStoredTrips(idb, 'readonly', (store) => store.count())).toBe(
+    3
+  );
+});
+
+it('never treats an unreadable archive as the running trip, even without an end time, and keeps another account’s archive hidden', async () => {
+  const { idb, open } = withoutLocation();
+  const ownReports: unknown[] = [];
+  const foreignReports: unknown[] = [];
+  const archive = {
+    id: archiveTripIdFor('fictional-session', 'ana'),
+    drops: 'not a list'
+  };
+  await open();
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(archive));
+  const signedOut = await open({
+    stored: (trips, recovery) => foreignReports.push({ trips, recovery })
+  });
+  const ana = await open({
+    owner: 'ana',
+    stored: (trips, recovery) => ownReports.push({ trips, recovery })
+  });
+
+  expect(foreignReports.at(-1)).toEqual({
+    trips: { active: null, past: [] },
+    recovery: { records: [], activeUnreadable: false }
+  });
+  expect(ownReports.at(-1)).toEqual({
+    trips: { active: null, past: [] },
+    recovery: { records: [archive], activeUnreadable: false }
+  });
+  const { trip } = await place(signedOut, 'pot');
+  expect(await run(activeIn(ana))).toEqual(trip);
+  expect(
+    await withStoredTrips(idb, 'readonly', (store) => store.get(archive.id))
+  ).toEqual(archive);
+});
+
+it('sets a damaged running trip aside only for the records named, keeps it unchanged for download after a reload, and lets a retried drop start a new trip once', async () => {
+  const { idb, open } = withoutLocation();
+  const reports: { recovery: unknown }[] = [];
+  const book = await open({
+    stored: (_trips, recovery) => reports.push({ recovery })
+  });
+  const { trip } = await place(book, 'pot');
+  const damaged = { ...trip, drops: 'not a list', extra: [1n, new Date(T0)] };
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(damaged));
+  const forDamaged = await flip(book.placeDrop({ kind: 'pot' }).result);
+  assert(forDamaged._tag === 'DropNotSaved');
+  expect((await flip(book.trips()))._tag).toBe('StorageFailed');
+  const failure = await flip(book.placeDrop({ kind: 'net' }).result);
+  assert(failure._tag === 'DropNotSaved');
+
+  expect(await run(book.setAsideUnreadable(['fictional-unknown']))).toBe(0);
+  expect((await flip(book.trips()))._tag).toBe('StorageFailed');
+  expect(await run(book.setAsideUnreadable([trip.id]))).toBe(1);
+  expect(reports.at(-1)).toEqual({
+    recovery: { records: [damaged], activeUnreadable: false }
+  });
+  expect(await run(book.setAsideUnreadable([trip.id]))).toBe(0);
+
+  expect((await flip(book.retryDrop(forDamaged.capture)))._tag).toBe(
+    'TripChanged'
+  );
+  const retried = await run(book.retryDrop(failure.capture));
+  const again = await run(book.retryDrop(failure.capture));
+  expect(retried.trip.id).not.toBe(trip.id);
+  expect(again.trip).toEqual(retried.trip);
+  expect(again.trip.drops).toHaveLength(1);
+
+  const reloads: unknown[] = [];
+  const reopened = await open({
+    stored: (trips, recovery) => reloads.push({ trips, recovery })
+  });
+  expect(reloads.at(-1)).toEqual({
+    trips: { active: again.trip, past: [] },
+    recovery: { records: [damaged], activeUnreadable: false }
+  });
+  expect(
+    await withStoredTrips(idb, 'readonly', (store) => store.get(trip.id))
+  ).toEqual(damaged);
+
+  const second = { id: 'fictional-damaged', endedAt: null };
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(second));
+  expect((await flip(reopened.trips()))._tag).toBe('StorageFailed');
+  expect(reloads.at(-1)).toMatchObject({
+    recovery: { activeUnreadable: true }
+  });
+});
+
+it('preserves unreadable records when a cloud copy arrives with the same id', async () => {
+  const { idb, open } = withoutLocation();
+  const book = await open();
+  const { trip } = await place(book, 'pot');
+  const ended = await run(book.endTrip(trip.id));
+  const recovery = { ...ended, id: 'unreadable', endedAt: 'broken' };
+  await withStoredTrips(idb, 'readwrite', (store) => store.put(recovery));
+  expect(await run(pastIn(book))).toEqual([ended]);
+  const result = await flip(
+    book.sync.applyRemoteSync({
+      changes: [
+        {
+          tripId: recovery.id,
+          trip: { ...ended, id: recovery.id },
+          serverRevision: 2
+        }
+      ],
+      cursor: 2,
+      merge: (local) => local
+    })
+  );
+  expect(result._tag).toBe('StorageFailed');
+  expect(
+    await withStoredTrips(idb, 'readonly', (store) => store.get(recovery.id))
+  ).toEqual(recovery);
+  expect((await run(book.sync.readSyncState())).cursor).toBe(0);
 });
 
 it('refuses to end a trip that is gone, such as one whose only drop was undone', async () => {
@@ -2742,6 +2994,12 @@ it('shows past trip dates and start times on the phone’s wall clock across mid
     ])
   ).toEqual([['Sunday, November 2, 2031', 'Nov 2, 2031']]);
   expect(
+    startingAt('2031-06-10T05:00:00-04:00', '2031-06-10T05:00:30-04:00')
+  ).toEqual([
+    ['Tuesday, June 10, 2031', 'Jun 10, 2031', '5:00:00 AM'],
+    ['Tuesday, June 10, 2031', 'Jun 10, 2031', '5:00:30 AM']
+  ]);
+  expect(
     startingAt('2031-06-11T00:00:00-04:00', '2031-06-11T23:59:00-04:00')
   ).toEqual([
     ['Wednesday, June 11, 2031', 'Jun 11, 2031', '12:00 AM'],
@@ -3049,7 +3307,9 @@ it('applies remote trips, a tombstone and the cursor in one write and shows only
   merge.mockClear();
   await run(apply);
   const committed = { active: null, past: [ended, past] };
-  expect(shown.mock.calls).toEqual([[committed]]);
+  expect(shown.mock.calls).toEqual([
+    [committed, { records: [], activeUnreadable: false }]
+  ]);
   expect(merge.mock.calls).toEqual([[trip, ended]]);
   expect(await run(book.sync.readSyncState())).toMatchObject({
     cursor: 4,
@@ -3161,7 +3421,8 @@ it('read cost: a change scans every trip before trips are shown or once another 
   const cold = attach();
   const unshown = await reads(cold.collect(first.drop.id));
   const shown = await reads(tabA.undoCollect(first.drop.id));
-  await run(cold.endTrip(first.trip.id));
+  const finish = await reads(cold.endTrip(first.trip.id));
+  expect(finish.reads).toBe(0);
   advance(60_000);
   const started = await place(cold, 'net');
   const ended = await reads(tabA.placeDrop({ kind: 'pot' }).result);

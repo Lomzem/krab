@@ -5,6 +5,8 @@ import {
   decodeGuestStorageState,
   EMPTY_GUEST_STATE,
   EMPTY_SHARED_STATE,
+  isArchiveTripId,
+  isForeignArchive,
   isGuestArchiveTripId,
   projectVisibleTrips,
   summarizeGuestStorage,
@@ -13,7 +15,7 @@ import {
 } from './shared-projection';
 import { getSharedRuntime, loadSharedRuntime } from './shared-runtime-loader';
 import type { SharedLocalState } from './shared-types';
-import { SpeciesCatch, Trip, type Trips } from './types';
+import { SpeciesCatch, Trip, type TripOptions, type Trips } from './types';
 
 export class StorageFailed extends Data.TaggedError('StorageFailed')<{
   readonly cause: unknown;
@@ -28,6 +30,7 @@ const SYNC = 'sync';
 const SYNC_KEY = 'state';
 const SHARED_KEY = 'shared';
 const GUEST_KEY = 'guest';
+const SET_ASIDE_KEY = 'setAside';
 
 const Pending = Schema.Struct({
   generation: Schema.Int,
@@ -52,9 +55,9 @@ export const NO_SYNC: SyncState = {
   pending: {}
 };
 
-const parseTrips = Schema.decodeUnknownResult(Schema.Array(Trip));
 const parseTrip = Schema.decodeUnknownResult(Trip);
 const parseSync = Schema.decodeUnknownResult(SyncState);
+const parseSetAside = Schema.decodeUnknownResult(Schema.Array(Schema.String));
 
 const failed = (cause: unknown) => new StorageFailed({ cause });
 
@@ -103,9 +106,20 @@ const upgrade = (request: IDBOpenDBRequest, oldVersion: number) =>
     if (!stores.contains(SYNC)) request.result.createObjectStore(SYNC);
   });
 
-const awaitOpen = (request: IDBOpenDBRequest) =>
+const awaitOpen = (
+  request: IDBOpenDBRequest,
+  blocked: (waiting: boolean) => void
+) =>
   Effect.callback<IDBDatabase, StorageFailed>((resume) => {
     let upgradeFailure: unknown = null;
+    let waiting = false;
+    const settled = () => {
+      if (waiting) blocked(false);
+    };
+    request.onblocked = () => {
+      waiting = true;
+      blocked(true);
+    };
     request.onupgradeneeded = ({ oldVersion }) => {
       const upgraded = upgrade(request, oldVersion);
       if (Result.isSuccess(upgraded)) return;
@@ -113,17 +127,19 @@ const awaitOpen = (request: IDBOpenDBRequest) =>
       abortQuietly(request.transaction);
     };
     request.onsuccess = () => {
+      settled();
       resume(Effect.succeed(request.result));
     };
     request.onerror = () => {
+      settled();
       resume(Effect.fail(failed(upgradeFailure ?? request.error)));
     };
   });
 
-const openConnection = (idb: IDBFactory) =>
+const openConnection = (idb: IDBFactory, blocked: (waiting: boolean) => void) =>
   Effect.flatMap(
     Effect.try({ try: () => idb.open(DATABASE, VERSION), catch: failed }),
-    awaitOpen
+    (request) => awaitOpen(request, blocked)
   );
 
 export type Change<A> = {
@@ -149,17 +165,34 @@ export type SyncPlan<A> = (sync: SyncState) => {
   result: A;
 };
 
+type Unreadable = { readonly id: string; readonly endedAt?: unknown };
+
+const blocksWrites =
+  (setAside: readonly string[]) =>
+  ({ id, endedAt }: Unreadable) =>
+    endedAt == null && !isArchiveTripId(id) && !setAside.includes(id);
+
+const writesBlocked = ({
+  unreadable,
+  setAside
+}: Pick<Loaded, 'unreadable' | 'setAside'>) =>
+  unreadable?.some(blocksWrites(setAside)) === true;
+
 type Loaded = {
   trips: readonly Trip[];
+  unreadable: readonly Unreadable[] | null;
+  setAside: readonly string[];
   sync: SyncState;
   shared: SharedLocalState;
   guest: GuestStorageState;
-  all: boolean;
 };
 
 type Written<A> = {
   result: A;
   all: readonly Trip[] | null;
+  unreadable: readonly Unreadable[] | null;
+  setAside: readonly string[];
+  setAsideChanged: boolean;
   put: readonly Trip[];
   remove: readonly string[];
   queued: number | null;
@@ -216,8 +249,17 @@ const hasSyncableTripChange = <A>(change: Change<A>) =>
 const isLocal = <A>(change: Change<A>) =>
   change.sync === undefined && hasSyncableTripChange(change);
 
-const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
-  Result.try({
+const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) => {
+  if (tx.mode === 'readwrite' && writesBlocked(loaded))
+    return Result.fail(failed('Unreadable active trip'));
+  if (
+    loaded.unreadable?.some(
+      ({ id }) =>
+        change.put.some((trip) => trip.id === id) || change.remove.includes(id)
+    )
+  )
+    return Result.fail(failed('Cannot replace an unreadable trip'));
+  return Result.try({
     try: (): Written<A> => {
       const local = isLocal(change);
       const nextSync = local ? queuedLocally(loaded.sync, change) : change.sync;
@@ -234,7 +276,10 @@ const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
         (change.notifyQueued === true && nextSync !== undefined);
       return {
         result: change.result,
-        all: loaded.all ? loaded.trips : null,
+        all: loaded.unreadable === null ? null : loaded.trips,
+        unreadable: loaded.unreadable,
+        setAside: loaded.setAside,
+        setAsideChanged: false,
         put: change.put,
         remove: change.remove,
         queued: shouldNotifyQueued
@@ -251,6 +296,7 @@ const apply = <A>(tx: IDBTransaction, loaded: Loaded, change: Change<A>) =>
     },
     catch: failed
   });
+};
 
 const decide = <A, E>(
   plan: Plan<A, E>,
@@ -294,25 +340,47 @@ const storedGuest = (
     ? Result.succeed(EMPTY_GUEST_STATE)
     : Result.mapError(decodeGuestStorageState(row), failed);
 
+const storedSetAside = (row: unknown): readonly string[] => {
+  const ids = parseSetAside(row);
+  return Result.isSuccess(ids) ? ids.success : [];
+};
+
+const hasTripId = Schema.is(Schema.Struct({ id: Schema.String }));
+
+const readable = (
+  rows: readonly unknown[]
+): Result.Result<Pick<Loaded, 'trips' | 'unreadable'>, StorageFailed> => {
+  const trips: Trip[] = [];
+  const unreadable: Unreadable[] = [];
+  for (const row of rows) {
+    const trip = parseTrip(row);
+    if (Result.isSuccess(trip)) trips.push(trip.success);
+    else if (hasTripId(row)) unreadable.push(row);
+    else return Result.fail(failed(trip.failure));
+  }
+  return Result.succeed({ trips, unreadable });
+};
+
 const loadedAll = (
-  trips: unknown,
+  rows: readonly unknown[],
   sync: unknown,
   shared: unknown,
-  guest: unknown
+  guest: unknown,
+  setAside: unknown
 ): Result.Result<Loaded, StorageFailed | NeedsSharedRuntime> =>
   Result.map(
     Result.all([
-      Result.mapError(parseTrips(trips), failed),
+      readable(rows),
       storedSync(sync),
       storedShared(shared),
       storedGuest(guest)
     ]),
-    ([all, state, sharedState, guestState]): Loaded => ({
-      trips: all,
+    ([found, state, sharedState, guestState]): Loaded => ({
+      ...found,
+      setAside: storedSetAside(setAside),
       sync: state,
       shared: sharedState,
-      guest: guestState,
-      all: true
+      guest: guestState
     })
   );
 
@@ -320,16 +388,18 @@ const loadedKeyed = (
   trip: Trip,
   sync: unknown,
   shared: unknown,
-  guest: unknown
+  guest: unknown,
+  setAside: unknown
 ): Result.Result<Loaded, StorageFailed | NeedsSharedRuntime> =>
   Result.map(
     Result.all([storedSync(sync), storedShared(shared), storedGuest(guest)]),
     ([state, sharedState, guestState]): Loaded => ({
       trips: [trip],
+      unreadable: null,
+      setAside: storedSetAside(setAside),
       sync: state,
       shared: sharedState,
-      guest: guestState,
-      all: false
+      guest: guestState
     })
   );
 
@@ -344,8 +414,17 @@ const loadAll = (
   const sync = syncStore.get(SYNC_KEY);
   const shared = syncStore.get(SHARED_KEY);
   const guest = syncStore.get(GUEST_KEY);
-  guest.onsuccess = () => {
-    then(loadedAll(trips.result, sync.result, shared.result, guest.result));
+  const setAside = syncStore.get(SET_ASIDE_KEY);
+  setAside.onsuccess = () => {
+    then(
+      loadedAll(
+        trips.result,
+        sync.result,
+        shared.result,
+        guest.result,
+        setAside.result
+      )
+    );
   };
 };
 
@@ -363,18 +442,33 @@ const loadKeyed = (
   const sync = syncStore.get(SYNC_KEY);
   const shared = syncStore.get(SHARED_KEY);
   const guest = syncStore.get(GUEST_KEY);
-  guest.onsuccess = () => {
+  const setAside = syncStore.get(SET_ASIDE_KEY);
+  setAside.onsuccess = () => {
     const trip: unknown = row.result;
     const found = trip === undefined ? null : parseTrip(trip);
     if (found && Result.isSuccess(found) && holds(found.success)) {
       then(
-        loadedKeyed(found.success, sync.result, shared.result, guest.result)
+        loadedKeyed(
+          found.success,
+          sync.result,
+          shared.result,
+          guest.result,
+          setAside.result
+        )
       );
       return;
     }
     const all = store.getAll();
     all.onsuccess = () => {
-      then(loadedAll(all.result, sync.result, shared.result, guest.result));
+      then(
+        loadedAll(
+          all.result,
+          sync.result,
+          shared.result,
+          guest.result,
+          setAside.result
+        )
+      );
     };
   };
 };
@@ -473,7 +567,79 @@ const writeStep =
     else loadAll(tx, write);
   };
 
-const resultOf = <A>(written: Written<A>) => written.result;
+const resultOf = <A>(written: Written<A>) =>
+  writesBlocked(written)
+    ? Effect.fail(failed('Unreadable active trip'))
+    : Effect.succeed(written.result);
+
+const setAsideIn = (
+  tx: IDBTransaction,
+  found: Loaded,
+  ids: readonly string[],
+  owner: string | null
+): Written<number> => {
+  const rows = found.unreadable ?? [];
+  const named = rows.filter(
+    (row) =>
+      ids.includes(row.id) &&
+      blocksWrites(found.setAside)(row) &&
+      !isForeignArchive(found.shared, owner, row.id, found.guest.guestOwners)
+  );
+  const present = new Set(rows.map(({ id }) => id));
+  const setAside = [
+    ...found.setAside.filter((id) => present.has(id)),
+    ...named.map(({ id }) => id)
+  ];
+  const setAsideChanged =
+    setAside.length !== found.setAside.length || named.length > 0;
+  if (setAsideChanged) tx.objectStore(SYNC).put(setAside, SET_ASIDE_KEY);
+  return {
+    result: named.length,
+    all: found.trips,
+    unreadable: rows,
+    setAside,
+    setAsideChanged,
+    put: [],
+    remove: [],
+    queued: null,
+    shared: found.shared,
+    sharedChanged: false,
+    guest: found.guest,
+    guestChanged: false,
+    syncOwner: found.sync.owner
+  };
+};
+
+const setAsideStep =
+  (
+    ids: readonly string[],
+    resolveOwner: (
+      sync: SyncState,
+      shared: SharedLocalState,
+      guest: GuestStorageState
+    ) => string | null
+  ) =>
+  (tx: IDBTransaction, settle: Settle<Written<number>, NeedsSharedRuntime>) => {
+    const write = (
+      loaded: Result.Result<Loaded, StorageFailed | NeedsSharedRuntime>
+    ) => {
+      settle(
+        Result.flatMap(loaded, (found) =>
+          Result.try({
+            try: () =>
+              setAsideIn(
+                tx,
+                found,
+                ids,
+                resolveOwner(found.sync, found.shared, found.guest)
+              ),
+            catch: failed
+          })
+        )
+      );
+    };
+    loadAll(tx, write);
+  };
 
 type SyncWritten<A> = {
   readonly result: A;
@@ -576,9 +742,14 @@ export type TripStorage = {
   peekGuestSummary: () => Effect.Effect<GuestSummary, StorageFailed>;
   readTrips: () => Effect.Effect<Trips, StorageFailed>;
   setOwner: (owner: string | null) => Effect.Effect<void, StorageFailed>;
+  setAsideUnreadable: (
+    ids: readonly string[]
+  ) => Effect.Effect<number, StorageFailed>;
   subscribeShared: (listener: (state: SharedLocalState) => void) => () => void;
   subscribeGuest: (listener: (state: GuestStorageState) => void) => () => void;
-  currentSharedTarget: () => SharedTargetSession | null;
+  currentDropScope: () =>
+    | SharedTargetSession
+    | { readonly owner: string | null; readonly tripId: string | null };
 };
 
 const isolated =
@@ -590,11 +761,10 @@ const isolated =
     if (Result.isFailure(told)) reportError(told.failure);
   };
 
-export type StorageObservers = {
-  stored: (trips: Trips) => void;
-  queued?: (pending: number) => void;
-  owner?: string | null;
-};
+export type StorageObservers = Pick<
+  TripOptions,
+  'stored' | 'blocked' | 'queued' | 'owner'
+>;
 
 const askToPersist = async () => {
   if (!('storage' in navigator)) return;
@@ -606,6 +776,7 @@ export const tripStorage = (
   observers: StorageObservers
 ): TripStorage => {
   const tell = isolated(observers.stored);
+  const blocked = isolated(observers.blocked ?? (() => undefined));
   const queued = isolated(observers.queued ?? (() => undefined));
   let sharedListeners: readonly ((state: SharedLocalState) => void)[] = [];
   let guestListeners: readonly ((state: GuestStorageState) => void)[] = [];
@@ -618,6 +789,8 @@ export const tripStorage = (
   let created = 0;
   let shown = 0;
   let rawMirror: readonly Trip[] | null = null;
+  let unreadableMirror: readonly Unreadable[] = [];
+  let setAsideMirror: readonly string[] = [];
   let sharedMirror: SharedLocalState = EMPTY_SHARED_STATE;
   let guestMirror: GuestStorageState = EMPTY_GUEST_STATE;
   let syncOwnerMirror: string | null = null;
@@ -642,14 +815,26 @@ export const tripStorage = (
 
   const notifyVisible = () => {
     if (!rawMirror) return;
+    const owner = effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror);
+    const records = unreadableMirror.filter(
+      ({ id }) =>
+        !isForeignArchive(sharedMirror, owner, id, guestMirror.guestOwners)
+    );
     tell(
       projectVisibleTrips(
         rawMirror,
         sharedMirror,
-        effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror),
+        owner,
         getSharedRuntime()?.projectActive,
         guestMirror.guestOwners
-      )
+      ),
+      {
+        records,
+        activeUnreadable: writesBlocked({
+          unreadable: unreadableMirror,
+          setAside: setAsideMirror
+        })
+      }
     );
   };
 
@@ -664,13 +849,16 @@ export const tripStorage = (
       written.put.length > 0 ||
       written.remove.length > 0 ||
       written.sharedChanged ||
-      written.guestChanged
+      written.guestChanged ||
+      written.setAsideChanged
     )
       tabs?.postMessage(null);
     const base = written.all ?? rawMirror;
     if (!base || (written.all && order <= shown)) return;
     shown = Math.max(shown, order);
     rawMirror = changed(base, written);
+    if (written.unreadable) unreadableMirror = written.unreadable;
+    setAsideMirror = written.setAside;
     sharedMirror = written.shared;
     guestMirror = written.guest;
     syncOwnerMirror = written.syncOwner;
@@ -707,7 +895,9 @@ export const tripStorage = (
     return db;
   };
   const connection = Effect.suspend(() =>
-    current ? Effect.succeed(current) : Effect.map(openConnection(idb), keep)
+    current
+      ? Effect.succeed(current)
+      : Effect.map(openConnection(idb, blocked), keep)
   );
   const forgetIfClosed = (db: IDBDatabase) => (failure: unknown) =>
     Effect.sync(() => {
@@ -724,58 +914,66 @@ export const tripStorage = (
         Effect.tapError(forgetIfClosed(db))
       )
     );
-  const transactOnce = <A, E>(
+  const ownerOf = (
+    sync: SyncState,
+    shared: SharedLocalState,
+    guest: GuestStorageState
+  ) => effectiveOwner(sync.owner, shared, guest);
+  const writeOnce = <A, E>(
     mode: IDBTransactionMode,
-    plan: Plan<A, E>,
-    holds?: (trip: Trip) => boolean
-  ) =>
-    Effect.suspend(() => {
-      const key = holds && rawMirror?.find(holds)?.id;
-      const step = writeStep(
-        plan,
-        key ? { key, holds } : null,
-        (sync, shared, guest) => effectiveOwner(sync.owner, shared, guest)
-      );
-      let order = 0;
-      return Effect.map(
-        opened<Written<A>, E | NeedsSharedRuntime>(
-          [TRIPS, SYNC],
-          mode,
-          (tx, settle) => {
-            order = number();
-            step(tx, settle);
-          },
-          (written) => {
-            committed(order, written);
-          }
-        ),
-        resultOf
-      );
-    });
+    step: (
+      tx: IDBTransaction,
+      settle: Settle<Written<A>, E | NeedsSharedRuntime>
+    ) => void
+  ) => {
+    let order = 0;
+    return opened<Written<A>, E | NeedsSharedRuntime>(
+      [TRIPS, SYNC],
+      mode,
+      (tx, settle) => {
+        order = number();
+        step(tx, settle);
+      },
+      (written) => {
+        committed(order, written);
+      }
+    );
+  };
   const mapMissingRuntime = <E>(
     error: E | StorageFailed | NeedsSharedRuntime
   ): E | StorageFailed =>
     error instanceof NeedsSharedRuntime ? failed(error) : error;
-  const retryWithSharedRuntime = <A, E>(
-    mode: IDBTransactionMode,
-    plan: Plan<A, E>,
-    holds?: (trip: Trip) => boolean
+  const withSharedRuntime = <A, E>(
+    attempt: () => Effect.Effect<A, E | StorageFailed | NeedsSharedRuntime>
   ): Effect.Effect<A, E | StorageFailed> =>
-    Effect.flatMap(
-      Effect.tryPromise({ try: loadSharedRuntime, catch: failed }),
-      () =>
-        Effect.mapError(transactOnce(mode, plan, holds), mapMissingRuntime<E>)
+    Effect.suspend(attempt).pipe(
+      Effect.catchIf(
+        (error): error is NeedsSharedRuntime =>
+          error instanceof NeedsSharedRuntime,
+        () =>
+          Effect.flatMap(
+            Effect.tryPromise({ try: loadSharedRuntime, catch: failed }),
+            () => Effect.mapError(Effect.suspend(attempt), mapMissingRuntime<E>)
+          )
+      )
     );
   const transact = <A, E>(
     mode: IDBTransactionMode,
     plan: Plan<A, E>,
     holds?: (trip: Trip) => boolean
   ): Effect.Effect<A, E | StorageFailed> =>
-    transactOnce(mode, plan, holds).pipe(
-      Effect.catchIf(
-        (error): error is NeedsSharedRuntime =>
-          error instanceof NeedsSharedRuntime,
-        () => retryWithSharedRuntime(mode, plan, holds)
+    withSharedRuntime(() => {
+      const key = holds && rawMirror?.find(holds)?.id;
+      return Effect.flatMap(
+        writeOnce(mode, writeStep(plan, key ? { key, holds } : null, ownerOf)),
+        resultOf
+      );
+    });
+  const setAsideUnreadable = (ids: readonly string[]) =>
+    withSharedRuntime<number, never>(() =>
+      Effect.map(
+        writeOnce('readwrite', setAsideStep(ids, ownerOf)),
+        (written) => written.result
       )
     );
   const updateSync = <A>(plan: SyncPlan<A>) =>
@@ -874,6 +1072,7 @@ export const tripStorage = (
         if (rawMirror !== null) notifyVisible();
         return read(() => undefined);
       }),
+    setAsideUnreadable,
     subscribeShared: (listener) => {
       sharedListeners = [...sharedListeners, listener];
       return () => {
@@ -886,10 +1085,14 @@ export const tripStorage = (
         guestListeners = guestListeners.filter((other) => other !== listener);
       };
     },
-    currentSharedTarget: () =>
-      activeSharedTarget(
-        sharedMirror,
-        effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror)
-      )
+    currentDropScope: () => {
+      const owner = effectiveOwner(syncOwnerMirror, sharedMirror, guestMirror);
+      return (
+        activeSharedTarget(sharedMirror, owner) ?? {
+          owner,
+          tripId: rawMirror?.find((trip) => trip.endedAt === null)?.id ?? null
+        }
+      );
+    }
   };
 };

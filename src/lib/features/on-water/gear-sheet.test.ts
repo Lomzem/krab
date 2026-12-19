@@ -543,7 +543,7 @@ it.each([undefined, 'Red'])(
     expect(session.repeatBlocked).toBe(false);
     session.show(origin(dropId));
     expect(session.repeatBlocked).toBe(true);
-    water.discard(failed.key);
+    water.discard(failed.id);
     expect(session.repeatBlocked).toBe(false);
   }
 );
@@ -794,4 +794,43 @@ it('scopes guest archive sheets by tripId when an active shared trip shares the 
   expect(session.subject).toBeNull();
   expect(session.draft).toBeNull();
   expect(session.asking).toBeNull();
+});
+
+it('asks before Refresh can erase an unsaved catch after the crew undoes collection', () => {
+  let trip = TRIP;
+  const { session } = sessionWith({
+    trips: () => [trip],
+    isSharedDrop: () => true,
+    sharedRevOf: () => ({
+      rev: trip === TRIP ? 1 : 2,
+      fieldRevs: {
+        label: 1,
+        bait: 1,
+        depthFt: 1,
+        notes: 1,
+        catch: 1,
+        retrieval: 1,
+        placement: 1
+      },
+      kindRev: 1
+    })
+  });
+  session.show(origin('d1'));
+  const original = session.subject?.drop;
+  assert(original && session.draft);
+  const catchDraft = { ...ZEROS, 'rock-kept': '2' };
+  session.draft.typeCatch(original, catchDraft);
+  trip = { ...TRIP, drops: [dropOf('d1', 'g1', null)] };
+
+  session.refreshFromRemote();
+  expect(session.asking).toBe('draft');
+  session.keepEditing();
+  expect(session.subject.drop.collectedAt).toBe(original.collectedAt);
+  expect(session.draft.catchOf(original)).toEqual(catchDraft);
+  expect(session.dirty).toBe(true);
+
+  session.refreshFromRemote();
+  session.discard();
+  expect(session.subject.drop.collectedAt).toBeNull();
+  expect(session.dirty).toBe(false);
 });

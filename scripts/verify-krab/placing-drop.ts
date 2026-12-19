@@ -41,8 +41,8 @@ test('placing a drop from Map survives reload', async ({
     .getByRole('main')
     .getByRole('listitem')
     .filter({ hasText: 'Pot 1' });
-  await expect(row).toContainText('At gear');
-  log('Gear lists Pot 1 at gear');
+  await expect(row).toContainText('Within accuracy');
+  log('Gear lists Pot 1 within position accuracy');
   const before = await readTrips(page);
   expect(before).toHaveLength(1);
   expect(before[0]?.drops[0]?.position).toEqual({
@@ -54,7 +54,7 @@ test('placing a drop from Map survives reload', async ({
   await capture('04-gear');
   await page.reload();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
-  await expect(row).toContainText('At gear');
+  await expect(row).toContainText('Within accuracy');
   const after = await readTrips(page);
   expect(after).toEqual(before);
   keep('indexeddb-after.json', after);

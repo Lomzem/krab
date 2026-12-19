@@ -1,4 +1,4 @@
-import { Effect, Exit, Result } from 'effect';
+import { Effect, Equal, Exit, Result } from 'effect';
 import type { SharedRemoteEvent } from '#lib/features/cloud-sync/index.js';
 import {
   findDrop,
@@ -7,10 +7,11 @@ import {
   KIND_NAMES,
   roughness,
   tripBook,
+  type CheckedDetails,
   type Deletion,
   type DropAttempt,
+  type DropCapture,
   type DropEdit,
-  type DropNotSaved,
   type DropPhase,
   type DropTarget,
   type Kind,
@@ -21,9 +22,16 @@ import {
   type SharedFieldRevs,
   type SharedTripStore,
   type Trips,
+  type UnreadableRecord,
   type TripBook,
   type TripSync
 } from '#lib/features/trip/index.js';
+import {
+  alreadyRemoved,
+  forgetDrop,
+  keepDrop,
+  keptDrops
+} from './unsaved-drops';
 import { setupSummary, type PrepSetup } from './next-drop-prep';
 import { NextDrop, type SetupReceipt } from './next-drop.svelte';
 import { GearRoster } from './roster.svelte';
@@ -53,6 +61,7 @@ export type Offer =
       failed?: true;
     }
   | { action: 'undo-lift'; dropId: string; name: string; opId?: string }
+  | { action: 'undo-end'; tripId: string; endedAt: number }
   | {
       action: 'undo-move';
       move: Move;
@@ -74,18 +83,34 @@ export type PendingDrop = {
   waited: boolean;
 };
 
+export type UnsavedProblem =
+  | 'trip-changed'
+  | 'shared-ended'
+  | 'shared-active'
+  | 'cannot-drop-again';
+
 export type UnsavedDrop = {
-  key: number;
+  id: string;
   name: string;
+  kind: Kind | null;
   tapAt: number;
-  hasPosition: boolean;
+  where: DropCapture['where'];
   setup: string;
+  kept: boolean;
+  problem: UnsavedProblem | null;
+};
+
+const UNSAVED_PROBLEMS: Partial<Record<DropFailure['_tag'], UnsavedProblem>> = {
+  TripChanged: 'trip-changed',
+  SharedSessionEnded: 'shared-ended',
+  SharedSessionActive: 'shared-active',
+  CannotDropAgain: 'cannot-drop-again'
 };
 
 type Unsaved = {
   capture: UnsavedDrop;
-  retry: DropNotSaved['retry'];
-  target: DropTarget;
+  drop: DropCapture;
+  target?: DropTarget;
 };
 
 export type Load = 'opening' | 'ready' | 'failed';
@@ -175,11 +200,33 @@ const resultOf = <A, E>(
 export class OnWater {
   #trips = $state.raw<Trips>({ active: null, past: [] });
   load = $state<Load>('opening');
+  unreadable = $state.raw<readonly UnreadableRecord[]>([]);
+  damaged = $state(false);
+  blocked = $state(false);
   #notice = $state.raw<Notice | null>(null);
-  #unsaved = $state.raw<readonly Unsaved[]>([]);
+  #entries = $state.raw<readonly Unsaved[]>([]);
+  #owner = $state<string | null>();
+  readonly #unsaved = $derived(
+    this.#entries.filter(({ drop, target }) =>
+      this.#owner === undefined
+        ? target !== undefined
+        : drop.scope.owner === this.#owner
+    )
+  );
   #retrying = $state(false);
   #ending = $state(false);
-  readonly unsaved = $derived(this.#unsaved.map(({ capture }) => capture));
+  readonly unsaved = $derived(
+    this.#unsaved.map(({ capture, drop: { command } }) =>
+      capture.kind !== null || !('again' in command.target)
+        ? capture
+        : {
+            ...capture,
+            kind:
+              findDrop(this.#visible, command.target.again)?.gear.kind ?? null
+          }
+    )
+  );
+
   pending = $state.raw<PendingDrop | null>(null);
   readonly next = new NextDrop();
   readonly roster = new GearRoster(this.next);
@@ -196,16 +243,31 @@ export class OnWater {
     this.#positions = positions;
     this.#book = tripBook({
       positions,
-      stored: (trips) => {
+      stored: (trips, recovery) => {
         this.#trips = trips;
-        this.load = 'ready';
+        this.unreadable = recovery.records;
+        this.#owner = this.#book.dropOwner;
+        if (this.#entries.length) {
+          for (const entry of this.#unsaved) {
+            if (findDrop(this.#visible, entry.capture.id))
+              this.#remove(entry, true);
+          }
+        }
+        this.damaged = recovery.activeUnreadable;
+        this.load = recovery.activeUnreadable ? 'failed' : 'ready';
         this.#shown += 1;
         for (const observer of this.#observers) observer();
+      },
+      blocked: (waiting) => {
+        this.blocked = waiting;
       },
       queued: (pending) => {
         for (const observer of this.#queuedObservers) observer(pending);
       }
     });
+    this.#entries = keptDrops().map(({ drop, name, setup }) =>
+      this.#unsavedEntry(drop, name, setup, true)
+    );
     void this.reload();
   }
 
@@ -213,8 +275,17 @@ export class OnWater {
     return this.#notice;
   }
 
+  get #visible() {
+    const { active, past } = this.#trips;
+    return active ? [active, ...past] : past;
+  }
+
   get retrying() {
     return this.#retrying;
+  }
+
+  get unsavedKept() {
+    return this.unsaved.every((capture) => capture.kept);
   }
 
   get trip() {
@@ -253,7 +324,7 @@ export class OnWater {
         this.#ending = value;
       },
       clearUnsaved: () => {
-        this.#unsaved = [];
+        this.#discardAll();
       },
       say: (text, offer) => {
         this.#say(text, offer);
@@ -336,9 +407,11 @@ export class OnWater {
     this.#queuedObservers = [...this.#queuedObservers, observer];
   }
 
-  drop(kind: Kind, code?: string) {
+  drop(kind: Kind, code?: string, repeat?: CheckedDetails) {
     const details =
-      code === undefined ? this.next.details : this.next.detailsFor(code);
+      code === undefined
+        ? (repeat ?? this.next.details)
+        : this.next.detailsFor(code);
     return this.#place({ kind, details, code }, kind);
   }
 
@@ -360,7 +433,11 @@ export class OnWater {
   placementBlocked(code?: string, again?: string) {
     if (this.pending || this.#ending || this.#retrying) return true;
     return this.#unsaved.some(
-      ({ target }) =>
+      ({
+        drop: {
+          command: { target }
+        }
+      }) =>
         (again !== undefined && 'again' in target && target.again === again) ||
         (code !== undefined &&
           target.code !== undefined &&
@@ -395,6 +472,7 @@ export class OnWater {
       this.#failed(
         outcome.failure,
         target,
+        kind,
         name,
         setup ? setupSummary(setup) : ''
       );
@@ -402,22 +480,34 @@ export class OnWater {
     return true;
   }
 
-  async retry(key: number) {
-    const entry = this.#unsaved.at(0);
-    if (
-      entry?.capture.key !== key ||
-      this.pending ||
-      this.#retrying ||
-      this.#ending
-    )
+  async retry(id: string) {
+    const entry = this.#unsaved.find(({ capture }) => capture.id === id);
+    if (!entry || this.pending || this.#retrying || this.#ending) return;
+    if (entry.capture.kept && alreadyRemoved(entry.drop)) {
+      this.#remove(entry, true);
+      void this.reload();
       return;
+    }
+    const { code, details } = entry.drop.command.target;
+    const draft =
+      code === undefined ? this.next.details : this.next.detailsFor(code);
+    const target = entry.target ?? {
+      code,
+      details: Equal.equals(draft, details) ? draft : undefined
+    };
     this.#retrying = true;
-    const outcome = await resultOf(entry.retry).finally(() => {
-      this.#retrying = false;
-    });
+    const outcome = await resultOf(this.#book.retryDrop(entry.drop)).finally(
+      () => {
+        this.#retrying = false;
+      }
+    );
     if (Result.isFailure(outcome)) {
+      this.#markProblem(id, UNSAVED_PROBLEMS[outcome.failure._tag] ?? null);
+      if (outcome.failure._tag === 'TripChanged') {
+        this.#say("Couldn't save, trip changed");
+        return;
+      }
       if (outcome.failure._tag === 'SharedSessionEnded') {
-        this.#unsaved = this.#unsaved.slice(1);
         this.#say('Shared trip ended');
         return;
       }
@@ -432,26 +522,76 @@ export class OnWater {
       );
       return;
     }
-    this.#unsaved = this.#unsaved.slice(1);
-    this.#placed(outcome.success, entry.target);
+    this.#remove(entry, true);
+    if (
+      entry.drop.scope.owner === this.#owner &&
+      this.trip?.id === outcome.success.trip.id
+    )
+      this.#placed(outcome.success, target);
   }
 
-  discard(key: number) {
-    if (
-      this.#retrying ||
-      this.#ending ||
-      this.#unsaved.at(0)?.capture.key !== key
-    )
-      return;
-    this.#unsaved = this.#unsaved.slice(1);
+  discard(id: string) {
+    const entry = this.#unsaved.find(({ capture }) => capture.id === id);
+    if (this.#retrying || this.#ending || !entry) return;
+    if (!this.#remove(entry, false)) this.#say("Couldn't discard the drop");
+  }
+
+  #markProblem(id: string, problem: UnsavedProblem | null) {
+    this.#entries = this.#entries.map((entry) =>
+      entry.capture.id === id
+        ? { ...entry, capture: { ...entry.capture, problem } }
+        : entry
+    );
+  }
+
+  #discardAll() {
+    for (const entry of this.#unsaved) this.#remove(entry, false);
+  }
+
+  #remove(entry: Unsaved, saved: boolean) {
+    const { id } = entry.capture;
+    if (!this.#entries.some(({ capture }) => capture.id === id)) return true;
+    if (entry.capture.kept && !forgetDrop(entry.drop) && !saved) return false;
+    this.#entries = this.#entries.filter(({ capture }) => capture.id !== id);
+    return true;
+  }
+
+  #unsavedEntry(
+    drop: DropCapture,
+    name: string,
+    setup: string,
+    kept: boolean,
+    target?: DropTarget,
+    kind: Kind | null = null
+  ): Unsaved {
+    const { command, where } = drop;
+    return {
+      capture: {
+        id: command.dropId,
+        name,
+        kind: 'kind' in command.target ? command.target.kind : kind,
+        tapAt: command.tapAt,
+        where,
+        kept,
+        setup,
+        problem: null
+      },
+      drop,
+      target
+    };
   }
 
   #failed(
     failure: DropFailure,
     target: DropTarget,
+    kind: Kind,
     name: string,
     setup: string
   ) {
+    if (failure._tag === 'TripChanged') {
+      this.#say("Couldn't save, trip changed");
+      return;
+    }
     if (failure._tag === 'DropCancelled') {
       this.#say('Drop cancelled');
       return;
@@ -468,23 +608,14 @@ export class OnWater {
       this.#say('Shared trip active');
       return;
     }
-    this.#noticeKey += 1;
-    const entry = {
-      capture: {
-        key: this.#noticeKey,
-        name,
-        tapAt: failure.tapAt,
-        hasPosition: failure.hasPosition,
-        setup
-      },
-      retry: failure.retry,
-      target
-    };
+    const drop = failure.capture;
+    const kept = keepDrop({ drop, name, setup });
+    const entry = this.#unsavedEntry(drop, name, setup, kept, target, kind);
     this.#notice = null;
-    this.#unsaved = [...this.#unsaved, entry];
+    this.#entries = [...this.#entries, entry];
   }
 
-  #placed(placed: PlacedDrop, target: DropTarget) {
+  #placed(placed: PlacedDrop, target: Pick<DropTarget, 'code' | 'details'>) {
     const receipt = this.next.placed(
       target.details,
       placed.drop.id,
@@ -521,7 +652,21 @@ export class OnWater {
       return this.undoCollect(undo.dropId, undo.name, undo.opId);
     if (undo.action === 'undo-move') return this.#undoMove(undo);
     if (undo.action === 'undo-drop') return this.#undoDrop(undo);
+    if (undo.action === 'undo-end') return this.#resumeTrip(undo);
     return this.#restoreDrop(undo);
+  }
+
+  async #resumeTrip(undo: Extract<Offer, { action: 'undo-end' }>) {
+    const resumed = await resultOf(
+      this.#book.undoEnd(undo.tripId, undo.endedAt)
+    );
+    if (Result.isSuccess(resumed)) this.#say('Trip resumed');
+    else if (resumed.failure._tag === 'AnotherTripActive')
+      this.#say("Couldn't undo, another trip active");
+    else if (resumed.failure._tag === 'StorageFailed')
+      this.#say("Couldn't undo", undo);
+    else this.#say("Couldn't resume trip");
+    return true;
   }
 
   async #undoMove(undo: Extract<Offer, { action: 'undo-move' }>) {
@@ -788,8 +933,18 @@ export class OnWater {
       return false;
     }
     if (Result.isFailure(ended)) void this.reload();
-    this.#unsaved = [];
-    this.#say('Trip ended');
+    this.#discardAll();
+    if (
+      unsaved === 'keep' &&
+      Result.isSuccess(ended) &&
+      ended.success.endedAt !== null
+    )
+      this.#say('Trip ended', {
+        action: 'undo-end',
+        tripId,
+        endedAt: ended.success.endedAt
+      });
+    else this.#say('Trip ended');
     return true;
   }
 
@@ -800,6 +955,17 @@ export class OnWater {
       return false;
     }
     this.#say('Trip deleted');
+    return true;
+  }
+
+  async setAsideDamaged() {
+    const ids = this.unreadable.map(({ id }) => id);
+    const setAside = await resultOf(this.#book.setAsideUnreadable(ids));
+    if (Result.isFailure(setAside)) {
+      this.#say("Couldn't set the trip aside");
+      return false;
+    }
+    if (setAside.success > 0) this.#say('Damaged trip set aside');
     return true;
   }
 

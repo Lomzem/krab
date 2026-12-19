@@ -769,6 +769,11 @@ it('fails DropNotSaved Retry with SharedSessionEnded if shared session ends befo
   if (firstFail._tag !== 'DropNotSaved') return;
 
   failWrites = false;
+  await run(book.shared.setOwner('userB'));
+  expect((await flip(book.retryDrop(firstFail.capture)))._tag).toBe(
+    'TripChanged'
+  );
+  await run(book.shared.setOwner('userA'));
   await run(
     book.shared.finalizeSession({
       owner: 'userA',
@@ -778,7 +783,7 @@ it('fails DropNotSaved Retry with SharedSessionEnded if shared session ends befo
     })
   );
 
-  const retryFail = await flip(firstFail.retry);
+  const retryFail = await flip(book.retryDrop(firstFail.capture));
   expect(retryFail._tag).toBe('SharedSessionEnded');
   expect((await run(book.trips())).active).toBeNull();
 });
@@ -1194,7 +1199,7 @@ it('blocks solo writes while a promotion is sending and keeps drops added outsid
   );
 });
 
-it('rejects snapshot rev rollback and quarantines stale-generation outbox ops without rewriting membershipGen', async () => {
+it('rejects snapshot rollback, quarantines stale operations, and preserves later arrivals across discard and Undo', async () => {
   const { book } = makeBook(new IDBFactory(), { owner: 'userA' });
   await run(
     book.shared.installSnapshot({
@@ -1297,6 +1302,19 @@ it('rejects snapshot rev rollback and quarantines stale-generation outbox ops wi
     'gen1-edit',
     'gen2-edit'
   ]);
+
+  const [reviewed] = regen.recovery;
+  const recoveryIds = async () =>
+    (await run(book.shared.read())).recovery.map((item) => item.id).sort();
+  await run(book.shared.updateRecovery('userB', reviewed, 'discard'));
+  expect(await recoveryIds()).toEqual(['gen1-edit', 'gen2-edit']);
+  await run(book.shared.updateRecovery('userA', reviewed, 'discard'));
+  expect(await recoveryIds()).toEqual(['gen2-edit']);
+  await run(book.shared.updateRecovery(null, reviewed, 'restore'));
+  expect(await recoveryIds()).toEqual(['gen2-edit']);
+  await run(book.shared.updateRecovery('userA', reviewed, 'restore'));
+  await run(book.shared.updateRecovery('userA', reviewed, 'restore'));
+  expect(await recoveryIds()).toEqual(['gen1-edit', 'gen2-edit']);
 });
 
 it('preserves recoverable writes on not-found acks before requesting pullOps', async () => {

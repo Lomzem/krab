@@ -612,6 +612,20 @@ const runCrewRemoteStability = async (
   );
   expect(chromeShifts, 'no tracked shifts on fixed chrome').toEqual([]);
 
+  const available = page.getByRole('button', { name: /Z1.*Prepare/ });
+  await available.evaluate((row) => {
+    row.scrollIntoView({ block: 'start' });
+  });
+  await expect(available).toBeInViewport({ ratio: 1 });
+  const northUp = page.getByText('North up', { exact: true });
+  await expect(northUp).toBeInViewport({ ratio: 1 });
+  expect(
+    await northUp.evaluate((label) => label.getBoundingClientRect().bottom),
+    'North up stays above the scrolled Prepare row'
+  ).toBeLessThanOrEqual(
+    await available.evaluate((row) => row.getBoundingClientRect().top)
+  );
+
   await page
     .getByRole('main')
     .getByRole('button')

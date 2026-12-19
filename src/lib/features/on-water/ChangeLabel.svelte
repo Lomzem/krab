@@ -79,6 +79,7 @@
 
   <Confirm
     open={swap !== null}
+    sheetAnchor={trigger}
     title="Swap labels"
     keep="Cancel"
     go="Swap labels"

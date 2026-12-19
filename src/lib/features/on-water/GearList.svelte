@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Proximity from './Proximity.svelte';
   import { Button } from '@ui-sdk/svelte/button';
   import { tick, untrack } from 'svelte';
   import type { Attachment } from 'svelte/attachments';
@@ -61,7 +62,7 @@
     onshare,
     onjoin,
     oncrew,
-    ondismissrecovery,
+    onreviewrecovery,
     attachCrewButton,
     attachShareButton,
     attachJoinButton,
@@ -90,7 +91,7 @@
     onshare?: () => void;
     onjoin?: () => void;
     oncrew?: () => void;
-    ondismissrecovery?: () => void;
+    onreviewrecovery?: () => void;
     attachCrewButton?: Attachment<HTMLButtonElement>;
     attachShareButton?: Attachment<HTMLButtonElement>;
     attachJoinButton?: Attachment<HTMLButtonElement>;
@@ -118,7 +119,9 @@
   let pointerReleaseFrame = 0;
   let scrollAnchorFrame = 0;
   const covered = $derived(modalOpen());
-  const holding = $derived(sharedActive && active && (pointerHeld || covered));
+  const holding = $derived(
+    active && (pointerHeld || (sharedActive && covered))
+  );
 
   $effect.pre(() => {
     const nextGear = gear;
@@ -158,8 +161,12 @@
 
   const watchPointerHold: Attachment<HTMLElement> = (panelNode) => {
     const onDown = (event: PointerEvent) => {
-      if (!sharedActive || !event.isPrimary || event.button !== 0) return;
-      if (!(event.target instanceof Element) || !event.target.closest('li'))
+      if (!event.isPrimary || event.button !== 0) return;
+      if (!(event.target instanceof Element)) return;
+      if (
+        !event.target.closest('#nearest-gear') &&
+        !(sharedActive && event.target.closest('li'))
+      )
         return;
       cancelAnimationFrame(pointerReleaseFrame);
       pointerReleaseFrame = 0;
@@ -399,33 +406,52 @@
       count: liveGear?.inWater.length ?? 0
     }
   ] as const);
-  const matches = (name: string) =>
-    !search || gearCodeKey(name).includes(gearCodeKey(search));
+  const matches = (name: string, label = '') => {
+    if (!search) return true;
+    const key = gearCodeKey(search);
+    return gearCodeKey(name).includes(key) || gearCodeKey(label).includes(key);
+  };
   const aboard = $derived(
     filter === 'all'
       ? (liveGear?.aboard
-          .filter((row) => matches(row.name))
+          .filter((row) => matches(row.name, row.drop.label))
           .toSorted(compareGearRows) ?? [])
       : []
   );
   const matchingSlots = (source: GearBoard) =>
     source.slots.filter(
       (slot) =>
-        (filter === 'all' || slot.state === filter) && matches(slot.item.code)
+        (filter === 'all' || slot.state === filter) &&
+        matches(
+          slot.item.code,
+          slot.state === 'in-water' ? slot.row.drop.label : ''
+        )
     );
   const slots = $derived(matchingSlots(liveBoard));
   const extras = $derived(
     filter === 'all' || filter === 'in-water'
       ? liveBoard.extraInWater
-          .filter((row) => matches(row.name))
+          .filter((row) => matches(row.name, row.drop.label))
           .toSorted(compareGearRows)
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
+  const shownInWater = (matchesRow: (row: GearRow) => boolean) =>
+    extras.some(matchesRow) ||
+    slots.some((slot) => slot.state === 'in-water' && matchesRow(slot.row));
+  const hasPositions = $derived(
+    shownInWater((row) => Boolean(row.drop.position))
+  );
+  const northUp = $derived(compass.kind !== 'usable');
+  const showNorthUp = $derived(
+    northUp && shownInWater((row) => row.direction?.bearingDeg != null)
+  );
   const COLLECTED_SHOWN = 20;
   let collectedExpanded = $state(false);
   const matchingCollected = $derived(
-    filter === 'all' ? collected.filter((row) => matches(row.name)) : []
+    filter === 'all'
+      ? collected.filter((row) => matches(row.name, row.drop.label))
+      : []
   );
   const collectedCut = $derived(
     !collectedExpanded && !search && matchingCollected.length > COLLECTED_SHOWN
@@ -444,6 +470,12 @@
           collected.length >=
           10
   );
+  const nearest = $derived(
+    searchable && !search && (filter === 'all' || filter === 'in-water')
+      ? liveGear?.inWater.find((row) => row.drop.position)
+      : null
+  );
+  let nearestHeight = $state(0);
   const nothingMatches = $derived(
     (liveBoard.configured || Boolean(search)) &&
       slots.length === 0 &&
@@ -647,6 +679,7 @@
     kind={row.gear.kind}
     drop={row.drop}
     state="in-water"
+    directionUnavailable={row.direction === null}
     onopen={(opener) => {
       onopen(row.drop.id, opener);
     }}
@@ -681,12 +714,11 @@
     {/snippet}
     {#snippet trailing()}
       {#if row.direction}
-        {#if row.direction.atGear}
-          <span class="text-control font-semibold text-foreground">At gear</span
-          >
+        {#if row.direction.bearingDeg === null}
+          <Proximity direction={row.direction} />
         {:else}
           <span
-            class="flex flex-wrap items-center justify-end gap-1 text-foreground"
+            class="flex flex-wrap items-center justify-end gap-px text-foreground"
           >
             <BearingArrow
               degrees={arrowDeg(row.direction.bearingDeg, compass)}
@@ -700,7 +732,8 @@
               >
             </span>
             <span class="sr-only"
-              >{row.direction.distanceSpoken} {row.direction.point}</span
+              >{row.direction.distanceSpoken}
+              {row.direction.point}{#if northUp}, North up{/if}</span
             >
           </span>
         {/if}
@@ -778,8 +811,20 @@
     {@attach fitKeyboard}
     {@attach watchPointerHold}
     {@attach watchScrollAnchor}
-    class="@container mx-auto w-full max-w-2xl px-3 pt-3 pb-8 sm:px-5 sm:pt-6"
+    class="@container mx-auto w-full max-w-2xl px-3 pb-8 sm:px-5 {hasPositions
+      ? ''
+      : 'pt-3 sm:pt-6'}"
   >
+    {#if hasPositions}
+      <div class="north-up flex justify-end" aria-hidden="true">
+        <span
+          class:invisible={!showNorthUp}
+          class="fixed top-[env(safe-area-inset-top,0px)] py-0.5 text-sm font-semibold text-muted-foreground"
+        >
+          North up
+        </span>
+      </div>
+    {/if}
     <header class="flex flex-wrap items-center justify-between gap-2">
       <h1
         bind:this={heading}
@@ -882,9 +927,10 @@
         <UiButton
           variant="outline"
           size="compact"
+          aria-haspopup="dialog"
           onclick={() => {
-            ondismissrecovery?.();
-          }}>Dismiss</UiButton
+            onreviewrecovery?.();
+          }}>Review</UiButton
         >
       </div>
     {/if}
@@ -990,6 +1036,60 @@
           {/if}
         </div>
       {/if}
+      {#if nearest?.direction}
+        <section
+          id="nearest-gear"
+          aria-label="Nearest"
+          class="mb-3"
+          bind:clientHeight={nearestHeight}
+        >
+          {#key nearest.drop.id}
+            {@const row = nearest}
+            <UiButton
+              class="min-h-15 w-full flex-wrap text-left"
+              aria-haspopup="dialog"
+              onclick={(event: MouseEvent) => {
+                if (event.currentTarget instanceof HTMLElement)
+                  onopen(row.drop.id, event.currentTarget);
+              }}
+            >
+              <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <span class="block text-sm text-muted-foreground">Nearest</span>
+                <strong class="font-semibold">{row.name}</strong>
+                {#if row.drop.label}
+                  · {row.drop.label}{/if}
+                {#if row.rough}
+                  <span class="block text-sm text-destructive"
+                    >Rough position</span
+                  >
+                {/if}
+              </span>
+              {#if nearest.direction.bearingDeg === null}
+                <Proximity direction={nearest.direction} />
+              {:else}
+                <span aria-hidden="true"
+                  >{nearest.direction.distance}
+                  {nearest.direction.pointShort}</span
+                >
+                <span class="sr-only"
+                  >{nearest.direction.distanceSpoken}
+                  {nearest.direction.point}</span
+                >
+              {/if}
+              <Icon name="forward" size={16} />
+            </UiButton>
+          {/key}
+        </section>
+      {:else if nearest}
+        <p
+          class="mb-3 flex min-h-15 items-center px-4 text-sm text-muted-foreground"
+          style:min-height={nearestHeight
+            ? `${String(nearestHeight)}px`
+            : undefined}
+        >
+          Nearest gear unavailable
+        </p>
+      {/if}
       {#if slots.length}
         <ul aria-label="My gear" class={listClass}>
           {#each slots as slot (slot.item.gearId ?? gearCodeKey(slot.item.code))}
@@ -1015,7 +1115,7 @@
               aria-labelledby={liveBoard.configured
                 ? `other-in-water-title ${id}`
                 : id}
-              class="mt-4"
+              class="mt-3"
             >
               {#if liveBoard.configured}
                 <h3
@@ -1127,3 +1227,9 @@
     {/if}
   </Confirm>
 {/if}
+
+<style>
+  :global(main):has(.north-up) {
+    margin-top: calc(6 * var(--spacing));
+  }
+</style>

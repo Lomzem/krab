@@ -175,7 +175,9 @@ test('ending a trip asks first, keeps Net 1 as uncollected, and leaves the trip 
   ).toBeVisible();
   await expect(
     sheet.getByRole('button', { name: /^(Pot|Net) 1, / })
-  ).toHaveText([/Net 1 past trip/, /Pot 1 past trip/]);
+  ).toHaveText([/Net\s+1\s+past\s+trip\b/, /Pot\s+1\s+past\s+trip\b/], {
+    useInnerText: true
+  });
   for (const name of [
     `Net 1, past trip, ${TRIP_DATE}, Uncollected`,
     `Pot 1, past trip, ${TRIP_DATE}, 2 Dungeness kept`

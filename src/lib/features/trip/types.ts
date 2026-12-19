@@ -13,7 +13,7 @@ const Position = Schema.Struct({
 });
 export type Position = typeof Position.Type;
 
-const Located = Schema.Union([
+export const Located = Schema.Union([
   Schema.Struct({ position: Position, noPosition: Schema.Null }),
   Schema.Struct({ position: Schema.Null, noPosition: NoPosition })
 ]);
@@ -129,6 +129,8 @@ export type PositionSource = {
 
 export type Trips = { active: Trip | null; past: readonly Trip[] };
 
+export type UnreadableRecord = { readonly id: string };
+
 export type TripDeps = {
   clock: Clock;
   positions: PositionSource;
@@ -138,7 +140,14 @@ export type TripOptions = {
   positions: PositionSource;
   clock?: Clock;
   idb?: IDBFactory;
-  stored: (trips: Trips) => void;
+  stored: (
+    trips: Trips,
+    recovery: {
+      records: readonly UnreadableRecord[];
+      activeUnreadable: boolean;
+    }
+  ) => void;
+  blocked?: (waiting: boolean) => void;
   queued?: (pending: number) => void;
   owner?: string | null;
 };

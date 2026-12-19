@@ -4,7 +4,10 @@
   import { Tabs, TabsList, TabsPanel, TabsTab } from '@ui-sdk/svelte/tabs';
   import { elementRef } from '#lib/shared/element-ref.js';
   import { onMount, tick } from 'svelte';
-  import { keepScreenAwakeWhile } from '#lib/features/app-shell/index.js';
+  import {
+    keepScreenAwakeWhile,
+    OfflineAccess
+  } from '#lib/features/app-shell/index.js';
   import {
     capturePendingJoin,
     CloudSync,
@@ -21,7 +24,7 @@
     PositionWatch,
     readiness as watchReadiness
   } from '#lib/features/location/index.js';
-  import { loadChartMap, type Camera } from '#lib/features/map/index.js';
+  import type { Camera } from '#lib/features/map/index.js';
   import {
     activeGear,
     inWaterCount,
@@ -35,6 +38,7 @@
   import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import { lazyView } from '#lib/shared/lazy-view.svelte.js';
+  import LazySheet from './LazySheet.svelte';
   import Confirm from './Confirm.svelte';
   import { crewAlertOf } from './controls';
   import DirectionCue from './DirectionCue.svelte';
@@ -47,11 +51,13 @@
     type SheetOrigin,
     type SheetSubject
   } from './gear-sheet.svelte';
+  import { pastPinId } from './gear-here';
   import GearSheet from './GearSheet.svelte';
   import GettingPosition from './GettingPosition.svelte';
   import SavingDrop from './SavingDrop.svelte';
   import LocationIntro from './LocationIntro.svelte';
   import LoadFailed from './LoadFailed.svelte';
+  import LoadWaiting from './LoadWaiting.svelte';
   import LocationSteps from './LocationSteps.svelte';
   import { setupChoices } from './setup-options';
   import { DEFAULT_MAP_FILTER, filterToShow } from './map-filter';
@@ -62,6 +68,7 @@
   import {
     latestDropSetup,
     priorSetup,
+    repeatableSetup,
     setupOf,
     type PrepSetup
   } from './next-drop-prep';
@@ -80,7 +87,9 @@
   const FONT_WAIT_MS = 120;
   const PREFETCH_MS = 1500;
   const INTER = 'Inter Variable Web';
+  const OFFLINE_FAILURE = 'Offline unavailable · Retry in Account';
   const TRIP_LOAD_FAILED = "Couldn't load the trip";
+  const DAMAGED_TRIP = 'Set aside in Past trips';
 
   const gearListView = lazyView(() => import('./GearList.svelte'));
   const pastTripsView = lazyView(() => import('./PastTrips.svelte'));
@@ -90,8 +99,10 @@
   const joinTripView = lazyView(() => import('./JoinTripSheet.svelte'));
 
   const initialPendingJoin = capturePendingJoin();
+  const offline = new OfflineAccess();
   const watch = new PositionWatch();
   const water = new OnWater(watch);
+  const damagedDetail = $derived(water.damaged ? DAMAGED_TRIP : undefined);
   const roster = water.roster;
   const cloud = CloudSync.fromEnv(water.sync);
   let endedTripId = $state<string | null>(null);
@@ -164,6 +175,7 @@
   });
   const readiness = watchReadiness(watch);
   keepScreenAwakeWhile(() => water.trip !== null);
+  const compassShown = compassSupported();
   const compass = new Compass({
     sensor: deviceCompass,
     choice: compassChoice,
@@ -227,7 +239,13 @@
   let gearKept = $state(false);
   let wide = $state(false);
   let kind = $state(savedKind());
-  let explained = $state(locationExplained());
+  let locationMode = $state<'intro' | 'skipped' | 'enabled'>(
+    locationExplained() || watch.off === 'unsupported' ? 'enabled' : 'intro'
+  );
+  const locationOff = $derived.by(() => {
+    if (locationMode === 'skipped') return 'skipped';
+    return readiness.fix ? null : watch.off;
+  });
   let now = $state(Date.now());
   let acquireNow = $state(Date.now());
   let dropButton = $state<HTMLButtonElement>();
@@ -262,7 +280,7 @@
   let stepsOpen = $state(false);
   let stepsOpener: HTMLElement | null = null;
   let showOnMap = $state<string | null>(null);
-  let mapSelection = $state.raw<Drop | null>(null);
+  let mapSelection = $state.raw<Drop | { id: string; past: true } | null>(null);
   let dropNoticeOnShow = $state<number | null>(null);
   let mapFilter = $state({ ...DEFAULT_MAP_FILTER });
   let mapTabButton = $state<HTMLButtonElement>();
@@ -295,10 +313,19 @@
   let slowAttempt = $state.raw<DropAttempt | null>(null);
   let dropReplaced = false;
   const busy = $derived(water.pending !== null || water.retrying);
+  let skippedAttempt = $state.raw<DropAttempt | null>(null);
   const savingAttempt = $derived(water.pending?.attempt ?? null);
+  const acquiringAttempt = $derived(
+    water.pending?.phase === 'acquiring' &&
+      water.pending.attempt !== skippedAttempt
+      ? water.pending.attempt
+      : null
+  );
+  const acquiring = $derived(acquiringAttempt !== null);
   const savingShown = $derived(
     water.pending !== null &&
-      (water.pending.waited || slowAttempt === water.pending.attempt)
+      ((water.pending.waited && skippedAttempt !== water.pending.attempt) ||
+        slowAttempt === water.pending.attempt)
   );
 
   const gearSheet = new GearSheetSession({
@@ -333,6 +360,7 @@
         droppingAgain = false;
         return focusDropAfterSave(saved);
       });
+      skipIfOff();
     },
     saveLost: (name) => {
       water.saveLost(name);
@@ -343,11 +371,11 @@
     isSharedDrop: (dropId, tripId) => water.isSharedDrop(dropId, tripId),
     sharedRevOf: (dropId, tripId) => water.sharedRevOf(dropId, tripId)
   });
-  const rowStatus = $derived(explained ? readiness.status : null);
+  const rowStatus = $derived(
+    locationMode === 'intro' ? null : readiness.status
+  );
   const dockStatus = $derived(
-    water.pending?.phase === 'acquiring' && rowStatus?.kind === 'finding'
-      ? null
-      : rowStatus
+    acquiring && rowStatus?.kind === 'finding' ? null : rowStatus
   );
   const gear = $derived(
     water.trip
@@ -356,19 +384,18 @@
   );
   const board = $derived(roster.board(gear));
   const selectedRow = $derived(
-    mapSelection && isInWater(mapSelection)
+    mapSelection && !('past' in mapSelection) && isInWater(mapSelection)
       ? gear?.inWater.find((row) => row.drop.id === mapSelection?.id)
       : null
   );
   const panelShown = $derived(
-    tab === 'map' ||
-      (tab === 'gear' && (water.pending?.phase === 'acquiring' || savingShown))
+    tab === 'map' || (tab === 'gear' && (acquiring || savingShown))
   );
   const rowShown = $derived(
     tab === 'map' ||
       water.notice !== null ||
       water.unsaved.length > 0 ||
-      (tab === 'gear' && dockStatus?.kind === 'denied')
+      (tab === 'gear' && locationOff !== null)
   );
   const dockShown = $derived(rowShown || panelShown);
   const sheetDirection = $derived.by(() => {
@@ -406,6 +433,10 @@
 
   $effect(() => {
     if (!mapSelection) return;
+    if ('past' in mapSelection) {
+      if (!mapFilter.past) clearMapSelection();
+      return;
+    }
     const visible = isInWater(mapSelection)
       ? Boolean(selectedRow?.drop.position)
       : mapSelection.collectedAt !== null && mapFilter.collected;
@@ -430,7 +461,7 @@
   });
 
   $effect(() => {
-    if (water.pending?.phase !== 'acquiring') return;
+    if (!acquiring) return;
     acquireNow = Date.now();
     const timer = setInterval(() => {
       acquireNow = Date.now();
@@ -452,12 +483,11 @@
   });
 
   $effect(() => {
-    if (water.pending?.phase === 'acquiring' || savingShown)
-      dropReplaced = true;
+    if (acquiring || savingShown) dropReplaced = true;
   });
 
   $effect(() => {
-    if (!explained) return;
+    if (locationMode !== 'enabled') return;
     watch.start();
     return () => {
       watch.stop();
@@ -466,9 +496,6 @@
 
   onMount(() => {
     mounted = true;
-    const frame = requestAnimationFrame(() => {
-      void loadChartMap();
-    });
     const prefetch = () => {
       void gearListView.request();
     };
@@ -478,6 +505,17 @@
         : null;
     const prefetchTimer =
       idle === null ? setTimeout(prefetch, PREFETCH_MS) : undefined;
+    const stopOffline = offline.start(() => {
+      if (
+        destroyed ||
+        accountOpen ||
+        water.notice ||
+        water.pending ||
+        water.unsaved.length
+      )
+        return;
+      water.sayPassive(OFFLINE_FAILURE);
+    });
     const disconnectCloud = cloud.connect();
     if (shared && !disconnectShared) {
       disconnectShared = shared.connect();
@@ -486,12 +524,12 @@
       destroyed = true;
       mounted = false;
       clearTimeout(fontDeadline);
-      cancelAnimationFrame(frame);
       if (idle !== null) window.cancelIdleCallback(idle);
       clearTimeout(prefetchTimer);
       disconnectShared?.();
       disconnectShared = null;
       unsubSignInBarrier();
+      stopOffline?.();
       disconnectCloud();
     };
   });
@@ -616,31 +654,10 @@
   });
 
   $effect(() => {
-    if (!endOpen) return;
-    void endTripView.request().then((view) => {
-      if (!view) endOpen = false;
-    });
-  });
-
-  $effect(() => {
-    if (!accountOpen) return;
-    void accountView.request().then((view) => {
-      if (!view) accountOpen = false;
-    });
-  });
-
-  $effect(() => {
-    if (!crewOpen) return;
-    void crewView.request().then((view) => {
-      if (!view) crewOpen = false;
-    });
-  });
-
-  $effect(() => {
-    if (!joinOpen) return;
-    void joinTripView.request().then((view) => {
-      if (!view) joinOpen = false;
-    });
+    if (!accountOpen || !accountView.ready) return;
+    const notice = water.notice;
+    if (notice?.offer.action === 'none' && notice.text === OFFLINE_FAILURE)
+      water.dismiss(notice.key);
   });
 
   $effect(() => {
@@ -656,7 +673,7 @@
   });
 
   $effect(() => {
-    compass.start();
+    if (compassShown) compass.start();
     return () => {
       compass.stop();
     };
@@ -668,58 +685,68 @@
 
   const reload = () => water.reload();
 
-  let switchSeq = 0;
-
   const switchTo = async (next: Tab) => {
     if (next === tab) return;
-    const seq = (switchSeq += 1);
     if (main) scrolls[tab] = main.scrollTop;
-    if (next === 'gear' && !gearListView.view) {
-      await gearListView.request();
-      if (seq !== switchSeq) return;
-    }
     if (next !== 'map') clearMapSelection();
-    if (next === 'gear') gearKept = true;
+    if (next === 'gear') {
+      gearKept = true;
+      void gearListView.request();
+    }
     tab = next;
     await tick();
-    if (main) main.scrollTop = scrolls[next];
+    if (main && tab === next) main.scrollTop = scrolls[next];
   };
 
   const toggleCompass = () => {
     compass.toggle();
   };
 
-  const allowLocation = () => {
-    rememberLocationExplained();
-    explained = true;
+  const leaveIntro = async (mode: 'enabled' | 'skipped') => {
+    if (mode === 'enabled') rememberLocationExplained();
+    locationMode = mode;
+    if (mode === 'skipped' && !board.configured) drop();
+    await tick();
+    restingFocus()?.focus();
   };
 
+  const retryLocation = () =>
+    watch.retry().then((outcome) => {
+      if (outcome === 'needs-fresh-page' && reloadSafe()) location.reload();
+    });
+
   const focusDropAfterSave = async (saved: boolean) => {
+    skippedAttempt = null;
     if (!saved || !dropReplaced) return;
     dropReplaced = false;
     await tick();
     restingFocus()?.focus();
   };
 
-  const drop = () => {
-    if (busy || board.allInWater) return;
+  const skipIfOff = () => {
+    if (!locationOff || water.pending?.phase !== 'acquiring') return;
+    skippedAttempt = water.pending.attempt;
+    skippedAttempt.saveWithoutPosition();
+  };
+
+  const drop = (repeat = false) => {
+    if (busy || board.allInWater || (repeat && !quickSetup)) return;
     const { selected } = board;
     now = Date.now();
     void water
-      .drop(selected?.kind ?? kind, selected?.code)
+      .drop(
+        selected?.kind ?? kind,
+        selected?.code,
+        repeat ? (quickSetup ?? undefined) : undefined
+      )
       .then(focusDropAfterSave);
+    skipIfOff();
   };
 
   const restingFocus = () => {
     if (tab === 'trips') return pastTrips?.heading();
     if (tab === 'gear') return gearHeading;
     return dropButton;
-  };
-
-  const retry = (key: number) => {
-    void water.retry(key).then(() => {
-      restingFocus()?.focus();
-    });
   };
 
   const undo = (target: Undo) =>
@@ -745,8 +772,7 @@
     };
 
   const sheetReturnFocus = $derived(
-    pastShow !== null ||
-      (droppingAgain && (water.pending?.phase === 'acquiring' || savingShown))
+    pastShow !== null || (droppingAgain && (acquiring || savingShown))
       ? 'none'
       : () =>
           showOnMap === null
@@ -756,7 +782,11 @@
 
   const show = ({ trip, drop: target }: SheetSubject) => {
     if (trip.endedAt !== null) {
-      pastShow = target.id;
+      if (tab === 'map') {
+        const id = pastPinId(trip.id, target.id);
+        mapSelection = { id, past: true };
+        showOnMap = id;
+      } else pastShow = target.id;
       return;
     }
     now = Date.now();
@@ -880,8 +910,8 @@
     pastTripId = endedTrip.id;
     await switchTo('trips');
     await pastTripsView.request();
-    await tick();
-    pastTrips?.heading()?.focus();
+    if (tab === 'trips' && document.activeElement === document.body)
+      pastTrips?.heading()?.focus();
   };
 
   const allTrips = $derived(
@@ -921,6 +951,15 @@
 
   const nextPrior = $derived(
     priorSetup(lastPrepared, latestDropSetup(allTrips))
+  );
+
+  const quickSetup = $derived(
+    board.configured ||
+      board.prepared ||
+      water.next.sharedMode ||
+      water.unsaved.length
+      ? null
+      : repeatableSetup(water.trip, kind, nextPrior)
   );
 
   const openPrepare = (
@@ -1075,7 +1114,7 @@
   };
 
   const reloadSafe = () =>
-    water.unsaved.length === 0 &&
+    water.unsavedKept &&
     !water.placementBlocked() &&
     !gearSheet.dirty &&
     !gearSheet.busy;
@@ -1146,8 +1185,11 @@
           lastFix={readiness.lastFix}
           courseDeg={watch.courseDeg}
           compass={$compass}
-          compassShown={compassSupported()}
-          oncompass={toggleCompass}
+          {compassShown}
+          oncompass={(on) => {
+            if (on) compass.toggle();
+            else compass.turnOff();
+          }}
           bind:camera
           bind:filter={mapFilter}
           show={showOnMap}
@@ -1160,19 +1202,19 @@
           onshown={() => {
             showOnMap = null;
           }}
-          onopen={(
-            dropId: string,
-            returnFocus: () => HTMLElement | null,
-            tripId?: string
-          ) => {
-            showSheet({ dropId, tripId, from: 'map', returnFocus });
-          }}
+          onopen={showSheet}
           newest={water.notice?.offer.action === 'undo-drop'
             ? water.notice.offer.dropId
             : null}
-          ongear={() =>
-            void switchTo('gear').then(() => {
-              gearHeading?.focus();
+          ongear={({ currentTarget }) =>
+            void switchTo('gear').then(async () => {
+              await gearListView.request();
+              const active = document.activeElement;
+              if (
+                tab === 'gear' &&
+                (active === currentTarget || active === document.body)
+              )
+                gearHeading?.focus();
             })}
           crew={mapCrew}
           active={tab === 'map'}
@@ -1180,7 +1222,12 @@
       {:else if tab === 'map' && water.load === 'failed'}
         <section aria-labelledby="map-title">
           <h1 id="map-title" class="sr-only">Map</h1>
-          <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
+          <LoadFailed
+            text={TRIP_LOAD_FAILED}
+            detail={damagedDetail}
+            damaged={water.damaged}
+            onretry={reload}
+          />
         </section>
       {:else if tab === 'map'}
         <section
@@ -1188,7 +1235,7 @@
           class="mx-auto w-full max-w-2xl px-4 pt-5"
         >
           <h1 id="map-title" class="sr-only">Map</h1>
-          <p class="text-base text-muted-foreground">Loading trip</p>
+          <LoadWaiting text="Loading trip" blocked={water.blocked} />
         </section>
       {/if}
     </TabsPanel>
@@ -1197,7 +1244,12 @@
         <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
           <h1 class="text-display font-semibold">Gear</h1>
         </header>
-        <LoadFailed text={TRIP_LOAD_FAILED} onretry={reload} />
+        <LoadFailed
+          text={TRIP_LOAD_FAILED}
+          detail={damagedDetail}
+          damaged={water.damaged}
+          onretry={reload}
+        />
       {:else if water.load === 'ready' && gearKept && gearListView.view}
         {@const GearList = gearListView.view}
         <GearList
@@ -1232,8 +1284,8 @@
           oncrew={() => {
             crewOpen = true;
           }}
-          ondismissrecovery={() => {
-            void shared?.dismissRecovery();
+          onreviewrecovery={() => {
+            accountOpen = true;
           }}
           attachCrewButton={elementRef<HTMLButtonElement>((element) => {
             gearCrewButton = element;
@@ -1260,11 +1312,9 @@
         <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
           <h1 class="text-display font-semibold">Gear</h1>
         </header>
-        <p
-          class="mx-auto w-full max-w-2xl px-4 text-base text-muted-foreground"
-        >
-          Loading trip
-        </p>
+        <div class="mx-auto w-full max-w-2xl px-4">
+          <LoadWaiting text="Loading trip" blocked={water.blocked} />
+        </div>
       {/if}
     </TabsPanel>
     <TabsPanel value="trips" keepMounted class="flex min-h-0 flex-1 flex-col">
@@ -1274,24 +1324,25 @@
           bind:this={pastTrips}
           active={water.trip}
           past={water.past}
+          unreadable={water.unreadable}
+          damaged={water.damaged}
           failed={water.load === 'failed'}
           bind:selected={pastTripId}
           show={pastShow}
           onshown={() => {
             pastShow = null;
           }}
-          onopen={(
-            dropId: string,
-            returnFocus: () => HTMLElement | null,
-            from: 'list' | 'map',
-            tripId: string
-          ) => {
-            showSheet({ dropId, tripId, from, returnFocus });
-          }}
+          onopen={showSheet}
           ondelete={(tripId: string) => water.deleteTrip(tripId)}
           onretry={reload}
+          onsetaside={() => water.setAsideDamaged()}
           notice={water.notice}
         />
+      {:else if tab === 'trips' && water.load === 'opening'}
+        <section class="mx-auto w-full max-w-2xl px-4 pt-4 sm:px-5 sm:pt-6">
+          <h1 class="mb-3 text-display font-semibold">Past trips</h1>
+          <LoadWaiting text="Loading trips" blocked={water.blocked} />
+        </section>
       {:else if tab === 'trips' && pastTripsView.failed}
         <LoadFailed
           text="Couldn't load past trips"
@@ -1299,6 +1350,13 @@
             await pastTripsView.request();
           }}
         />
+      {:else if tab === 'trips'}
+        <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
+          <h1 class="text-display font-semibold">Past trips</h1>
+          <p role="status" class="mt-2 text-base text-muted-foreground">
+            Loading past trips
+          </p>
+        </header>
       {/if}
     </TabsPanel>
   </main>
@@ -1307,7 +1365,7 @@
     session={gearSheet}
     {now}
     {roster}
-    denied={readiness.status.kind === 'denied'}
+    denied={locationOff !== null}
     returnFocus={sheetReturnFocus}
     notice={water.notice}
   >
@@ -1315,14 +1373,15 @@
       {#if sheetDirection}
         <DirectionCue
           direction={sheetDirection}
+          supported={compassShown}
           compass={$compass}
           ontoggle={toggleCompass}
         />
       {:else if !target.position}
         <p class="text-sm text-muted-foreground">No position</p>
-      {:else if readiness.status.kind === 'denied'}
+      {:else if watch.denied() || locationMode === 'skipped'}
         <p class="text-sm text-muted-foreground">Location is off</p>
-      {:else if readiness.status.kind === 'finding'}
+      {:else if readiness.status.kind !== 'ready'}
         <p class="text-sm text-muted-foreground">Direction unavailable</p>
       {/if}
     {/snippet}
@@ -1348,68 +1407,86 @@
     notice={water.notice}
   />
 
-  {#if endTripView.view}
-    {@const EndTripSheet = endTripView.view}
-    <EndTripSheet
-      uncollected={gear?.inWater ?? []}
-      unsaved={water.unsaved}
-      open={endOpen && endTripView.ready && water.trip !== null}
-      busy={ending}
-      crewCount={shared?.active ? (shared.session?.memberCount ?? 1) : 1}
-      onend={(choice) => void endTrip(choice)}
-      onclose={() => {
-        endOpen = false;
-      }}
-      returnFocus={endReturnFocus}
-      notice={water.notice}
-    />
-  {/if}
+  <LazySheet
+    source={endTripView}
+    title="End trip"
+    open={endOpen && water.trip !== null}
+    onclose={() => {
+      endOpen = false;
+    }}
+    returnFocus={endReturnFocus}
+  >
+    {#snippet children(EndTripSheet, props)}
+      <EndTripSheet
+        {...props}
+        uncollected={gear?.inWater ?? []}
+        unsaved={water.unsaved}
+        busy={ending}
+        crewCount={shared?.active ? (shared.session?.memberCount ?? 1) : 1}
+        onend={(choice: 'keep' | 'discard') => void endTrip(choice)}
+        notice={water.notice}
+      />
+    {/snippet}
+  </LazySheet>
 
-  {#if shared && crewView.view}
-    {@const CrewSheet = crewView.view}
-    <CrewSheet
-      open={crewOpen && crewView.ready && shared.active}
-      {shared}
+  {#if shared}
+    {@const controller = shared}
+    <LazySheet
+      source={crewView}
+      title="Crew"
+      open={crewOpen && controller.active}
       onclose={() => {
         crewOpen = false;
       }}
-      onend={() => {
-        endOpen = true;
-      }}
       returnFocus={crewReturnFocus}
-      notice={water.notice}
-    />
-  {/if}
+    >
+      {#snippet children(CrewSheet, props)}
+        <CrewSheet
+          {...props}
+          shared={controller}
+          onend={() => {
+            endOpen = true;
+          }}
+          notice={water.notice}
+        />
+      {/snippet}
+    </LazySheet>
 
-  {#if shared && joinTripView.view}
-    {@const JoinTripSheet = joinTripView.view}
-    <JoinTripSheet
-      open={joinOpen && joinTripView.ready}
-      {cloud}
-      {shared}
-      hasActiveSolo={!shared.active && water.trip !== null}
-      soloTripId={!shared.active ? (water.trip?.id ?? null) : null}
-      blockedByUnsaved={water.unsaved.length > 0 || busy}
+    <LazySheet
+      source={joinTripView}
+      title="Join trip"
+      open={joinOpen}
       onclose={() => {
         autoOpenedJoin = false;
         joinOpen = false;
       }}
-      onsignin={() => {
-        autoOpenedJoin = false;
-        pendingIntent = 'join';
-        accountOpen = true;
-      }}
-      onjoined={(alreadyMember: boolean) => {
-        autoOpenedJoin = false;
-        joinOpen = false;
-        if (alreadyMember) crewOpen = true;
-      }}
-      onendcurrent={() => {
-        endOpen = true;
-      }}
       returnFocus={joinReturnFocus}
-      notice={water.notice}
-    />
+    >
+      {#snippet children(JoinTripSheet, props)}
+        <JoinTripSheet
+          {...props}
+          {cloud}
+          shared={controller}
+          hasActiveSolo={!controller.active && water.trip !== null}
+          soloTripId={!controller.active ? (water.trip?.id ?? null) : null}
+          blockedByUnsaved={water.unsaved.length > 0 || busy}
+          onsignin={() => {
+            autoOpenedJoin = false;
+            pendingIntent = 'join';
+            accountOpen = true;
+          }}
+          onjoined={(alreadyMember: boolean) => {
+            autoOpenedJoin = false;
+            joinOpen = false;
+            if (alreadyMember) crewOpen = true;
+          }}
+          onendcurrent={() => {
+            endOpen = true;
+          }}
+          notice={water.notice}
+        />
+      {/snippet}
+    </LazySheet>
   {/if}
 
   <Confirm
@@ -1441,17 +1518,16 @@
       <div
         class="row-start-2 mx-auto grid min-h-20 w-full max-w-2xl content-center px-3 py-2 md:pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] compact:min-h-18 compact:py-1 md:compact:pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]"
       >
-        {#if water.pending?.phase === 'acquiring'}
-          {@const { attempt } = water.pending}
+        {#if acquiringAttempt}
           <GettingPosition
-            deadline={attempt.deadline}
+            deadline={acquiringAttempt.deadline}
             now={acquireNow}
-            oncancel={attempt.cancel}
-            onskip={attempt.saveWithoutPosition}
+            oncancel={acquiringAttempt.cancel}
+            onskip={acquiringAttempt.saveWithoutPosition}
           />
         {:else if savingShown}
           <SavingDrop />
-        {:else if tab === 'map' && explained}
+        {:else if tab === 'map' && locationMode !== 'intro'}
           <section aria-label="Drop gear">
             <DropControl
               bind:kind
@@ -1459,12 +1535,13 @@
               attachButton={elementRef<HTMLButtonElement>((element) => {
                 dropButton = element;
               })}
-              denied={readiness.status.kind === 'denied'}
+              denied={locationOff !== null}
               busy={water.placementBlocked(board.selected?.code)}
               pending={water.pending !== null}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
                 prepareButton = element;
               })}
+              repeat={quickSetup}
               ondrop={drop}
               onprepare={() => {
                 openPrepare(board.selected, prepareButton ?? null, true);
@@ -1476,7 +1553,16 @@
             />
           </section>
         {:else if tab === 'map'}
-          <LocationIntro onallow={allowLocation} />
+          <LocationIntro
+            dropKind={board.configured ? null : kind}
+            busy={busy || water.load !== 'ready'}
+            onallow={() => {
+              void leaveIntro('enabled');
+            }}
+            onskip={() => {
+              void leaveIntro('skipped');
+            }}
+          />
         {/if}
       </div>
     {/if}
@@ -1497,9 +1583,9 @@
         unsaved={endOpen ? [] : water.unsaved}
         retrying={water.retrying}
         placing={water.pending !== null}
-        onretry={retry}
-        ondiscard={(key) => {
-          water.discard(key);
+        onretry={(id) => water.retry(id)}
+        ondiscard={(id) => {
+          water.discard(id);
         }}
         returnFocus={restingFocus}
         ondismiss={(key: number) => {
@@ -1516,9 +1602,19 @@
             onclear={clearMapSelection}
             compass={$compass}
             onopen={opensFrom('map')}
+            off={locationOff}
             onsteps={(opener: HTMLElement) => {
               stepsOpener = opener;
               stepsOpen = true;
+            }}
+            onretry={async () => {
+              if (locationMode === 'skipped') {
+                await leaveIntro('enabled');
+                return;
+              }
+              void retryLocation();
+              await tick();
+              restingFocus()?.focus();
             }}
           />
         {/if}
@@ -1582,25 +1678,31 @@
   </header>
 </Tabs>
 
-{#if accountView.view}
-  {@const AccountSheet = accountView.view}
-  <AccountSheet
-    open={accountOpen && accountView.ready}
-    {cloud}
-    {shared}
-    onshare={requestShareTrip}
-    onjoin={requestJoinTrip}
-    oncrew={() => {
-      crewOpen = true;
-    }}
-    onclose={() => {
-      accountOpen = false;
-      if (!cloud.verified) pendingIntent = null;
-    }}
-    returnFocus={() =>
-      accountButton?.isConnected ? accountButton : restingFocus()}
-  />
-{/if}
+<LazySheet
+  source={accountView}
+  title="Account"
+  open={accountOpen}
+  onclose={() => {
+    accountOpen = false;
+    if (!cloud.verified) pendingIntent = null;
+  }}
+  returnFocus={() =>
+    accountButton?.isConnected ? accountButton : restingFocus()}
+>
+  {#snippet children(AccountSheet, props)}
+    <AccountSheet
+      {...props}
+      {offline}
+      {cloud}
+      {shared}
+      onshare={requestShareTrip}
+      onjoin={requestJoinTrip}
+      oncrew={() => {
+        crewOpen = true;
+      }}
+    />
+  {/snippet}
+</LazySheet>
 
 <LocationSteps
   open={stepsOpen}
@@ -1609,9 +1711,7 @@
   }}
   onretry={() => {
     stepsOpen = false;
-    void watch.retry().then((outcome) => {
-      if (outcome === 'needs-fresh-page' && reloadSafe()) location.reload();
-    });
+    void retryLocation();
   }}
   returnFocus={() => (stepsOpener?.isConnected ? stepsOpener : restingFocus())}
 />

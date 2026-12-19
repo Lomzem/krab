@@ -277,7 +277,6 @@ test('supplemental UI review with live maps and accessibility observations', asy
     if (message.type() === 'error') log(`console: ${message.text()}`);
   });
   await context.setGeolocation({ ...MADE_UP_SEA, accuracy: 8 });
-  await page.clock.install();
   await page.goto('/');
   await page.getByRole('button', { name: 'Turn on location' }).click();
   for (let number = 1; number <= 8; number += 1) {
@@ -300,9 +299,9 @@ test('supplemental UI review with live maps and accessibility observations', asy
   });
   expect(overlap(toastBox, creditsBox)).toBe(false);
   await expect(credits).toBeInViewport();
-  await capture('01a-toast-above-credits');
+  await capture('01a-toast-above-credits', toastOf(page));
   await page.mouse.move(0, 0);
-  await page.clock.fastForward(8000);
+  await toastOf(page).waitFor({ state: 'hidden' });
   await expect(toastOf(page)).toBeHidden();
   const map = page.getByRole('region', { name: 'Map', exact: true });
   const spots = map.locator('[data-place]').getByRole('button');
@@ -358,10 +357,10 @@ test('supplemental UI review with live maps and accessibility observations', asy
   ).toBeVisible();
   const choices = sheet.getByRole('list').getByRole('button');
   await expect(choices).toHaveCount(8);
-  await capture('03b-group-list');
+  await capture('03b-group-list', sheet);
   await choices.nth(whole.gear.indexOf('Pot 5')).click();
   await expect(sheet.getByRole('heading', { level: 2 })).toHaveText('Pot 5');
-  await capture('03c-group-member-sheet');
+  await capture('03c-group-member-sheet', sheet);
   await page.keyboard.press('Escape');
   await expect(sheet).toHaveCount(0);
   await expect(group).toBeFocused();
@@ -435,20 +434,50 @@ test('supplemental UI review with live maps and accessibility observations', asy
   keep('keyboard-focus.json', focus);
   await page.keyboard.press('Escape');
   await expect(row).toBeFocused();
+  const zooms = [1.5, 2];
   keep('enlargement.json', {
     method: 'CSS zoom on the root; not native iOS page zoom or Dynamic Type',
-    captures: [1.5, 2],
-    geometryProof: 'e2e/gear-sheet.test.ts'
+    captures: zooms,
+    geometryProof: 'Gear row focus here, drop bar in e2e/gear-sheet.test.ts'
   });
-  await page.evaluate(() => {
-    document.documentElement.style.zoom = '1.5';
-  });
-  await capture('07-css-zoom-150-percent');
-  await page.evaluate(() => {
-    document.documentElement.style.zoom = '2';
-  });
-  await row.scrollIntoViewIfNeeded();
-  await capture('07-css-zoom-200-percent');
+  for (const zoom of zooms) {
+    await page.evaluate((value) => {
+      document.documentElement.style.zoom = String(value);
+    }, zoom);
+    if (zoom === 2) await row.scrollIntoViewIfNeeded();
+    await capture(`07-css-zoom-${String(zoom * 100)}-percent`);
+    const ring = await row.evaluate((element, scale) => {
+      const style = getComputedStyle(element);
+      const inset = -parseFloat(style.outlineOffset) * scale;
+      const { left, top, right, bottom } = element.getBoundingClientRect();
+      return {
+        width: parseFloat(style.outlineWidth),
+        left: left + inset,
+        top: top + inset,
+        right: right - inset,
+        bottom: bottom - inset
+      };
+    }, zoom);
+    expect(ring.width).toBeGreaterThan(0);
+    for (const text of ['0.5 mi', 'S']) {
+      const cue = row.getByText(text, { exact: true });
+      await expect(cue).toBeVisible();
+      const clearance = await cue.evaluate((element, bounds) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const box = range.getBoundingClientRect();
+        return Math.min(
+          box.left - bounds.left,
+          box.top - bounds.top,
+          bounds.right - box.right,
+          bounds.bottom - box.bottom
+        );
+      }, ring);
+      expect
+        .soft(clearance, `${text} at ${String(zoom * 100)}%`)
+        .toBeGreaterThan(0);
+    }
+  }
   await row.click();
   await expect(sheet).toBeVisible();
   await depth.fill('-3');

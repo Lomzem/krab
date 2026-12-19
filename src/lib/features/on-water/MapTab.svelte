@@ -23,8 +23,10 @@
     type PastDropRow,
     type Trip
   } from '#lib/features/trip/index.js';
+  import LazySheet from './LazySheet.svelte';
   import GearMap from './GearMap.svelte';
-  import type { HereItem, MapItem } from './gear-here';
+  import type { SheetOrigin } from './gear-sheet.svelte';
+  import { pastPinId, type HereItem, type MapItem } from './gear-here';
   import {
     DEFAULT_MAP_FILTER,
     filterHides,
@@ -61,19 +63,15 @@
     courseDeg: number | null;
     compass: CompassState;
     compassShown: boolean;
-    oncompass: () => void;
+    oncompass: (on: boolean) => void;
     camera?: Camera | null;
     filter?: MapFilter;
     show: string | null;
     selected?: string | null;
     onshown: () => void;
-    onopen: (
-      dropId: string,
-      returnFocus: () => HTMLElement | null,
-      tripId?: string
-    ) => void;
+    onopen: (origin: SheetOrigin) => void;
     newest: string | null;
-    ongear: () => void;
+    ongear: (event: MouseEvent) => void;
     crew?: {
       readonly count: number;
       readonly status: SharedStatus;
@@ -111,7 +109,7 @@
           return pastGear(ended, 'all').rows.map((row): PastPin => ({
             ...row,
             tripId: ended.id,
-            pinId: `past:${ended.id}:${row.drop.id}`,
+            pinId: pastPinId(ended.id, row.drop.id),
             dates
           }));
         })
@@ -136,12 +134,10 @@
       .join(', ')
   );
 
-  const compassOn = $derived(
-    compass.kind !== 'off' && compass.kind !== 'unavailable'
-  );
   const motionDenied = $derived(
     compass.kind === 'unavailable' && compass.reason === 'denied'
   );
+  const compassOn = $derived(compass.kind !== 'off' && !motionDenied);
   const compassState = $derived.by(() => {
     if (compass.kind !== 'unavailable') return COMPASS_STATES[compass.kind];
     return compass.reason === 'denied'
@@ -152,12 +148,6 @@
   let filterOpen = $state(false);
   const filterView = lazyView(() => import('./MapFilterSheet.svelte'));
 
-  $effect(() => {
-    if (!filterOpen) return;
-    void filterView.request().then((view) => {
-      if (!view) filterOpen = false;
-    });
-  });
   let filterButton = $state<HTMLButtonElement>();
   const rough = $derived(fix && roughness(fix));
   const headingDeg = $derived(
@@ -199,22 +189,25 @@
     present([
       row.day?.text,
       row.direction &&
-        (row.direction.atGear
-          ? 'At gear'
+        (row.direction.bearingDeg === null
+          ? present([
+              row.direction.distanceSpoken,
+              row.direction.proximity
+            ]).join(', ')
           : `${row.direction.distanceSpoken} ${row.direction.point}`),
-      `in the water for ${row.timeInWater.spoken}`,
-      row.rough && `rough position, within about ${row.rough.spoken}`
+      `in the water for ${row.timeInWater.spoken}`
     ]);
 
   const pinSummary = (row: GearRow) =>
     present([
       row.day?.text,
       row.direction &&
-        (row.direction.atGear
-          ? 'At gear'
+        (row.direction.bearingDeg === null
+          ? present([row.direction.distance, row.direction.proximity]).join(
+              ', '
+            )
           : `${row.direction.distance} ${row.direction.pointShort}`),
-      `${row.timeInWater.short} in the water`,
-      row.rough && `rough, within ${row.rough.short}`
+      `${row.timeInWater.short} in the water`
     ]).join(', ');
 
   const pastDetails = (row: PastPin) => ['past trip', row.dates, row.status];
@@ -233,6 +226,7 @@
           mark: row.gear.code ?? row.gear.number,
           day: row.day,
           uncollected: false,
+          rough: row.rough,
           name: row.name,
           label: row.drop.label,
           details: pinDetails(row),
@@ -250,6 +244,7 @@
           mark: done.gear.code ?? done.gear.number,
           day: done.day,
           uncollected: false,
+          rough: roughness(done.drop.position),
           name: done.name,
           label: done.drop.label,
           details: collectedDetails(done),
@@ -267,6 +262,7 @@
           mark: ended.gear.code ?? null,
           day: null,
           uncollected: isInWater(ended.drop),
+          rough: roughness(ended.drop.position),
           name: ended.name,
           label: ended.drop.label,
           details: pastDetails(ended),
@@ -301,6 +297,12 @@
       mapItemOf(drop.id, drop.position, inDays.has(drop.id))
     )
   ]);
+  const allHidden = $derived(
+    hides &&
+      mapItems.length === 0 &&
+      (rows.some(({ drop }) => drop.position) ||
+        gear?.collected.some(({ drop }) => drop.position))
+  );
   const hasFilter = $derived(gear !== null || past.length > 0);
   const hasControls = $derived(hasFilter || compassShown || crew !== null);
   const wideControls = $derived(crew !== null && (hasFilter || compassShown));
@@ -365,12 +367,7 @@
       class="{CAPSULE_BUTTON} aria-pressed:bg-accent aria-pressed:text-accent-foreground"
       aria-label="Compass"
       aria-describedby="compass-state"
-      bind:pressed={
-        () => compassOn,
-        () => {
-          oncompass();
-        }
-      }
+      bind:pressed={() => compassOn, oncompass}
     >
       <Icon name={compass.kind === 'unavailable' ? 'compass-off' : 'compass'} />
     </Toggle>
@@ -414,13 +411,13 @@
   status={motionDenied ? 'Motion access off' : null}
   items={mapItems}
   {itemOf}
-  onopen={(id: string, returnFocus: () => HTMLElement | null) => {
-    const ended = pastById.get(id);
-    if (ended) {
-      onopen(ended.drop.id, returnFocus, ended.tripId);
-      return;
-    }
-    onopen(id, returnFocus, tripId ?? undefined);
+  onopen={(origin) => {
+    const ended = pastById.get(origin.dropId);
+    onopen({
+      ...origin,
+      dropId: ended?.drop.id ?? origin.dropId,
+      tripId: ended?.tripId ?? tripId ?? undefined
+    });
   }}
   bind:camera
   {me}
@@ -439,6 +436,20 @@
   {#snippet frame(map: Snippet)}
     <section class="flex flex-1 flex-col" aria-labelledby="map-title">
       <h1 id="map-title" class="sr-only">Map</h1>
+      {#if allHidden}
+        <div
+          class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1"
+        >
+          <p role="status" class="text-sm font-medium">No matching gear</p>
+          <UiButton
+            size="compact"
+            onclick={() => {
+              filter = { ...filter, collected: true, days: 'all' };
+              filterButton?.focus();
+            }}>Show all</UiButton
+          >
+        </div>
+      {/if}
       <div class="flex flex-1 flex-col">
         {@render map()}
       </div>
@@ -446,16 +457,21 @@
   {/snippet}
 </GearMap>
 
-{#if filterView.view}
-  {@const MapFilterSheet = filterView.view}
-  <MapFilterSheet
-    open={filterOpen && filterView.ready}
-    bind:filter
-    {multiDay}
-    hasPast={past.length > 0}
-    onclose={() => {
-      filterOpen = false;
-    }}
-    returnFocus={() => filterButton}
-  />
-{/if}
+<LazySheet
+  source={filterView}
+  title="Map filter"
+  open={filterOpen}
+  onclose={() => {
+    filterOpen = false;
+  }}
+  returnFocus={() => filterButton}
+>
+  {#snippet children(MapFilterSheet, props)}
+    <MapFilterSheet
+      {...props}
+      bind:filter
+      {multiDay}
+      hasPast={past.length > 0}
+    />
+  {/snippet}
+</LazySheet>
