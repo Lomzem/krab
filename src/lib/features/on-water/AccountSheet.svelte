@@ -37,7 +37,7 @@
     | 'send-failed';
 
   const SIGN_IN: Record<Provider, { label: string; mark: string }> = {
-    google: { label: 'Continue with Google', mark: '/icons/google.png' },
+    google: { label: 'Continue with Google', mark: '/icons/google.svg' },
     facebook: { label: 'Continue with Facebook', mark: '/icons/facebook.svg' }
   };
 
