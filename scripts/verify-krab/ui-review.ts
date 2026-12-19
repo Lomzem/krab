@@ -434,20 +434,50 @@ test('supplemental UI review with live maps and accessibility observations', asy
   keep('keyboard-focus.json', focus);
   await page.keyboard.press('Escape');
   await expect(row).toBeFocused();
+  const zooms = [1.5, 2];
   keep('enlargement.json', {
     method: 'CSS zoom on the root; not native iOS page zoom or Dynamic Type',
-    captures: [1.5, 2],
-    geometryProof: 'e2e/gear-sheet.test.ts'
+    captures: zooms,
+    geometryProof: 'Gear row focus here, drop bar in e2e/gear-sheet.test.ts'
   });
-  await page.evaluate(() => {
-    document.documentElement.style.zoom = '1.5';
-  });
-  await capture('07-css-zoom-150-percent');
-  await page.evaluate(() => {
-    document.documentElement.style.zoom = '2';
-  });
-  await row.scrollIntoViewIfNeeded();
-  await capture('07-css-zoom-200-percent');
+  for (const zoom of zooms) {
+    await page.evaluate((value) => {
+      document.documentElement.style.zoom = String(value);
+    }, zoom);
+    if (zoom === 2) await row.scrollIntoViewIfNeeded();
+    await capture(`07-css-zoom-${String(zoom * 100)}-percent`);
+    const ring = await row.evaluate((element, scale) => {
+      const style = getComputedStyle(element);
+      const inset = -parseFloat(style.outlineOffset) * scale;
+      const { left, top, right, bottom } = element.getBoundingClientRect();
+      return {
+        width: parseFloat(style.outlineWidth),
+        left: left + inset,
+        top: top + inset,
+        right: right - inset,
+        bottom: bottom - inset
+      };
+    }, zoom);
+    expect(ring.width).toBeGreaterThan(0);
+    for (const text of ['0.5 mi', 'S']) {
+      const cue = row.getByText(text, { exact: true });
+      await expect(cue).toBeVisible();
+      const clearance = await cue.evaluate((element, bounds) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const box = range.getBoundingClientRect();
+        return Math.min(
+          box.left - bounds.left,
+          box.top - bounds.top,
+          bounds.right - box.right,
+          bounds.bottom - box.bottom
+        );
+      }, ring);
+      expect
+        .soft(clearance, `${text} at ${String(zoom * 100)}%`)
+        .toBeGreaterThan(0);
+    }
+  }
   await row.click();
   await expect(sheet).toBeVisible();
   await depth.fill('-3');
