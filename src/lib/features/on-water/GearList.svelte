@@ -441,16 +441,7 @@
       : []
   );
   const inWaterByDay = $derived(dayGroups(extras));
-  const shownInWater = (matchesRow: (row: GearRow) => boolean) =>
-    extras.some(matchesRow) ||
-    slots.some((slot) => slot.state === 'in-water' && matchesRow(slot.row));
-  const hasPositions = $derived(
-    shownInWater((row) => Boolean(row.drop.position))
-  );
-  const northUp = $derived(compass.kind !== 'usable');
-  const showNorthUp = $derived(
-    northUp && shownInWater((row) => row.direction?.bearingDeg != null)
-  );
+  const northUpSuffix = $derived(compass.kind === 'usable' ? '' : ', North up');
   const COLLECTED_SHOWN = 20;
   let openHistory = $state<{ tripId: string | null; showAll: boolean } | null>(
     null
@@ -734,7 +725,7 @@
             </span>
             <span class="sr-only"
               >{row.direction.distanceSpoken}
-              {row.direction.point}{#if northUp}, North up{/if}</span
+              {row.direction.point}{northUpSuffix}</span
             >
           </span>
         {/if}
@@ -812,20 +803,8 @@
     {@attach fitKeyboard}
     {@attach watchPointerHold}
     {@attach watchScrollAnchor}
-    class="@container mx-auto w-full max-w-2xl px-3 pb-8 sm:px-5 {hasPositions
-      ? ''
-      : 'pt-3 sm:pt-6'}"
+    class="@container mx-auto w-full max-w-2xl px-3 pt-3 pb-8 sm:px-5 sm:pt-6"
   >
-    {#if hasPositions}
-      <div class="north-up flex justify-end" aria-hidden="true">
-        <span
-          class:invisible={!showNorthUp}
-          class="fixed top-[env(safe-area-inset-top,0px)] py-0.5 text-sm font-semibold text-muted-foreground"
-        >
-          North up
-        </span>
-      </div>
-    {/if}
     <header class="flex flex-wrap items-center justify-between gap-2">
       <h1
         bind:this={heading}
@@ -1057,7 +1036,7 @@
                 >
                 <span class="sr-only"
                   >{nearest.direction.distanceSpoken}
-                  {nearest.direction.point}</span
+                  {nearest.direction.point}{northUpSuffix}</span
                 >
               {/if}
               <Icon name="forward" size={16} />
@@ -1231,9 +1210,3 @@
 {#key draftContext}
   <AddGearSheet bind:this={addGear} {roster} {gear} onadded={finishAdd} />
 {/key}
-
-<style>
-  :global(main):has(.north-up) {
-    margin-top: calc(6 * var(--spacing));
-  }
-</style>

@@ -617,14 +617,13 @@ const runCrewRemoteStability = async (
     row.scrollIntoView({ block: 'start' });
   });
   await expect(available).toBeInViewport({ ratio: 1 });
-  const northUp = page.getByText('North up', { exact: true });
-  await expect(northUp).toBeInViewport({ ratio: 1 });
-  expect(
-    await northUp.evaluate((label) => label.getBoundingClientRect().bottom),
-    'North up stays above the scrolled Prepare row'
-  ).toBeLessThanOrEqual(
-    await available.evaluate((row) => row.getBoundingClientRect().top)
-  );
+  await available.getByText('Prepare').tap({ scroll: 'none' });
+  const prepareSheet = page.getByRole('dialog', { name: 'Z1' });
+  await expect(prepareSheet).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(prepareSheet).toBeHidden();
+  await expect(available).toBeFocused();
+  await expect(available).toBeInViewport({ ratio: 1 });
 
   await page
     .getByRole('main')
