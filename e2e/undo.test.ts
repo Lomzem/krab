@@ -657,6 +657,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
     toastOf(page),
     'The Collect Undo outlived the catch it would clear.'
   ).toBeHidden();
+  await page.getByRole('button', { name: /^Collected \d+$/ }).click();
   await expect(collectedRow(page, 'Pot 2')).toContainText(
     '4 Dungeness kept, 2 Dungeness released'
   );
@@ -699,6 +700,7 @@ test("saving a recorded catch retires that gear's Collect Undo so it cannot clea
   expect(await storedCollections(page)).toEqual(expected);
   await page.reload();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: /^Collected \d+$/ }).click();
   await expect(collectedRow(page, 'Pot 2')).toContainText(
     '4 Dungeness kept, 2 Dungeness released'
   );
@@ -745,6 +747,7 @@ test("a Collect Undo cannot clear a catch whose Save is still storing, even from
       return toastOf(page).count();
     }, 'The saved catch retires its Collect Undo.')
     .toBe(0);
+  await page.getByRole('button', { name: /^Collected \d+$/ }).click();
   await expect(collectedRow(page, 'Pot 1')).toContainText(
     '4 Dungeness kept, 2 Dungeness released'
   );
@@ -928,6 +931,7 @@ test('a catch Save that stops on an unexpected storage error says so in the shee
   ]);
   await page.reload();
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page.getByRole('button', { name: /^Collected \d+$/ }).click();
   await collectedRow(page, 'Pot 1').click();
   await expect(
     sheet.getByRole('textbox', { name: 'Dungeness kept' })

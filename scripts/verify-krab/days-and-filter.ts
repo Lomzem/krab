@@ -171,6 +171,7 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
     name: 'Collected',
     exact: true
   });
+  await collectedList.getByRole('button', { name: 'Collected 1' }).click();
   await collectedList.getByRole('button', { name: /Pot 1/ }).click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
   const collected = pin(/^Pot 1, Day 1, collected/);

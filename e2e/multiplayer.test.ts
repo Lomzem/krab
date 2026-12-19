@@ -438,6 +438,7 @@ test('syncs live drops, roster renames with phone-local prep, catch, disjoint ed
 
   await tabOf(hostPage, 'Gear').click();
   await expect(hostPage.getByRole('main')).toContainText('R10');
+  await hostPage.getByRole('button', { name: /^Collected \d+$/ }).click();
   await expect(hostPage.getByRole('main')).toContainText('2 Dungeness kept');
 
   await clickGearRow(hostPage, 'R2');

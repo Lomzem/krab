@@ -516,9 +516,14 @@ test('configures arbitrary named gear, prepares and renames without a duplicate 
   await expect(items.nth(1)).toContainText('North ring');
   await expect(items.nth(1)).toContainText('Available');
   const collected = page.getByRole('region', { name: 'Collected' });
-  await expect(collected.getByRole('button')).toHaveAccessibleName(
-    'North ring Catch not recorded Squid · 45 ft'
-  );
+  await expect(collected.getByRole('listitem')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Available 1' }).click();
+  await expect(collected).toBeHidden();
+  await page.getByRole('button', { name: 'All 2' }).click();
+  await collected.getByRole('button', { name: 'Collected 1' }).click();
+  await expect(
+    collected.getByRole('listitem').getByRole('button')
+  ).toHaveAccessibleName('North ring Catch not recorded Squid · 45 ft');
 
   await mapTab.click();
   await expect(
@@ -598,6 +603,7 @@ test('two same-minute pot catches stay distinct when a prepared net takes the sa
   const second = collected.getByRole('button', {
     name: 'Red Soak 2 Catch not recorded'
   });
+  await collected.getByRole('button', { name: 'Collected 2' }).click();
   await expect(first.getByText('Soak 1')).toBeVisible();
   await expect(second.getByText('Soak 2')).toBeVisible();
   await first.click();
