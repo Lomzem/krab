@@ -840,3 +840,23 @@ test.describe('with location denied on Android', () => {
     await expect(steps).not.toContainText('Safari');
   });
 });
+
+test('the first page shows Loading until the app starts', async ({ page }) => {
+  const { promise: held, resolve: release } = Promise.withResolvers<null>();
+  await page.route('**/_app/immutable/entry/start.*.js', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto('/', { waitUntil: 'commit' });
+  const loading = page.getByRole('status').filter({ hasText: 'Loading' });
+
+  await expect(loading)
+    .toBeVisible()
+    .finally(() => {
+      release(null);
+    });
+  await expect(
+    page.getByRole('button', { name: 'Turn on location' })
+  ).toBeVisible();
+  await expect(loading).toHaveCount(0);
+});
