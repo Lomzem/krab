@@ -1,19 +1,29 @@
 import type { Fix, PositionSource } from '#lib/features/trip/index.js';
 import { watchVisibility } from '#lib/shared/page-visibility.js';
 
-export type LocationPermission = 'prompt' | 'granted' | 'denied';
+export type LocationOff =
+  | 'denied'
+  | 'dismissed'
+  | 'unavailable'
+  | 'timeout'
+  | 'unsupported';
 export type RetryOutcome = 'answered' | 'needs-fresh-page';
 
 const PERMISSION_DENIED = 1;
 const MOVING_MPS = 0.5;
 
-const allowedInSettings = (): Promise<boolean> =>
-  'permissions' in navigator
-    ? navigator.permissions.query({ name: 'geolocation' }).then(
-        (status) => status.state === 'granted',
-        () => false
-      )
-    : Promise.resolve(false);
+const geolocation = (): Geolocation | undefined => {
+  const api = (navigator as Partial<Navigator>).geolocation;
+  return typeof api?.watchPosition === 'function' ? api : undefined;
+};
+
+const settingNow = (): Promise<PermissionState | null> =>
+  Promise.resolve()
+    .then(() => navigator.permissions.query({ name: 'geolocation' }))
+    .then(
+      (status) => status.state,
+      () => null
+    );
 
 const courseOf = ({ heading, speed }: GeolocationCoordinates) =>
   heading !== null &&
@@ -26,16 +36,16 @@ const courseOf = ({ heading, speed }: GeolocationCoordinates) =>
 export class PositionWatch implements PositionSource {
   fix = $state<Fix | null>(null);
   courseDeg = $state<number | null>(null);
-  permission = $state<LocationPermission>('prompt');
+  off = $state<LocationOff | null>(geolocation() ? null : 'unsupported');
   #watchId: number | null = null;
   #unwatch: (() => void) | null = null;
   #listeners: (() => void)[] = [];
-  #answer: ((permission: LocationPermission | null) => void) | null = null;
-  #attempt = 0;
+  #answer: ((outcome: RetryOutcome) => void) | null = null;
+  #revision = 0;
 
   readonly latest = () => this.fix;
 
-  readonly denied = () => this.permission === 'denied';
+  readonly denied = () => this.off === 'denied' || this.off === 'dismissed';
 
   readonly subscribe = (listener: () => void) => {
     this.#listeners = [...this.#listeners, listener];
@@ -49,58 +59,50 @@ export class PositionWatch implements PositionSource {
   }
 
   retry(): Promise<RetryOutcome> {
-    if (this.#unwatch === null) return Promise.resolve('answered');
+    if (this.#unwatch === null || this.off === 'unsupported')
+      return Promise.resolve('answered');
     this.#release();
-    const attempt = ++this.#attempt;
     this.#sync(false);
-    this.permission = 'prompt';
+    this.off = null;
     this.#tell();
-    const answered = new Promise<LocationPermission | null>((resolve) => {
+    const answered = new Promise<RetryOutcome>((resolve) => {
       this.#answer = resolve;
     });
     this.#sync(true);
-    return answered.then(async (permission) => {
-      if (permission !== 'denied') return 'answered';
-      const allowed = await allowedInSettings();
-      return allowed && this.#current(attempt)
-        ? 'needs-fresh-page'
-        : 'answered';
-    });
+    return answered;
   }
 
   stop() {
     this.#unwatch?.();
     this.#unwatch = null;
-    this.#attempt += 1;
     this.#release();
     this.#sync(false);
   }
 
-  #current(attempt: number) {
-    return attempt === this.#attempt && this.#unwatch !== null;
-  }
-
   #release() {
-    this.#answer?.(null);
+    this.#answer?.('answered');
     this.#answer = null;
   }
 
   readonly #sync = (watching: boolean) => {
+    const api = geolocation();
+    if (!api) return;
     if (watching && this.#watchId === null) {
-      this.#watchId = navigator.geolocation.watchPosition(
-        this.#onPosition,
-        this.#onError,
-        { enableHighAccuracy: true, maximumAge: 0 }
-      );
+      this.#watchId = api.watchPosition(this.#onPosition, this.#onError, {
+        enableHighAccuracy: true,
+        maximumAge: 0
+      });
     }
     if (!watching && this.#watchId !== null) {
-      navigator.geolocation.clearWatch(this.#watchId);
+      this.#revision += 1;
+      api.clearWatch(this.#watchId);
       this.#watchId = null;
     }
   };
 
   readonly #onPosition = (position: GeolocationPosition) => {
-    this.permission = 'granted';
+    this.#revision += 1;
+    this.off = null;
     this.fix = {
       lat: position.coords.latitude,
       lon: position.coords.longitude,
@@ -108,17 +110,27 @@ export class PositionWatch implements PositionSource {
       at: position.timestamp
     };
     this.courseDeg = courseOf(position.coords);
-    this.#settle();
+    this.#settle('answered');
   };
 
   readonly #onError = (error: GeolocationPositionError) => {
-    if (error.code !== PERMISSION_DENIED) return;
-    this.permission = 'denied';
-    this.#settle();
+    const revision = ++this.#revision;
+    if (error.code !== PERMISSION_DENIED) {
+      this.off = error.code === error.TIMEOUT ? 'timeout' : 'unavailable';
+      this.#settle('answered');
+      return;
+    }
+    this.fix = null;
+    this.courseDeg = null;
+    void settingNow().then((setting) => {
+      if (revision !== this.#revision) return;
+      this.off = setting === 'prompt' ? 'dismissed' : 'denied';
+      this.#settle(setting === 'granted' ? 'needs-fresh-page' : 'answered');
+    });
   };
 
-  #settle() {
-    this.#answer?.(this.permission);
+  #settle(outcome: RetryOutcome) {
+    this.#answer?.(outcome);
     this.#answer = null;
     this.#tell();
   }

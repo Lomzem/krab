@@ -8,10 +8,13 @@
     type Availability,
     type GearRow
   } from '#lib/features/trip/index.js';
+  import type { LocationOff as WatchFailure } from '#lib/features/location/index.js';
   import { FOCUS, FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import { elementRef } from '#lib/shared/element-ref.js';
   import Icon from '#lib/shared/Icon.svelte';
   import GearIcon from './GearIcon.svelte';
+
+  type LocationOff = WatchFailure | 'skipped';
 
   let {
     screen,
@@ -22,7 +25,9 @@
     onclear,
     compass,
     onopen,
-    onsteps
+    off,
+    onsteps,
+    onretry
   }: {
     screen: 'map' | 'gear';
     status: Availability | null;
@@ -32,8 +37,21 @@
     onclear: () => void;
     compass: CompassState;
     onopen: (dropId: string, opener: HTMLElement) => void;
+    off: LocationOff | null;
     onsteps: (opener: HTMLElement) => void;
+    onretry: () => void;
   } = $props();
+
+  const OFF_TITLES: Record<LocationOff, string> = {
+    skipped: 'Location is off',
+    denied: 'Location is off',
+    dismissed: 'Location is off',
+    unavailable: 'Position unavailable',
+    timeout: 'Location timed out',
+    unsupported: 'Location unavailable'
+  };
+
+  const OFF_BUTTON = `inline-flex min-h-11 flex-none touch-manipulation items-center gap-1 rounded-control border border-border bg-secondary px-3 text-sm font-semibold text-foreground ${FOCUS} ${PRESS} active:bg-muted`;
 
   const LINE_1 = 'text-control leading-snug font-semibold text-foreground';
   const LINE_2 = 'flex items-center gap-1.5 text-sm text-muted-foreground';
@@ -63,26 +81,34 @@
   </span>
 {/snippet}
 
-{#snippet locationOff()}
+{#snippet locationOff(reason: LocationOff)}
   <section
     class="flex min-h-14 w-full items-center gap-2.5 py-1 pr-2 pl-4"
     aria-labelledby="location-off-title"
   >
     <Icon name="location-off" size={20} class="flex-none text-warning" />
     <h2 id="location-off-title" class="min-w-0 flex-1 {LINE_1}">
-      Location is off
+      {OFF_TITLES[reason]}
     </h2>
-    <Button
-      class="inline-flex min-h-11 flex-none touch-manipulation items-center gap-1 rounded-control border border-border bg-secondary px-3 text-sm font-semibold text-foreground {FOCUS} {PRESS} active:bg-muted"
-      aria-haspopup="dialog"
-      onclick={(event) => {
-        if (event.currentTarget instanceof HTMLElement)
-          onsteps(event.currentTarget);
-      }}
-    >
-      <span>Show steps</span>
-      <Icon name="forward" size={16} class="text-muted-foreground" />
-    </Button>
+    {#if reason === 'denied'}
+      <Button
+        class={OFF_BUTTON}
+        aria-haspopup="dialog"
+        onclick={(event) => {
+          if (event.currentTarget instanceof HTMLElement)
+            onsteps(event.currentTarget);
+        }}
+      >
+        <span>Show steps</span>
+        <Icon name="forward" size={16} class="text-muted-foreground" />
+      </Button>
+    {:else if reason !== 'unsupported'}
+      <Button class={OFF_BUTTON} onclick={onretry}
+        >{reason === 'unavailable' || reason === 'timeout'
+          ? 'Retry'
+          : 'Turn on'}</Button
+      >
+    {/if}
   </section>
 {/snippet}
 
@@ -181,16 +207,16 @@
   {/if}
 {/snippet}
 
-{#if status?.kind === 'denied'}
+{#if off}
   {#if selected && screen === 'map'}
     <div class="flex w-full min-w-0 flex-col">
-      {@render locationOff()}
+      {@render locationOff(off)}
       <div class="flex min-w-0 items-center border-t border-border">
         {@render targetRow(selected)}
       </div>
     </div>
   {:else}
-    {@render locationOff()}
+    {@render locationOff(off)}
   {/if}
 {:else if screen === 'map'}
   {#if target && (direction || selected)}

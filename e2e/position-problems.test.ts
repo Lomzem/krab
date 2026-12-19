@@ -12,7 +12,8 @@ import {
   deliverFix,
   denyLocation,
   holdFixes,
-  letFixAge
+  letFixAge,
+  loseSignal
 } from './held-geolocation';
 
 const MIN_TARGET_PX = 44;
@@ -859,4 +860,150 @@ test('the first page shows Loading until the app starts', async ({ page }) => {
     page.getByRole('button', { name: 'Turn on location' })
   ).toBeVisible();
   await expect(loading).toHaveCount(0);
+});
+
+test('Enter on Turn on location moves focus to Drop', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).focus();
+  await page.keyboard.press('Enter');
+
+  await expect(page.getByRole('button', { name: 'Drop pot' })).toBeFocused();
+});
+
+for (const code of [2, 3] as const) {
+  test(`with no GPS signal (error ${String(code)}), Retry asks again and Drop saves without position at once until a fix arrives`, async ({
+    page
+  }) => {
+    await holdFixes(page);
+    await page.addInitScript(countAsks);
+    await page.clock.install({ time: START });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Turn on location' }).click();
+    await page.clock.pauseAt(PAUSED);
+    await loseSignal(page, code);
+
+    const signal = page.getByRole('region', {
+      name: code === 2 ? 'Position unavailable' : 'Location timed out'
+    });
+    await expect(signal).toBeVisible();
+    const asked = await asks(page);
+    await signal.getByRole('button', { name: 'Retry' }).click();
+    expect(await asks(page)).toBe((asked ?? 0) + 1);
+    await expect(signal).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Drop pot' })).toBeFocused();
+
+    await loseSignal(page, code);
+    await page
+      .getByRole('button', { name: 'Drop pot without position' })
+      .click();
+    await expect(toastOf(page)).toContainText('Pot 1 dropped, no position');
+    await expect(
+      page.getByRole('heading', { name: 'Waiting for position' })
+    ).toHaveCount(0);
+
+    await deliverFix(page, MADE_UP_SEA, PAUSED);
+    await positionReady(page);
+  });
+}
+
+test('a GPS error while the fix is fresh keeps Drop positioned until the fix goes stale', async ({
+  page
+}) => {
+  await holdFixes(page);
+  await letFixAge(page);
+  await page.clock.install({ time: START });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await page.clock.pauseAt(PAUSED);
+  await deliverFix(page, MADE_UP_SEA, PAUSED);
+  await positionReady(page);
+
+  await loseSignal(page, 2);
+  const signal = page.getByRole('region', { name: 'Position unavailable' });
+  await expect(
+    page.getByRole('button', { name: 'Drop pot', exact: true })
+  ).toBeVisible();
+  await expect(signal).toHaveCount(0);
+
+  await page.clock.runFor(6000);
+  await expect(signal).toBeVisible();
+});
+
+test('a dismissed location prompt offers Turn on, which asks again in one tap', async ({
+  page
+}) => {
+  await holdFixes(page);
+  await page.addInitScript(countAsks);
+  await page.addInitScript(() => {
+    navigator.permissions.query = () =>
+      Promise.resolve({ state: 'prompt' } as PermissionStatus);
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await denyLocation(page);
+
+  const off = page.getByRole('region', { name: 'Location is off' });
+  await expect(off.getByRole('button', { name: 'Turn on' })).toBeVisible();
+  await expect(off.getByRole('button', { name: 'Show steps' })).toHaveCount(0);
+  const asked = await asks(page);
+
+  await off.getByRole('button', { name: 'Turn on' }).click();
+  expect(await asks(page)).toBe((asked ?? 0) + 1);
+  await deliverFix(page, MADE_UP_SEA);
+  await expect(off).toBeHidden();
+  await positionReady(page);
+});
+
+test('without a Geolocation API, Krab skips Turn on location and Drop saves without position', async ({
+  page
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'geolocation', {
+      value: undefined,
+      configurable: true
+    });
+  });
+  await page.goto('/');
+
+  await expect(
+    page.getByRole('region', { name: 'Location unavailable' })
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Turn on location' })
+  ).toHaveCount(0);
+  await page.getByRole('button', { name: 'Drop pot without position' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped, no position');
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await expect(
+    page.getByRole('main').getByRole('listitem').filter({ hasText: 'Pot 1' })
+  ).toContainText('No position');
+});
+
+test('the first drop can skip location until the user turns it on', async ({
+  page
+}) => {
+  await holdFixes(page);
+  await page.addInitScript(countAsks);
+  await page.clock.install({ time: START });
+  await page.goto('/');
+  const drop = page.getByRole('button', { name: 'Drop pot without position' });
+  await expect(drop).toBeVisible();
+  await page.clock.pauseAt(PAUSED);
+  await drop.click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped, no position');
+  await expect(drop).toBeFocused();
+  expect(await asks(page)).toBe(0);
+
+  await page.clock.resume();
+  await page.reload();
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await expect(
+    page.getByRole('main').getByRole('listitem').filter({ hasText: 'Pot 1' })
+  ).toContainText('No position');
+  expect(await asks(page)).toBe(0);
+  await page.getByRole('tab', { name: 'Map', exact: true }).click();
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await deliverFix(page, MADE_UP_SEA);
+  await positionReady(page);
+  expect(await asks(page)).toBe(1);
 });

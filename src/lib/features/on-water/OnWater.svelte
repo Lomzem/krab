@@ -227,7 +227,13 @@
   let gearKept = $state(false);
   let wide = $state(false);
   let kind = $state(savedKind());
-  let explained = $state(locationExplained());
+  let locationMode = $state<'intro' | 'skipped' | 'enabled'>(
+    locationExplained() || watch.off === 'unsupported' ? 'enabled' : 'intro'
+  );
+  const locationOff = $derived.by(() => {
+    if (locationMode === 'skipped') return 'skipped';
+    return readiness.fix ? null : watch.off;
+  });
   let now = $state(Date.now());
   let acquireNow = $state(Date.now());
   let dropButton = $state<HTMLButtonElement>();
@@ -295,10 +301,19 @@
   let slowAttempt = $state.raw<DropAttempt | null>(null);
   let dropReplaced = false;
   const busy = $derived(water.pending !== null || water.retrying);
+  let skippedAttempt = $state.raw<DropAttempt | null>(null);
   const savingAttempt = $derived(water.pending?.attempt ?? null);
+  const acquiringAttempt = $derived(
+    water.pending?.phase === 'acquiring' &&
+      water.pending.attempt !== skippedAttempt
+      ? water.pending.attempt
+      : null
+  );
+  const acquiring = $derived(acquiringAttempt !== null);
   const savingShown = $derived(
     water.pending !== null &&
-      (water.pending.waited || slowAttempt === water.pending.attempt)
+      ((water.pending.waited && skippedAttempt !== water.pending.attempt) ||
+        slowAttempt === water.pending.attempt)
   );
 
   const gearSheet = new GearSheetSession({
@@ -333,6 +348,7 @@
         droppingAgain = false;
         return focusDropAfterSave(saved);
       });
+      skipIfOff();
     },
     saveLost: (name) => {
       water.saveLost(name);
@@ -343,11 +359,11 @@
     isSharedDrop: (dropId, tripId) => water.isSharedDrop(dropId, tripId),
     sharedRevOf: (dropId, tripId) => water.sharedRevOf(dropId, tripId)
   });
-  const rowStatus = $derived(explained ? readiness.status : null);
+  const rowStatus = $derived(
+    locationMode === 'intro' ? null : readiness.status
+  );
   const dockStatus = $derived(
-    water.pending?.phase === 'acquiring' && rowStatus?.kind === 'finding'
-      ? null
-      : rowStatus
+    acquiring && rowStatus?.kind === 'finding' ? null : rowStatus
   );
   const gear = $derived(
     water.trip
@@ -361,14 +377,13 @@
       : null
   );
   const panelShown = $derived(
-    tab === 'map' ||
-      (tab === 'gear' && (water.pending?.phase === 'acquiring' || savingShown))
+    tab === 'map' || (tab === 'gear' && (acquiring || savingShown))
   );
   const rowShown = $derived(
     tab === 'map' ||
       water.notice !== null ||
       water.unsaved.length > 0 ||
-      (tab === 'gear' && dockStatus?.kind === 'denied')
+      (tab === 'gear' && locationOff !== null)
   );
   const dockShown = $derived(rowShown || panelShown);
   const sheetDirection = $derived.by(() => {
@@ -430,7 +445,7 @@
   });
 
   $effect(() => {
-    if (water.pending?.phase !== 'acquiring') return;
+    if (!acquiring) return;
     acquireNow = Date.now();
     const timer = setInterval(() => {
       acquireNow = Date.now();
@@ -452,12 +467,11 @@
   });
 
   $effect(() => {
-    if (water.pending?.phase === 'acquiring' || savingShown)
-      dropReplaced = true;
+    if (acquiring || savingShown) dropReplaced = true;
   });
 
   $effect(() => {
-    if (!explained) return;
+    if (locationMode !== 'enabled') return;
     watch.start();
     return () => {
       watch.stop();
@@ -689,16 +703,31 @@
     compass.toggle();
   };
 
-  const allowLocation = () => {
-    rememberLocationExplained();
-    explained = true;
+  const leaveIntro = async (mode: 'enabled' | 'skipped') => {
+    if (mode === 'enabled') rememberLocationExplained();
+    locationMode = mode;
+    if (mode === 'skipped' && !board.configured) drop();
+    await tick();
+    restingFocus()?.focus();
   };
 
+  const retryLocation = () =>
+    watch.retry().then((outcome) => {
+      if (outcome === 'needs-fresh-page' && reloadSafe()) location.reload();
+    });
+
   const focusDropAfterSave = async (saved: boolean) => {
+    skippedAttempt = null;
     if (!saved || !dropReplaced) return;
     dropReplaced = false;
     await tick();
     restingFocus()?.focus();
+  };
+
+  const skipIfOff = () => {
+    if (!locationOff || water.pending?.phase !== 'acquiring') return;
+    skippedAttempt = water.pending.attempt;
+    skippedAttempt.saveWithoutPosition();
   };
 
   const drop = () => {
@@ -708,6 +737,7 @@
     void water
       .drop(selected?.kind ?? kind, selected?.code)
       .then(focusDropAfterSave);
+    skipIfOff();
   };
 
   const restingFocus = () => {
@@ -745,8 +775,7 @@
     };
 
   const sheetReturnFocus = $derived(
-    pastShow !== null ||
-      (droppingAgain && (water.pending?.phase === 'acquiring' || savingShown))
+    pastShow !== null || (droppingAgain && (acquiring || savingShown))
       ? 'none'
       : () =>
           showOnMap === null
@@ -1307,7 +1336,7 @@
     session={gearSheet}
     {now}
     {roster}
-    denied={readiness.status.kind === 'denied'}
+    denied={locationOff !== null}
     returnFocus={sheetReturnFocus}
     notice={water.notice}
   >
@@ -1320,9 +1349,9 @@
         />
       {:else if !target.position}
         <p class="text-sm text-muted-foreground">No position</p>
-      {:else if readiness.status.kind === 'denied'}
+      {:else if watch.denied() || locationMode === 'skipped'}
         <p class="text-sm text-muted-foreground">Location is off</p>
-      {:else if readiness.status.kind === 'finding'}
+      {:else if readiness.status.kind !== 'ready'}
         <p class="text-sm text-muted-foreground">Direction unavailable</p>
       {/if}
     {/snippet}
@@ -1441,17 +1470,16 @@
       <div
         class="row-start-2 mx-auto grid min-h-20 w-full max-w-2xl content-center px-3 py-2 md:pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] compact:min-h-18 compact:py-1 md:compact:pb-[max(0.25rem,env(safe-area-inset-bottom,0px))]"
       >
-        {#if water.pending?.phase === 'acquiring'}
-          {@const { attempt } = water.pending}
+        {#if acquiringAttempt}
           <GettingPosition
-            deadline={attempt.deadline}
+            deadline={acquiringAttempt.deadline}
             now={acquireNow}
-            oncancel={attempt.cancel}
-            onskip={attempt.saveWithoutPosition}
+            oncancel={acquiringAttempt.cancel}
+            onskip={acquiringAttempt.saveWithoutPosition}
           />
         {:else if savingShown}
           <SavingDrop />
-        {:else if tab === 'map' && explained}
+        {:else if tab === 'map' && locationMode !== 'intro'}
           <section aria-label="Drop gear">
             <DropControl
               bind:kind
@@ -1459,7 +1487,7 @@
               attachButton={elementRef<HTMLButtonElement>((element) => {
                 dropButton = element;
               })}
-              denied={readiness.status.kind === 'denied'}
+              denied={locationOff !== null}
               busy={water.placementBlocked(board.selected?.code)}
               pending={water.pending !== null}
               attachPrepare={elementRef<HTMLButtonElement>((element) => {
@@ -1476,7 +1504,16 @@
             />
           </section>
         {:else if tab === 'map'}
-          <LocationIntro onallow={allowLocation} />
+          <LocationIntro
+            dropKind={board.configured ? null : kind}
+            busy={busy || water.load !== 'ready'}
+            onallow={() => {
+              void leaveIntro('enabled');
+            }}
+            onskip={() => {
+              void leaveIntro('skipped');
+            }}
+          />
         {/if}
       </div>
     {/if}
@@ -1516,9 +1553,19 @@
             onclear={clearMapSelection}
             compass={$compass}
             onopen={opensFrom('map')}
+            off={locationOff}
             onsteps={(opener: HTMLElement) => {
               stepsOpener = opener;
               stepsOpen = true;
+            }}
+            onretry={async () => {
+              if (locationMode === 'skipped') {
+                await leaveIntro('enabled');
+                return;
+              }
+              void retryLocation();
+              await tick();
+              restingFocus()?.focus();
             }}
           />
         {/if}
@@ -1609,9 +1656,7 @@
   }}
   onretry={() => {
     stepsOpen = false;
-    void watch.retry().then((outcome) => {
-      if (outcome === 'needs-fresh-page' && reloadSafe()) location.reload();
-    });
+    void retryLocation();
   }}
   returnFocus={() => (stepsOpener?.isConnected ? stepsOpener : restingFocus())}
 />
