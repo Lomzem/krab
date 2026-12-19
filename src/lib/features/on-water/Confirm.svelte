@@ -14,6 +14,7 @@
 
   let {
     open,
+    container,
     title,
     keep,
     go,
@@ -26,6 +27,7 @@
     children
   }: {
     open: boolean;
+    container?: HTMLElement;
     title: string;
     keep: string;
     go: string;
@@ -82,6 +84,7 @@
 
 <AlertDialog
   {open}
+  {container}
   onOpenChange={(next, details) => {
     if (next) return;
     details.cancel();
