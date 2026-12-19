@@ -1,18 +1,15 @@
 <script lang="ts">
   import Icon from '#lib/shared/Icon.svelte';
   import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
-  import {
+  import type {
     Map as MapLibre,
     Marker,
-    setWorkerUrl,
-    type GeoJSONSource,
-    type LngLatLike,
-    type StyleSpecification
+    GeoJSONSource,
+    LngLatLike,
+    StyleSpecification
   } from 'maplibre-gl';
-  import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
-  import 'maplibre-gl/dist/maplibre-gl.css';
   import { Effect } from 'effect';
-  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import type { Attachment } from 'svelte/attachments';
   import { SvelteMap } from 'svelte/reactivity';
   import { Button } from '@ui-sdk/svelte/button';
@@ -113,7 +110,10 @@
     active?: boolean;
   } = $props();
 
+  type Renderer = typeof import('./renderer');
+
   let container = $state<HTMLDivElement>();
+  let renderer = $state.raw<Renderer | 'idle' | 'loading'>('idle');
   let map: MapLibre | null = null;
   let ready = $state(false);
   let failed = $state(false);
@@ -651,9 +651,9 @@
   type Placed = { at: LatLon; ids?: readonly string[] };
 
   const marker = (node: HTMLElement, shown: Placed) => {
-    if (!map) return {};
+    if (!map || typeof renderer !== 'object') return {};
     let current = shown;
-    const placed = new Marker({ element: node })
+    const placed = new renderer.Marker({ element: node })
       .setLngLat(lngLat(shown.at))
       .addTo(map);
     const id = node.dataset['place'];
@@ -715,21 +715,43 @@
     onshown();
   };
 
-  onMount(() => {
+  const openMap = () => {
+    if (renderer !== 'idle') return;
+    renderer = 'loading';
+    void import('./renderer').then(
+      (loaded) => {
+        renderer = loaded;
+      },
+      () => {
+        failed = true;
+      }
+    );
+  };
+
+  const changeZoom = (step: 1 | -1) => {
+    if (step > 0 ? zoom >= MAX_ZOOM : zoom <= MIN_ZOOM) return;
+    leaveOverview();
+    if (!map) {
+      zoom += step;
+      openMap();
+    } else if (step > 0) map.zoomIn(zoomOptions());
+    else map.zoomOut(zoomOptions());
+  };
+
+  const mount = (loaded: Renderer) => {
     const host = container;
     if (!host) return;
-    setWorkerUrl(workerUrl);
     const scheme = matchMedia('(prefers-color-scheme: dark)');
     theme = scheme.matches ? 'dark' : 'light';
     const created = Effect.runSync(
       Effect.orElseSucceed(
         Effect.try(
           () =>
-            new MapLibre({
+            new loaded.Map({
               container: host,
               style: noBaseStyle(latest, theme),
               center: camera ? lngLat(camera.center) : [0, 0],
-              zoom: camera?.zoom ?? 2,
+              zoom,
               minZoom: MIN_ZOOM,
               maxZoom: MAX_ZOOM,
               bearing: 0,
@@ -757,6 +779,8 @@
       failed = true;
     };
     map = created;
+    if (host.parentElement?.contains(document.activeElement))
+      created.getCanvas().focus();
     created.touchZoomRotate.disableRotation();
     created.keyboard.disableRotation();
     created.on('webglcontextlost', () => {
@@ -870,6 +894,15 @@
       created.remove();
       map = null;
     };
+  };
+
+  $effect(() => {
+    if (active && (camera || me || places.length > 0)) untrack(openMap);
+  });
+
+  $effect(() => {
+    const loaded = renderer;
+    if (typeof loaded === 'object') return untrack(() => mount(loaded));
   });
 
   $effect(() => {
@@ -974,6 +1007,19 @@
 >
   <div class="absolute inset-0">
     <div bind:this={container} class="size-full"></div>
+    {#if !ready && !failed}
+      <section
+        aria-label="Map view"
+        class="absolute inset-0 grid place-items-center tiny-map:place-items-start tiny-map:p-3"
+      >
+        <Button
+          class="min-h-11 rounded-control border border-input bg-card px-4 text-base font-semibold text-foreground shadow-xs {FOCUS_INSET} {PRESS} active:bg-muted"
+          aria-disabled={renderer !== 'idle'}
+          onclick={openMap}
+          >{renderer === 'idle' ? 'Browse map' : 'Loading map'}</Button
+        >
+      </section>
+    {/if}
   </div>
 
   {#if failed}
@@ -1184,9 +1230,9 @@
           <Button
             class="{ICON_BUTTON} aria-disabled:text-muted-foreground aria-disabled:active:bg-transparent"
             aria-label="Centre on my position"
-            aria-disabled={me?.current ? undefined : 'true'}
+            aria-disabled={ready && me?.current ? undefined : 'true'}
             onclick={() => {
-              if (!me?.current) return;
+              if (!ready || !me?.current) return;
               centreOn(me.at);
               revealDrawn(drawnOf({ at: me.at, box: MY_EXTENT }));
             }}
@@ -1203,9 +1249,7 @@
           aria-label="Zoom in"
           aria-disabled={zoom >= MAX_ZOOM}
           onclick={() => {
-            if (zoom >= MAX_ZOOM) return;
-            leaveOverview();
-            map?.zoomIn(zoomOptions());
+            changeZoom(1);
           }}
         >
           <Icon name="plus" size={20} />
@@ -1215,9 +1259,7 @@
           aria-label="Zoom out"
           aria-disabled={zoom <= MIN_ZOOM}
           onclick={() => {
-            if (zoom <= MIN_ZOOM) return;
-            leaveOverview();
-            map?.zoomOut(zoomOptions());
+            changeZoom(-1);
           }}
         >
           <Icon name="minus" size={20} />

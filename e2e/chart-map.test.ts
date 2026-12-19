@@ -499,6 +499,51 @@ test('a Street style still loading when the map reconnects or the Map tab closes
   await expect(anyOutage(page)).toHaveCount(0);
 });
 
+const isTile = (url: string) => STREET_TILE.test(url);
+
+const emptyMapActions: [string, (page: Page) => Promise<void>][] = [
+  [
+    'I turn on location',
+    async (page) => {
+      await page.getByRole('button', { name: 'Turn on location' }).click();
+      await positionReady(page);
+    }
+  ],
+  [
+    'I press Zoom in',
+    (page) => mapArea(page).getByRole('button', { name: 'Zoom in' }).click()
+  ],
+  [
+    'I choose Browse map',
+    (page) => mapArea(page).getByRole('button', { name: 'Browse map' }).click()
+  ]
+];
+
+for (const [action, act] of emptyMapActions) {
+  test(`a first visit with no gear asks OpenFreeMap for nothing until ${action}`, async ({
+    context,
+    page
+  }) => {
+    const requested: string[] = [];
+    context.on('request', (request) => {
+      if (request.url().startsWith(OPEN_FREE_MAP))
+        requested.push(request.url());
+    });
+    await page.goto('/');
+    await expect(
+      mapArea(page).getByRole('region', { name: 'Map view' })
+    ).toBeVisible();
+    const renderer = mapArea(page).locator('canvas');
+    await expect(renderer).toHaveCount(0);
+    expect(requested).toEqual([]);
+
+    await act(page);
+
+    await expect(renderer).toBeVisible();
+    await expect.poll(() => requested.some(isTile)).toBe(true);
+  });
+}
+
 test('the screen tabs take one Tab stop, arrow keys only move focus between them, and the map stays hidden and loads nothing until Enter or Space opens Map', async ({
   context,
   page

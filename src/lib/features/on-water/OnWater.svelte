@@ -21,7 +21,7 @@
     PositionWatch,
     readiness as watchReadiness
   } from '#lib/features/location/index.js';
-  import { loadChartMap, type Camera } from '#lib/features/map/index.js';
+  import type { Camera } from '#lib/features/map/index.js';
   import {
     activeGear,
     inWaterCount,
@@ -466,9 +466,6 @@
 
   onMount(() => {
     mounted = true;
-    const frame = requestAnimationFrame(() => {
-      void loadChartMap();
-    });
     const prefetch = () => {
       void gearListView.request();
     };
@@ -486,7 +483,6 @@
       destroyed = true;
       mounted = false;
       clearTimeout(fontDeadline);
-      cancelAnimationFrame(frame);
       if (idle !== null) window.cancelIdleCallback(idle);
       clearTimeout(prefetchTimer);
       disconnectShared?.();

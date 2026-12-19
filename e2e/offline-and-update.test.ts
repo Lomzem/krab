@@ -158,6 +158,25 @@ test('after one online load Krab opens offline and shows the stored trip on the 
   await expectStoredPot(offline);
 });
 
+test('a first visit without a position caches the map for its first use offline', async ({
+  context,
+  page,
+  providers
+}) => {
+  const site = openSite(4183);
+  await site.deploy(CURRENT_BUILD);
+  await page.goto(site.origin);
+  await expect(page.getByRole('button', { name: 'Browse map' })).toBeVisible();
+  await workerReady(page);
+
+  providers.cutOff();
+  await goOffline(context, site);
+  const offline = await launch(context, site);
+  await dropPot(offline);
+
+  await expect(offline.getByRole('button', { name: /^Pot 1,/ })).toBeVisible();
+});
+
 test('when a provider mark is unavailable during the first load, Krab still opens offline with the stored trip', async ({
   context,
   page
