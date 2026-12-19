@@ -367,8 +367,11 @@
         </dd>
       </div>
     </dl>
-  {:else if cloud.checking}
+  {:else if cloud.checking || cloud.returningProvider}
     <p role="status">Checking account</p>
+    {#if cloud.returningProvider}
+      <div id="clerk-captcha" class="empty:hidden"></div>
+    {/if}
   {:else}
     <form class="mx-auto grid max-w-md gap-3" onsubmit={submit} novalidate>
       {#if !destination}

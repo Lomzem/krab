@@ -348,7 +348,7 @@ const storage = () => {
 };
 
 const social = (
-  verification: 'verified' | 'transferable' | 'failed',
+  verification: 'verified' | 'transferable' | 'failed' | null,
   existing?: 'active' | 'session_exists'
 ) => {
   vi.stubEnv('PUBLIC_CLERK_PUBLISHABLE_KEY', 'public');
@@ -362,6 +362,7 @@ const social = (
   const load = vi.fn().mockResolvedValue(undefined);
   let callback = '';
   let strategy = '';
+  let lastAuthenticationStrategy: string | null = null;
   const redirect = vi.fn(
     (params: { redirectUrl: string; strategy: string }) => {
       callback = params.redirectUrl;
@@ -369,7 +370,8 @@ const social = (
       return Promise.resolve();
     }
   );
-  const returnToKrab = () => {
+  const returnToKrab = (completedWith: string | null = null) => {
+    lastAuthenticationStrategy = completedWith;
     location.search = new globalThis.URL(callback).search;
   };
   const complete = { status: 'complete', createdSessionId: 'session' };
@@ -404,6 +406,7 @@ const social = (
     user = existing === 'active' ? account : null;
     client = {
       sessions,
+      lastAuthenticationStrategy,
       lastActiveSessionId: null,
       reload,
       removeSessions,
@@ -411,11 +414,14 @@ const social = (
         create: signIn,
         ...(verification === 'verified'
           ? complete
-          : { status: 'needs_identifier' }),
-        firstFactorVerification: { status: verification, strategy },
+          : { status: verification ? 'needs_identifier' : null }),
+        firstFactorVerification: {
+          status: verification,
+          strategy: verification ? strategy : null
+        },
         authenticateWithRedirect: redirect
       },
-      signUp: { create }
+      signUp: { create, status: null }
     };
     session = existing === 'active' ? active : null;
     setActive({ session }: { session: string }) {
@@ -601,7 +607,7 @@ it.each([
     );
     expect(redirect.mock.calls[0]?.[0]).toMatchObject({
       strategy: `oauth_${provider}`,
-      redirectUrlComplete: 'https://krab.example/'
+      redirectUrlComplete: redirect.mock.calls[0]?.[0].redirectUrl
     });
     expect(server.calls).toEqual([]);
     returnToKrab();
@@ -621,10 +627,30 @@ it.each([
   }
 );
 
+it.each(['no session', 'different provider', 'ambiguous sessions'] as const)(
+  'keeps a completed Google return signed out with %s',
+  async (scenario) => {
+    const { launch, sessions, active, returnToKrab } = social(null);
+    expect(await launch().startSocial('google')).toBeNull();
+    if (scenario !== 'no session') sessions.push(active);
+    if (scenario === 'ambiguous sessions')
+      sessions.push({ ...active, id: 'second' });
+    returnToKrab(
+      scenario === 'different provider' ? 'oauth_facebook' : 'oauth_google'
+    );
+    const returned = launch();
+    expect(await returned.finishSocial()).toBe(
+      scenario === 'ambiguous sessions' ? 'session-conflict' : 'failed'
+    );
+    expect(launch().status).toEqual({ kind: 'signed-out' });
+    expect(server.calls).toEqual([]);
+  }
+);
+
 it.each(['google', 'facebook'] as const)(
   'ignores a copied %s return link and leaves a cancelled attempt signed out',
   async (provider) => {
-    const { launch, load, returnToKrab } = social('failed');
+    const { launch, load, returnToKrab, sessions, active } = social('failed');
     location.search = `?${provider}=callback`;
     const pasted = launch();
     expect(pasted.returningProvider).toBeNull();
@@ -632,6 +658,7 @@ it.each(['google', 'facebook'] as const)(
     expect(load).not.toHaveBeenCalled();
     expect(await pasted.startSocial(provider)).toBeNull();
     returnToKrab();
+    sessions.push(active);
     const cancelled = launch();
     expect(cancelled.returningProvider).toBe(provider);
     expect(await cancelled.finishSocial()).toBe('failed');
