@@ -811,8 +811,20 @@
     {@attach fitKeyboard}
     {@attach watchPointerHold}
     {@attach watchScrollAnchor}
-    class="@container mx-auto w-full max-w-2xl px-3 pt-3 pb-8 sm:px-5 sm:pt-6"
+    class="@container mx-auto w-full max-w-2xl px-3 pb-8 sm:px-5 {hasPositions
+      ? ''
+      : 'pt-3 sm:pt-6'}"
   >
+    {#if hasPositions}
+      <div class="north-up flex justify-end" aria-hidden="true">
+        <span
+          class:invisible={!showNorthUp}
+          class="fixed top-[env(safe-area-inset-top,0px)] py-0.5 text-sm font-semibold text-muted-foreground"
+        >
+          North up
+        </span>
+      </div>
+    {/if}
     <header class="flex flex-wrap items-center justify-between gap-2">
       <h1
         bind:this={heading}
@@ -1024,19 +1036,6 @@
           {/if}
         </div>
       {/if}
-      {#if hasPositions}
-        <div
-          aria-hidden="true"
-          class:invisible={!showNorthUp}
-          class="pointer-events-none sticky top-0 z-10 mb-1 ml-auto w-fit rounded-tag bg-background px-2 text-sm font-semibold text-muted-foreground {!nearest &&
-          !liveBoard.configured &&
-          inWaterByDay.length
-            ? '@min-[15rem]:float-right @min-[15rem]:mt-2'
-            : ''}"
-        >
-          North up
-        </div>
-      {/if}
       {#if nearest?.direction}
         <section
           id="nearest-gear"
@@ -1228,3 +1227,9 @@
     {/if}
   </Confirm>
 {/if}
+
+<style>
+  :global(main):has(.north-up) {
+    margin-top: calc(6 * var(--spacing));
+  }
+</style>
