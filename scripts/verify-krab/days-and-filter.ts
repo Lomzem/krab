@@ -233,6 +233,7 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
 
   await closeFilter();
   await collect(day2, 'Pot 2');
+  await collectedList.getByRole('button', { name: 'Collected 2' }).click();
   await expect(collectedList.getByRole('heading', { level: 3 })).toHaveText([
     'Day 1',
     'Day 2'
