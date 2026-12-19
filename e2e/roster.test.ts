@@ -237,7 +237,8 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   await field.tap();
   await page.keyboard.insertText(names.join('\n') + '\n  sIX  ');
   await page.getByRole('button', { name: 'Add 15 pots' }).tap();
-  await expect(sheetOf(page).getByRole('alert')).toContainText('sIX');
+  const sheet = sheetOf(page);
+  await expect(sheet.getByRole('alert')).toContainText('sIX');
   await expect(board).toHaveCount(0);
   await expect(field).toBeFocused();
   const lastLineVisible = (el: Element) => {
@@ -248,7 +249,10 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   };
   await expect.poll(() => field.evaluate(lastLineVisible)).toBe(true);
   await page.keyboard.press('Backspace');
-  await sheetOf(page).getByRole('button', { name: 'Close', exact: true }).tap();
+  await sheet
+    .getByRole('button', { name: 'Close', exact: true })
+    .tap({ scroll: 'none' });
+  await expect(sheet).toBeHidden();
   await page.getByRole('tab', { name: 'Map', exact: true }).tap();
   await gear.tap();
   await page.getByRole('button', { name: 'Resume draft', exact: true }).tap();
@@ -257,7 +261,6 @@ test('adds one list at 320px, selects a duplicate for correction and keeps draft
   const rows = board.getByRole('listitem');
   await expect(rows).toHaveCount(14);
   await expect(rows).toContainText(inNaturalOrder(names));
-  const sheet = sheetOf(page);
   const sevenRow = board.getByRole('button', { name: /^Seven\b/ });
   await sevenRow.tap();
   await expect(sheet.getByRole('heading', { name: 'Seven' })).toBeVisible();
