@@ -1115,7 +1115,7 @@
               aria-labelledby={liveBoard.configured
                 ? `other-in-water-title ${id}`
                 : id}
-              class="mt-4"
+              class="mt-3"
             >
               {#if liveBoard.configured}
                 <h3
