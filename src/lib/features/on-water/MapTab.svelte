@@ -23,6 +23,7 @@
     type PastDropRow,
     type Trip
   } from '#lib/features/trip/index.js';
+  import LazySheet from './LazySheet.svelte';
   import GearMap from './GearMap.svelte';
   import type { SheetOrigin } from './gear-sheet.svelte';
   import { pastPinId, type HereItem, type MapItem } from './gear-here';
@@ -147,12 +148,6 @@
   let filterOpen = $state(false);
   const filterView = lazyView(() => import('./MapFilterSheet.svelte'));
 
-  $effect(() => {
-    if (!filterOpen) return;
-    void filterView.request().then((view) => {
-      if (!view) filterOpen = false;
-    });
-  });
   let filterButton = $state<HTMLButtonElement>();
   const rough = $derived(fix && roughness(fix));
   const headingDeg = $derived(
@@ -462,16 +457,21 @@
   {/snippet}
 </GearMap>
 
-{#if filterView.view}
-  {@const MapFilterSheet = filterView.view}
-  <MapFilterSheet
-    open={filterOpen && filterView.ready}
-    bind:filter
-    {multiDay}
-    hasPast={past.length > 0}
-    onclose={() => {
-      filterOpen = false;
-    }}
-    returnFocus={() => filterButton}
-  />
-{/if}
+<LazySheet
+  source={filterView}
+  title="Map filter"
+  open={filterOpen}
+  onclose={() => {
+    filterOpen = false;
+  }}
+  returnFocus={() => filterButton}
+>
+  {#snippet children(MapFilterSheet, props)}
+    <MapFilterSheet
+      {...props}
+      bind:filter
+      {multiDay}
+      hasPast={past.length > 0}
+    />
+  {/snippet}
+</LazySheet>

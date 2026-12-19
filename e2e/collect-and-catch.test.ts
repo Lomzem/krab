@@ -1031,7 +1031,7 @@ test('on a long trip the nearest shortcut opens the right pot without duplicatin
 
   await gearTab(page).click();
   await expect(nearest).toContainText('Pot 10');
-  await expect(nearest).toContainText('At gear');
+  await expect(nearest).toContainText('Within accuracy');
   const rows = page.getByRole('main').getByRole('listitem');
   await expect(rows).toHaveCount(10);
   await expect(rows.first().getByRole('button')).toHaveAccessibleName(

@@ -16,5 +16,5 @@
     </div>
   </div>
 {:else}
-  <p class="text-base text-muted-foreground">{text}</p>
+  <p role="status" class="text-base text-muted-foreground">{text}</p>
 {/if}

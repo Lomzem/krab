@@ -38,6 +38,7 @@
   import { FOCUS_SHELL, PRESS } from '#lib/shared/control-states.js';
   import Icon from '#lib/shared/Icon.svelte';
   import { lazyView } from '#lib/shared/lazy-view.svelte.js';
+  import LazySheet from './LazySheet.svelte';
   import Confirm from './Confirm.svelte';
   import { crewAlertOf } from './controls';
   import DirectionCue from './DirectionCue.svelte';
@@ -651,33 +652,10 @@
   });
 
   $effect(() => {
-    if (!endOpen) return;
-    void endTripView.request().then((view) => {
-      if (!view) endOpen = false;
-    });
-  });
-
-  $effect(() => {
-    if (!accountOpen) return;
-    void accountView.request().then((view) => {
-      if (!view) accountOpen = false;
-      else if (water.notice?.text === OFFLINE_FAILURE)
-        water.dismiss(water.notice.key);
-    });
-  });
-
-  $effect(() => {
-    if (!crewOpen) return;
-    void crewView.request().then((view) => {
-      if (!view) crewOpen = false;
-    });
-  });
-
-  $effect(() => {
-    if (!joinOpen) return;
-    void joinTripView.request().then((view) => {
-      if (!view) joinOpen = false;
-    });
+    if (!accountOpen || !accountView.ready) return;
+    const notice = water.notice;
+    if (notice?.offer.action === 'none' && notice.text === OFFLINE_FAILURE)
+      water.dismiss(notice.key);
   });
 
   $effect(() => {
@@ -705,21 +683,17 @@
 
   const reload = () => water.reload();
 
-  let switchSeq = 0;
-
   const switchTo = async (next: Tab) => {
     if (next === tab) return;
-    const seq = (switchSeq += 1);
     if (main) scrolls[tab] = main.scrollTop;
-    if (next === 'gear' && !gearListView.view) {
-      await gearListView.request();
-      if (seq !== switchSeq) return;
-    }
     if (next !== 'map') clearMapSelection();
-    if (next === 'gear') gearKept = true;
+    if (next === 'gear') {
+      gearKept = true;
+      void gearListView.request();
+    }
     tab = next;
     await tick();
-    if (main) main.scrollTop = scrolls[next];
+    if (main && tab === next) main.scrollTop = scrolls[next];
   };
 
   const toggleCompass = () => {
@@ -940,8 +914,8 @@
     pastTripId = endedTrip.id;
     await switchTo('trips');
     await pastTripsView.request();
-    await tick();
-    pastTrips?.heading()?.focus();
+    if (tab === 'trips' && document.activeElement === document.body)
+      pastTrips?.heading()?.focus();
   };
 
   const allTrips = $derived(
@@ -1237,8 +1211,10 @@
             ? water.notice.offer.dropId
             : null}
           ongear={() =>
-            void switchTo('gear').then(() => {
-              gearHeading?.focus();
+            void switchTo('gear').then(async () => {
+              await gearListView.request();
+              if (tab === 'gear' && document.activeElement === document.body)
+                gearHeading?.focus();
             })}
           crew={mapCrew}
           active={tab === 'map'}
@@ -1362,6 +1338,13 @@
             await pastTripsView.request();
           }}
         />
+      {:else if tab === 'trips'}
+        <header class="mx-auto w-full max-w-2xl px-4 pt-5 pb-3">
+          <h1 class="text-display font-semibold">Past trips</h1>
+          <p role="status" class="mt-2 text-base text-muted-foreground">
+            Loading past trips
+          </p>
+        </header>
       {/if}
     </TabsPanel>
   </main>
@@ -1412,68 +1395,86 @@
     notice={water.notice}
   />
 
-  {#if endTripView.view}
-    {@const EndTripSheet = endTripView.view}
-    <EndTripSheet
-      uncollected={gear?.inWater ?? []}
-      unsaved={water.unsaved}
-      open={endOpen && endTripView.ready && water.trip !== null}
-      busy={ending}
-      crewCount={shared?.active ? (shared.session?.memberCount ?? 1) : 1}
-      onend={(choice) => void endTrip(choice)}
-      onclose={() => {
-        endOpen = false;
-      }}
-      returnFocus={endReturnFocus}
-      notice={water.notice}
-    />
-  {/if}
+  <LazySheet
+    source={endTripView}
+    title="End trip"
+    open={endOpen && water.trip !== null}
+    onclose={() => {
+      endOpen = false;
+    }}
+    returnFocus={endReturnFocus}
+  >
+    {#snippet children(EndTripSheet, props)}
+      <EndTripSheet
+        {...props}
+        uncollected={gear?.inWater ?? []}
+        unsaved={water.unsaved}
+        busy={ending}
+        crewCount={shared?.active ? (shared.session?.memberCount ?? 1) : 1}
+        onend={(choice: 'keep' | 'discard') => void endTrip(choice)}
+        notice={water.notice}
+      />
+    {/snippet}
+  </LazySheet>
 
-  {#if shared && crewView.view}
-    {@const CrewSheet = crewView.view}
-    <CrewSheet
-      open={crewOpen && crewView.ready && shared.active}
-      {shared}
+  {#if shared}
+    {@const controller = shared}
+    <LazySheet
+      source={crewView}
+      title="Crew"
+      open={crewOpen && controller.active}
       onclose={() => {
         crewOpen = false;
       }}
-      onend={() => {
-        endOpen = true;
-      }}
       returnFocus={crewReturnFocus}
-      notice={water.notice}
-    />
-  {/if}
+    >
+      {#snippet children(CrewSheet, props)}
+        <CrewSheet
+          {...props}
+          shared={controller}
+          onend={() => {
+            endOpen = true;
+          }}
+          notice={water.notice}
+        />
+      {/snippet}
+    </LazySheet>
 
-  {#if shared && joinTripView.view}
-    {@const JoinTripSheet = joinTripView.view}
-    <JoinTripSheet
-      open={joinOpen && joinTripView.ready}
-      {cloud}
-      {shared}
-      hasActiveSolo={!shared.active && water.trip !== null}
-      soloTripId={!shared.active ? (water.trip?.id ?? null) : null}
-      blockedByUnsaved={water.unsaved.length > 0 || busy}
+    <LazySheet
+      source={joinTripView}
+      title="Join trip"
+      open={joinOpen}
       onclose={() => {
         autoOpenedJoin = false;
         joinOpen = false;
       }}
-      onsignin={() => {
-        autoOpenedJoin = false;
-        pendingIntent = 'join';
-        accountOpen = true;
-      }}
-      onjoined={(alreadyMember: boolean) => {
-        autoOpenedJoin = false;
-        joinOpen = false;
-        if (alreadyMember) crewOpen = true;
-      }}
-      onendcurrent={() => {
-        endOpen = true;
-      }}
       returnFocus={joinReturnFocus}
-      notice={water.notice}
-    />
+    >
+      {#snippet children(JoinTripSheet, props)}
+        <JoinTripSheet
+          {...props}
+          {cloud}
+          shared={controller}
+          hasActiveSolo={!controller.active && water.trip !== null}
+          soloTripId={!controller.active ? (water.trip?.id ?? null) : null}
+          blockedByUnsaved={water.unsaved.length > 0 || busy}
+          onsignin={() => {
+            autoOpenedJoin = false;
+            pendingIntent = 'join';
+            accountOpen = true;
+          }}
+          onjoined={(alreadyMember: boolean) => {
+            autoOpenedJoin = false;
+            joinOpen = false;
+            if (alreadyMember) crewOpen = true;
+          }}
+          onendcurrent={() => {
+            endOpen = true;
+          }}
+          notice={water.notice}
+        />
+      {/snippet}
+    </LazySheet>
   {/if}
 
   <Confirm
@@ -1665,26 +1666,31 @@
   </header>
 </Tabs>
 
-{#if accountView.view}
-  {@const AccountSheet = accountView.view}
-  <AccountSheet
-    {offline}
-    open={accountOpen && accountView.ready}
-    {cloud}
-    {shared}
-    onshare={requestShareTrip}
-    onjoin={requestJoinTrip}
-    oncrew={() => {
-      crewOpen = true;
-    }}
-    onclose={() => {
-      accountOpen = false;
-      if (!cloud.verified) pendingIntent = null;
-    }}
-    returnFocus={() =>
-      accountButton?.isConnected ? accountButton : restingFocus()}
-  />
-{/if}
+<LazySheet
+  source={accountView}
+  title="Account"
+  open={accountOpen}
+  onclose={() => {
+    accountOpen = false;
+    if (!cloud.verified) pendingIntent = null;
+  }}
+  returnFocus={() =>
+    accountButton?.isConnected ? accountButton : restingFocus()}
+>
+  {#snippet children(AccountSheet, props)}
+    <AccountSheet
+      {...props}
+      {offline}
+      {cloud}
+      {shared}
+      onshare={requestShareTrip}
+      onjoin={requestJoinTrip}
+      oncrew={() => {
+        crewOpen = true;
+      }}
+    />
+  {/snippet}
+</LazySheet>
 
 <LocationSteps
   open={stepsOpen}

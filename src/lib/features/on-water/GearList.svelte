@@ -1036,8 +1036,8 @@
                   >
                 {/if}
               </span>
-              {#if nearest.direction.atGear}
-                <span>At gear</span>
+              {#if nearest.direction.bearingDeg === null}
+                <Proximity direction={nearest.direction} />
               {:else}
                 <span aria-hidden="true"
                   >{nearest.direction.distance}

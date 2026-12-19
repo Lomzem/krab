@@ -143,6 +143,7 @@ export const sheetFocusAndNarrowGeometry = always(
         () =>
           ui.current.dialogCount === 0 ||
           (ui.current.focusInDialogStack &&
+            ui.current.topDialogHasExit &&
             ui.current.clippedSheetControls.length === 0)
       ).within(1500, 'milliseconds')
     )

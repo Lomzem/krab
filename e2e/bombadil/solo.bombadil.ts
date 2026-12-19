@@ -129,6 +129,43 @@ const isExplicitDraftTransition = (summary: string): boolean =>
   /^Click:-?\d+(?:\.\d+)? ft$/.test(summary) ||
   /drop .* again/i.test(summary);
 
+const mapTarget = (snap: UiSnapshot) =>
+  snap.targets.tabs.find((tab) => tab.label === 'Map');
+
+const dropReady = () =>
+  ui.current.dialogCount === 0 &&
+  ui.current.activeTab === 'Map' &&
+  ui.current.dropAvailable;
+
+export const returnToDrop = always(() =>
+  now(
+    () => ui.current.dialogCount === 0 && ui.current.activeTab !== null
+  ).implies(
+    eventually(() => {
+      const snap = ui.current;
+      if (snap.dialogCount > 0) return true;
+      if (!snap.panelExplained) return false;
+      return snap.activeTab === 'Map'
+        ? snap.dropAvailable || snap.savingDrop
+        : mapTarget(snap) !== undefined;
+    }).within(1500, 'milliseconds')
+  )
+)
+  .and(
+    always(() =>
+      now(
+        () => ui.current.lastActionSummary === 'Click:Discard changes'
+      ).implies(eventually(dropReady).within(3, 'seconds'))
+    )
+  )
+  .and(
+    always(() =>
+      now(() => ui.current.savingDrop).implies(
+        eventually(() => !ui.current.savingDrop).within(5, 'seconds')
+      )
+    )
+  );
+
 const tabContentReady = (snap: UiSnapshot, targetTab: string): boolean =>
   snap.activeTab === targetTab && snap.appUsable;
 
@@ -169,6 +206,7 @@ export const sheetFocusAndNarrowGeometry = always(
         () =>
           ui.current.dialogCount === 0 ||
           (ui.current.focusInDialogStack &&
+            ui.current.topDialogHasExit &&
             ui.current.clippedSheetControls.length === 0)
       ).within(1500, 'milliseconds')
     )
@@ -538,6 +576,9 @@ const screenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
     ];
   }
   if (snap.targets.saveWithoutPosition) {
+    if (snap.targets.cancelPosition) {
+      choices.push([2, clickOf(snap.targets.cancelPosition)]);
+    }
     choices.push([6, clickOf(snap.targets.saveWithoutPosition)]);
     choices.push([4, 'Wait']);
     return choices;
@@ -611,9 +652,20 @@ const screenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
   return choices;
 };
 
+let returningToMap = false;
 export const soloExplorer = actions(() => {
   const snap = ui.current;
   updateProgress(snap);
+  if (snap.lastActionSummary === 'Click:Discard changes') returningToMap = true;
+  if (returningToMap) {
+    if (dropReady()) returningToMap = false;
+    else {
+      const map = mapTarget(snap);
+      return weighted([
+        [1, map && snap.activeTab !== 'Map' ? clickOf(map) : 'Wait']
+      ]).generate();
+    }
+  }
   if (snap.dialogAnimating) return weighted([[1, 'Wait']]).generate();
   if (snap.topDialogRole === 'alertdialog') {
     return weighted(confirmActions(snap)).generate();
