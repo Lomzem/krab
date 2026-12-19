@@ -1,7 +1,9 @@
 import type { Page } from '@playwright/test';
 import {
   expect,
+  holdStorage,
   positionReady,
+  releaseStorage,
   storedDrops,
   test,
   toastOf,
@@ -156,6 +158,8 @@ test('a double tap while storage is still opening makes one drop attempt, and it
   await page.getByRole('button', { name: 'Cancel' }).click();
   await expect(toastOf(page)).toContainText('Drop cancelled');
   await releaseFirstOpen(page);
+  await expect(page.getByRole('button', { name: 'Drop pot' })).toBeEnabled();
+  expect(await storedDrops(page)).toBe(0);
 
   await deliverFix(page, MADE_UP_SEA);
   await positionReady(page);
@@ -311,4 +315,27 @@ test('a failed End trip write keeps the unsaved drop and its setup available for
   );
   await expect(setup.getByLabel('Depth')).toHaveValue('70');
   expect(await storedDrops(page)).toBe(2);
+});
+
+test('a stalled write asks the user to keep Krab open and finishes exactly once when storage resumes', async ({
+  page
+}) => {
+  await startWithLocation(page);
+  const drop = page.getByRole('button', { name: 'Drop pot' });
+  await holdStorage(page);
+  await drop.click();
+  await page.clock.fastForward(1000);
+  await expect(
+    page.getByRole('heading', { name: 'Saving drop' })
+  ).toBeVisible();
+  await page.clock.fastForward(10_000);
+  await expect(page.getByText(/keep Krab open/i)).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: /Cancel|Retry|Drop pot/ })
+  ).toHaveCount(0);
+  await expect(toastOf(page)).toBeHidden();
+  await releaseStorage(page);
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await expect(drop).toBeEnabled();
+  expect(await storedDrops(page)).toBe(1);
 });
