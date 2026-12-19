@@ -78,6 +78,7 @@
     return PROBLEMS[problem];
   });
 
+  let titleElement = $state<HTMLSpanElement>();
   let editingFocus: Element | null = null;
 
   const askShown = () => {
@@ -252,7 +253,9 @@
   {/snippet}
 
   {#snippet title()}
-    <span class="min-w-0 [overflow-wrap:anywhere]">{heading.name}</span>
+    <span bind:this={titleElement} class="min-w-0 [overflow-wrap:anywhere]"
+      >{heading.name}</span
+    >
     <span class="grid shrink-0 text-sm font-medium text-muted-foreground">
       <span
         class="invisible col-start-1 row-start-1 before:content-['Saving']"
@@ -307,6 +310,7 @@
 
   <Confirm
     open={shown !== null && !discarding}
+    sheetAnchor={titleElement}
     title={shown?.text ?? ''}
     keep={shown?.keep ?? ''}
     go={shown?.go ?? ''}

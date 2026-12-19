@@ -230,7 +230,10 @@ test('when Settings already allow location, a denied Try again keeps the page wh
   expect(loads).toBe(0);
 
   await page.keyboard.press('Escape');
-  await sheet.getByRole('button', { name: 'Discard changes' }).click();
+  await page
+    .getByRole('alertdialog', { name: 'Unsaved changes' })
+    .getByRole('button', { name: 'Discard changes' })
+    .click();
   await expect(sheet).toBeHidden();
   await guidance.getByRole('button', { name: 'Show steps' }).click();
   const reloaded = page.waitForEvent('load');

@@ -14,7 +14,10 @@ import {
   toastOf,
   withoutTabUpdates
 } from './fixtures';
-import { expectAccessibleInBothThemes } from './accessibility';
+import {
+  expectAccessibleInBothThemes,
+  expectOnlyConfirmation
+} from './accessibility';
 import { failStorage, injectStorageFaults } from './storage-faults';
 
 const gearTab = (page: Page) =>
@@ -323,6 +326,7 @@ test('Undo collect on gear with a saved catch asks first and Keep catch keeps it
 
   await undoCollect.click();
   await expect(keepCatch).toBeFocused();
+  await expectOnlyConfirmation(page, 'Clears the catch');
   await expectAccessibleInBothThemes(page);
   await keepCatch.click();
   await expect(loss).toBeHidden();
