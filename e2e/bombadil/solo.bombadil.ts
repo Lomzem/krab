@@ -613,11 +613,12 @@ const screenActions = (snap: UiSnapshot): [number, ActionTemplate][] => {
           : 5;
       choices.push([openWeight, clickOf(firstInWater)]);
     }
-    const firstCollected = snap.targets.collectedRows.at(0) ?? null;
-    if (firstCollected) {
+    const collectedTarget =
+      snap.targets.revealCollected ?? snap.targets.collectedRows.at(0);
+    if (collectedTarget) {
       const colWeight =
         progress.collected && !progress.validCatchSaved ? 16 : 4;
-      choices.push([colWeight, clickOf(firstCollected)]);
+      choices.push([colWeight, clickOf(collectedTarget)]);
     }
     if (snap.targets.endTrip) {
       const readyToEnd =

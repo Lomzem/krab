@@ -40,6 +40,7 @@
 
   let {
     gear,
+    tripId,
     board,
     compass,
     onopen,
@@ -69,6 +70,7 @@
     heading = $bindable()
   }: {
     gear: ActiveGear | null;
+    tripId: string | null;
     board: GearBoard;
     compass: CompassState;
     onopen: (dropId: string, opener: HTMLElement) => void;
@@ -348,7 +350,7 @@
   });
 
   $effect(() => {
-    const uiKey = `${filter}|${search ?? ''}|${String(adding)}|${String(collectedExpanded)}`;
+    const uiKey = `${filter}|${search ?? ''}|${String(adding)}|${String(collectedExpanded)}|${String(collectedCut)}`;
     if (!uiKey) return;
     untrack(() => {
       scrollAnchor = panel ? captureScrollAnchor(panel) : null;
@@ -406,11 +408,11 @@
       count: liveGear?.inWater.length ?? 0
     }
   ] as const);
-  const matches = (name: string, label = '') => {
-    if (!search) return true;
-    const key = gearCodeKey(search);
-    return gearCodeKey(name).includes(key) || gearCodeKey(label).includes(key);
-  };
+  const searchKey = $derived(gearCodeKey(search ?? ''));
+  const matches = (name: string, label = '') =>
+    !searchKey ||
+    gearCodeKey(name).includes(searchKey) ||
+    gearCodeKey(label).includes(searchKey);
   const aboard = $derived(
     filter === 'all'
       ? (liveGear?.aboard
@@ -447,14 +449,26 @@
     northUp && shownInWater((row) => row.direction?.bearingDeg != null)
   );
   const COLLECTED_SHOWN = 20;
-  let collectedExpanded = $state(false);
+  let openHistory = $state<{ tripId: string | null; showAll: boolean } | null>(
+    null
+  );
+  let resultsExpanded = $derived(searchKey !== '');
+  const collectedExpanded = $derived(
+    searchKey ? resultsExpanded : openHistory?.tripId === tripId
+  );
+  const toggleCollected = () => {
+    if (searchKey) resultsExpanded = !resultsExpanded;
+    else openHistory = collectedExpanded ? null : { tripId, showAll: false };
+  };
   const matchingCollected = $derived(
     filter === 'all'
       ? collected.filter((row) => matches(row.name, row.drop.label))
       : []
   );
   const collectedCut = $derived(
-    !collectedExpanded && !search && matchingCollected.length > COLLECTED_SHOWN
+    !searchKey &&
+      !openHistory?.showAll &&
+      matchingCollected.length > COLLECTED_SHOWN
   );
   const shownCollected = $derived(
     collectedCut
@@ -544,7 +558,7 @@
 
   const showMoreCollected = async () => {
     const next = matchingCollected.at(COLLECTED_SHOWN);
-    collectedExpanded = true;
+    openHistory = { tripId, showAll: true };
     await tick();
     if (next)
       document
@@ -866,13 +880,13 @@
       {/if}
     </header>
     {#if sharedActive || canShare || canJoin}
-      <div class="mt-2 flex min-h-11 items-center gap-2">
+      <div class="mt-2 grid auto-cols-fr grid-flow-col gap-2">
         {#if sharedActive}
           <UiButton
             attach={attachCrewButton}
             size="compact"
             variant="outline"
-            class="shrink-0"
+            class="justify-self-start"
             aria-haspopup="dialog"
             aria-label={crewLabel}
             onclick={() => {
@@ -972,11 +986,6 @@
               count={liveGear.inWater.length}
               label="in the water"
               spoken={liveGear.counts.inWater}
-            />
-            <ListTotal
-              count={liveGear.collectedCount}
-              label="collected"
-              spoken={liveGear.counts.collected}
             />
           {/if}
           {#if !sharedActive || isHost}
@@ -1167,39 +1176,55 @@
           </ul>
         </section>
       {/if}
-      {#if shownCollected.length > 0}
-        <section aria-labelledby="collected-title" class="mt-6">
-          <h2 id="collected-title" class={groupClass}>
-            Collected
-            {#if liveBoard.configured}<span
-                class="text-muted-foreground tabular-nums"
-                aria-hidden="true">{collected.length}</span
-              >{/if}
-          </h2>
-          {#each collectedByDay as group (group.day.number)}
-            <section
-              aria-labelledby="collected-title collected-day-{group.day
-                .number}-title"
-              class="mt-4"
-            >
-              <h3
-                id="collected-day-{group.day.number}-title"
-                class="mb-2 text-sm font-semibold text-muted-foreground"
-              >
-                <DayMarker day={group.day} size={16} />
-              </h3>
-              {@render collectedRows(group.rows)}
-            </section>
-          {:else}
-            {@render collectedRows(shownCollected)}
-          {/each}
-          {#if collectedCut}
+      {#if matchingCollected.length > 0}
+        <section aria-labelledby="collected-title" class="mt-3">
+          <h2>
             <UiButton
-              size="compact"
-              class="mt-3 w-full"
-              onclick={() => void showMoreCollected()}>Show more</UiButton
+              id="collected-toggle"
+              class="w-full"
+              aria-expanded={collectedExpanded}
+              aria-controls="collected-rows"
+              onclick={toggleCollected}
             >
-          {/if}
+              <span id="collected-title" class="font-semibold">Collected</span>
+              <span class="mr-auto text-muted-foreground tabular-nums"
+                >{matchingCollected.length}</span
+              >
+              <Icon
+                name="forward"
+                size={18}
+                class={collectedExpanded ? 'rotate-90' : ''}
+              />
+            </UiButton>
+          </h2>
+          <div id="collected-rows" hidden={!collectedExpanded} class="mt-2">
+            {#if collectedExpanded}
+              {#each collectedByDay as group (group.day.number)}
+                <section
+                  aria-labelledby="collected-title collected-day-{group.day
+                    .number}-title"
+                  class="mt-4"
+                >
+                  <h3
+                    id="collected-day-{group.day.number}-title"
+                    class="mb-2 text-sm font-semibold text-muted-foreground"
+                  >
+                    <DayMarker day={group.day} size={16} />
+                  </h3>
+                  {@render collectedRows(group.rows)}
+                </section>
+              {:else}
+                {@render collectedRows(shownCollected)}
+              {/each}
+              {#if collectedCut}
+                <UiButton
+                  size="compact"
+                  class="mt-3 w-full"
+                  onclick={() => void showMoreCollected()}>Show more</UiButton
+                >
+              {/if}
+            {/if}
+          </div>
         </section>
       {/if}
     {/if}

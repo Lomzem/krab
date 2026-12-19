@@ -171,6 +171,7 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
     name: 'Collected',
     exact: true
   });
+  await collectedList.getByRole('button', { name: 'Collected 1' }).click();
   await collectedList.getByRole('button', { name: /Pot 1/ }).click();
   await sheet.getByRole('button', { name: 'Show on map' }).click();
   const collected = pin(/^Pot 1, Day 1, collected/);
@@ -232,6 +233,7 @@ test('an overnight trip groups gear by day and the Map filter narrows only the m
 
   await closeFilter();
   await collect(day2, 'Pot 2');
+  await collectedList.getByRole('button', { name: 'Collected 2' }).click();
   await expect(collectedList.getByRole('heading', { level: 3 })).toHaveText([
     'Day 1',
     'Day 2'

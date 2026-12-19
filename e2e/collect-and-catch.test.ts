@@ -31,6 +31,9 @@ const inWaterRow = (page: Page, name: string) =>
     .filter({ hasText: name })
     .filter({ hasText: 'in the water' });
 
+const collectedToggle = (page: Page) =>
+  page.getByRole('button', { name: /^Collected \d+$/ });
+
 const collectedRow = (page: Page, name: string) =>
   page
     .getByRole('region', { name: 'Collected' })
@@ -42,7 +45,7 @@ const countOf = (
   name: `${'Dungeness' | 'Rock'} ${'kept' | 'released'}`
 ) => page.getByRole('dialog').getByRole('group', { name }).getByRole('status');
 
-test('collecting keeps the sheet open for the catch, which stays a draft until Save and survives reload, and closing the sheet focuses that gear in Collected; Clear catch empties only the draft, and One fewer does nothing at not recorded or 0', async ({
+test('collecting keeps the sheet open for the catch, which stays a draft until Save and survives reload, and closing the sheet focuses Collected or its open row; Clear catch empties only the draft, and One fewer does nothing at not recorded or 0', async ({
   page
 }) => {
   const sheet = page.getByRole('dialog');
@@ -100,7 +103,9 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
     .getByRole('button', { name: 'Discard changes' })
     .click();
   await expect(sheet).toBeHidden();
-  await expect(collectedRow(page, 'Pot 1')).toBeFocused();
+  await expect(collectedToggle(page)).toBeFocused();
+  await expect(collectedRow(page, 'Pot 1')).toBeHidden();
+  await collectedToggle(page).press('Enter');
   await collectedRow(page, 'Pot 1').click();
   await expect(countOf(page, 'Dungeness kept')).toContainText(
     'Dungeness kept: not recorded'
@@ -144,6 +149,8 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
 
   await page.reload();
   await gearTab(page).click();
+  await expect(collectedToggle(page)).toHaveAttribute('aria-expanded', 'false');
+  await collectedToggle(page).click();
   await expect(collectedRow(page, 'Pot 1')).toContainText(
     '2 Dungeness kept, 1 Dungeness released, 3 Rock kept'
   );
@@ -180,6 +187,7 @@ test('collecting keeps the sheet open for the catch, which stays a draft until S
   await expect(sheet).toBeHidden();
   await page.reload();
   await gearTab(page).click();
+  await collectedToggle(page).click();
   await expect(collectedRow(page, 'Pot 1')).toContainText('Catch not recorded');
 
   await collectedRow(page, 'Pot 1').click();
@@ -275,6 +283,7 @@ test('Drop again puts the same gear back with its details, and Undo collect in t
     { collected: false, catch: null }
   ]);
 
+  await collectedToggle(page).click();
   await expect(collectedRow(page, 'Pot 1')).toContainText('1 Dungeness kept');
   await collectedRow(page, 'Pot 1').click();
   await expect(details).toHaveAttribute('aria-expanded', 'false');
@@ -323,6 +332,7 @@ test('Undo collect on gear with a saved catch asks first and Keep catch keeps it
   await sheet.getByRole('button', { name: 'Nothing caught' }).click();
   await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
+  await collectedToggle(page).click();
   await collectedRow(page, 'Pot 1').click();
 
   await undoCollect.click();
@@ -588,6 +598,7 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
   await expect(sheet).toBeHidden();
   await page.reload();
   await gearTab(page).click();
+  await collectedToggle(page).click();
   await expect(collectedRow(page, 'Pot 1')).toContainText(
     '13 Dungeness kept, 3 Dungeness released'
   );
@@ -642,6 +653,7 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
   await expect(sheet).toBeHidden();
   await page.reload();
   await gearTab(page).click();
+  await collectedToggle(page).click();
   await expect(collectedRow(page, 'Pot 1')).toContainText(
     '13 Dungeness kept, 3 Dungeness released'
   );
@@ -714,6 +726,7 @@ test('a whole-number catch refused because another tab put its gear back in the 
   const other = await context.newPage();
   await other.goto('/');
   await gearTab(other).click();
+  await collectedToggle(other).click();
   await collectedRow(other, 'Pot 1').click();
   await other
     .getByRole('dialog')
@@ -742,6 +755,7 @@ test('leaving a fractional or one-sided count names the fix at once without stor
   const reopen = async () => {
     await page.reload();
     await gearTab(page).click();
+    await collectedToggle(page).click();
     await collectedRow(page, 'Pot 1').click();
   };
   await collectPot(page);
@@ -922,6 +936,7 @@ test('Up and Down Arrow in a count step it like One more and One fewer, leaving 
 
   await sheet.getByRole('button', { name: 'Save catch', exact: true }).click();
   await expect(sheet).toBeHidden();
+  await collectedToggle(page).click();
   await expect(collectedRow(page, 'Pot 1')).toContainText(
     '1 Dungeness released'
   );
@@ -965,7 +980,7 @@ test('the open sheet shows what Collect and End trip did, including a failed wri
   await expect(ask.getByRole('button', { name: 'End trip' })).toBeVisible();
 });
 
-test('on a long unnamed trip, Collected stays open with Show more past 20, and Search finds collected and in-water gear by name or label with a one-tap Clear search', async ({
+test('on a long unnamed trip, Collected hides history until tapped, offers Show more past 20, and Search finds collected and in-water gear by name or label with a one-tap Clear search', async ({
   page
 }) => {
   await page.goto('/');
@@ -981,6 +996,12 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
   await page.getByRole('tab', { name: 'Gear', exact: true }).click();
   const collected = page.getByRole('region', { name: 'Collected' });
   const rows = collected.getByRole('listitem');
+  const toggle = collectedToggle(page);
+  await expect(toggle).toHaveAccessibleName('Collected 22');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(rows).toHaveCount(0);
+  await toggle.tap();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(rows).toHaveCount(20);
   await expect(page.getByRole('region', { name: 'Nearest' })).toHaveCount(0);
   await collected.getByRole('button', { name: 'Show more' }).click();
@@ -989,13 +1010,20 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
     collected.getByRole('button', { name: 'Show more' })
   ).toHaveCount(0);
   await expect(rows.nth(20).getByRole('button')).toBeFocused();
+  const sheet = page.getByRole('dialog');
+  await rows.nth(20).getByRole('button').click();
+  await sheet.getByRole('button', { name: 'Details' }).click();
+  await sheet.getByLabel('Label').fill('blue float');
+  await sheet.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(sheet).toBeHidden();
+  await toggle.tap();
+  await expect(rows).toHaveCount(0);
 
   const potButton = (name: string) =>
     page
       .getByRole('main')
       .getByRole('button', { name: new RegExp(`^${name}`) });
   await potButton('Pot 24').click();
-  const sheet = page.getByRole('dialog');
   await sheet.getByLabel('Label').fill('red float');
   await sheet.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(sheet).toBeHidden();
@@ -1005,6 +1033,8 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
   await search.fill('Pot 2');
   await expect(rows).toHaveText([/Pot 22 /, /Pot 21 /, /Pot 20 /, /Pot 2 /]);
   await expect(potButton('Pot 24')).toBeVisible();
+  await search.fill('Blue Float');
+  await expect(rows).toHaveText([/Pot 2 .*blue float/]);
   await search.fill('Red Float');
   await expect(potButton('Pot 24')).toBeVisible();
   await expect(potButton('Pot 23')).toHaveCount(0);
@@ -1020,7 +1050,8 @@ test('on a long unnamed trip, Collected stays open with Show more past 20, and S
   await expect(
     page.getByRole('button', { name: 'Search', exact: true })
   ).toBeFocused();
-  await expect(rows).toHaveCount(22);
+  await expect(rows).toHaveCount(0);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('on a long trip the nearest shortcut opens the right pot without duplicating or reordering the list', async ({

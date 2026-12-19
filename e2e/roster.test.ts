@@ -1,3 +1,4 @@
+import { strict as assert } from 'node:assert';
 import type { Locator, Page } from '@playwright/test';
 import { MADE_UP_SEA } from '../playwright.config';
 import { contrastRatio, expectAccessibleInBothThemes } from './accessibility';
@@ -38,6 +39,32 @@ const addRosterGear = async (page: Page, name: string, kind: 'Pot' | 'Net') => {
     .getByRole('button', { name: `Add ${kind.toLowerCase()}`, exact: true })
     .click();
 };
+
+test('Share trip and Join trip split the width of the Gear list', async ({
+  page
+}) => {
+  test.skip(
+    !process.env.PUBLIC_CONVEX_URL || !process.env.PUBLIC_CLERK_PUBLISHABLE_KEY,
+    'Requires both trip actions'
+  );
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await addRosterGear(page, 'East', 'Pot');
+  const list = await page.getByRole('list', { name: 'My gear' }).boundingBox();
+  const share = await page
+    .getByRole('button', { name: 'Share trip' })
+    .boundingBox();
+  const join = await page
+    .getByRole('button', { name: 'Join trip' })
+    .boundingBox();
+  assert(share && join && list, 'Missing Gear list or trip actions');
+  expect(share.width).toBeCloseTo(join.width, 0);
+  expect(share.height).toBe(join.height);
+  expect(share.y).toBe(join.y);
+  expect(share.x).toBeCloseTo(list.x, 0);
+  expect(join.x + join.width).toBeCloseTo(list.x + list.width, 0);
+});
 
 test('Pot and Net selection stands out in both themes in Next drop and Gear', async ({
   page
@@ -489,9 +516,14 @@ test('configures arbitrary named gear, prepares and renames without a duplicate 
   await expect(items.nth(1)).toContainText('North ring');
   await expect(items.nth(1)).toContainText('Available');
   const collected = page.getByRole('region', { name: 'Collected' });
-  await expect(collected.getByRole('button')).toHaveAccessibleName(
-    'North ring Catch not recorded Squid · 45 ft'
-  );
+  await expect(collected.getByRole('listitem')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Available 1' }).click();
+  await expect(collected).toBeHidden();
+  await page.getByRole('button', { name: 'All 2' }).click();
+  await collected.getByRole('button', { name: 'Collected 1' }).click();
+  await expect(
+    collected.getByRole('listitem').getByRole('button')
+  ).toHaveAccessibleName('North ring Catch not recorded Squid · 45 ft');
 
   await mapTab.click();
   await expect(
@@ -571,6 +603,7 @@ test('two same-minute pot catches stay distinct when a prepared net takes the sa
   const second = collected.getByRole('button', {
     name: 'Red Soak 2 Catch not recorded'
   });
+  await collected.getByRole('button', { name: 'Collected 2' }).click();
   await expect(first.getByText('Soak 1')).toBeVisible();
   await expect(second.getByText('Soak 2')).toBeVisible();
   await first.click();
