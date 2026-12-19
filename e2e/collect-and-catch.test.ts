@@ -594,20 +594,22 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
 
   await collectedRow(page, 'Pot 1').click();
   await expect(kept).toHaveValue('13');
-  for (const [keptText, releasedText, refused, guidance] of [
-    ['13', '', [released], 'Enter Dungeness released too'],
-    ['2.5', '3', [kept], 'Whole number for Dungeness kept'],
-    ['', 'x', [kept, released], 'Whole numbers only']
+  for (const [keptText, releasedText, keptError, releasedError] of [
+    ['13', '', '', 'Enter Dungeness released too'],
+    ['2.5', '3', 'Whole number for Dungeness kept', ''],
+    ['', 'x', 'Enter Dungeness kept too', 'Whole number for Dungeness released']
   ] as const) {
     await kept.fill(keptText);
     await released.fill(releasedText);
     await save.click();
     await expect(sheet).toBeVisible();
-    await expect(refused[0]).toBeFocused();
-    for (const field of [kept, released]) {
-      await expect(field).toHaveAccessibleDescription(guidance);
-      if (refused.includes(field))
-        await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await expect(keptError ? kept : released).toBeFocused();
+    for (const [field, error] of [
+      [kept, keptError],
+      [released, releasedError]
+    ] as const) {
+      await expect(field).toHaveAccessibleDescription(error);
+      if (error) await expect(field).toHaveAttribute('aria-invalid', 'true');
       else await expect(field).not.toHaveAttribute('aria-invalid');
     }
     await expect(kept).toHaveValue(keptText);
@@ -616,8 +618,12 @@ test('Kept and Released take typed whole counts beside the steppers; a blank or 
   }
   const rockReleased = sheet.getByRole('textbox', { name: 'Rock released' });
   await kept.fill('13');
-  await released.fill('3');
   await rockReleased.fill('1.5');
+  await save.click();
+  for (const field of [released, rockReleased])
+    await expect(field).toHaveAccessibleDescription('Whole numbers only');
+  await released.fill('3');
+  await expect(released).toHaveAccessibleDescription('');
   await save.click();
   await expect(sheet).toBeVisible();
   await expect(rockReleased).toBeFocused();
@@ -767,9 +773,14 @@ test('leaving a fractional or one-sided count names the fix at once without stor
     await expect(released).not.toBeFocused();
     await expect(released).toHaveAttribute('aria-invalid', 'true');
     await expect(kept).not.toHaveAttribute('aria-invalid');
-    for (const field of [kept, released]) {
-      await expect(field).toHaveAccessibleDescription(guidance);
-    }
+    await expect(kept).toHaveAccessibleDescription('');
+    await expect(released).toHaveAccessibleDescription(guidance);
+    const message = sheet.getByText(guidance);
+    await expect(message).toBeInViewport({ ratio: 1 });
+    const bottom = await released.evaluate(
+      (input) => input.getBoundingClientRect().bottom
+    );
+    expect((await message.boundingBox())?.y).toBeGreaterThanOrEqual(bottom);
     expect(await catchLayout(page)).toEqual(before);
     await released.fill('3');
     await expect(released).not.toHaveAttribute('aria-invalid');
@@ -849,6 +860,7 @@ test('Up and Down Arrow in a count step it like One more and One fewer, leaving 
   const kept = sheet.getByRole('textbox', { name: 'Dungeness kept' });
   const released = sheet.getByRole('textbox', { name: 'Dungeness released' });
   const nothingCaught = sheet.getByRole('button', { name: 'Nothing caught' });
+  await page.setViewportSize({ width: 320, height: 640 });
   await collectPot(page);
   await sheet.getByRole('button', { name: 'Released', exact: true }).click();
 
@@ -894,9 +906,9 @@ test('Up and Down Arrow in a count step it like One more and One fewer, leaving 
       await stepBy();
       await expect(released).toHaveValue(typed);
       await expect(released).toHaveAttribute('aria-invalid', 'true');
-      await expect(released).toHaveAccessibleDescription(
-        'Whole number for Dungeness released'
-      );
+      const message = 'Whole number for Dungeness released';
+      await expect(released).toHaveAccessibleDescription(message);
+      await expect(sheet.getByText(message)).toBeInViewport({ ratio: 1 });
       await expect(kept).toHaveValue('0');
     }
   }
