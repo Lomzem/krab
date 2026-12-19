@@ -252,7 +252,8 @@ test('Account stays quiet during first install and retries a failed download wit
   await retry.press('Enter');
   await expect(access).toHaveText('Offline ready');
   await expect(access).toBeFocused();
-  await close.click();
+  await close.click({ scroll: 'none' });
+  await expect(account).toBeHidden();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
 
   await goOffline(context, site);
@@ -303,7 +304,10 @@ test('Account checks the controlling worker again even when another cache has a 
   await expect(access).toHaveText("Can't reopen offline");
   await account.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(access).toHaveText('Offline ready');
-  await account.getByRole('button', { name: 'Close' }).click();
+  await account
+    .getByRole('button', { name: 'Close' })
+    .click({ scroll: 'none' });
+  await expect(account).toBeHidden();
   await openAccount(page);
   await expect(account).toBeVisible();
   await expect(access).toHaveCount(0);
