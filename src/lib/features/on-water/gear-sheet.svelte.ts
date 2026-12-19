@@ -506,14 +506,21 @@ export class GearSheetSession {
 
   refreshFromRemote() {
     const live = this.#liveSubject;
-    if (!this.#isShared || !live) return;
-    const typed = this.#draft;
-    this.#frozenSubject = live;
-    this.#frozenRev =
-      this.#commands.sharedRevOf?.(live.drop.id, live.trip.id)?.rev ?? 0;
-    this.#remoteUpdated = false;
+    const draft = this.#draft;
+    if (!this.#isShared || !live || !draft || this.busy) return;
+    const { drop } = draft.subject;
+    const changedCollection =
+      drop.collectedAt !== live.drop.collectedAt &&
+      catchChanged(drop, draft.catchOf(drop));
+    if (this.dirty && (changedCollection || !draft.sharedBase)) {
+      this.leave(() => {
+        this.refreshFromRemote();
+      });
+      return;
+    }
+    this.#refreshFrozen();
     this.#startDraft();
-    if (typed) this.#draft?.keepTypedFields(typed);
+    this.#draft?.keepTypedFields(draft);
   }
 
   returnFocus() {
@@ -590,7 +597,7 @@ export class GearSheetSession {
       () =>
         this.#commands.reassign(subject.drop.id, code, swapId, subject.trip.id),
       (problem) => {
-        if (problem === null) this.#refreshFrozenIfLocal();
+        if (problem === null) this.#refreshFrozen();
         return problem;
       },
       (outcome) => {
@@ -684,7 +691,7 @@ export class GearSheetSession {
       'collect',
       () => this.#commands.collect(subject.drop.id, subject.trip.id),
       () => {
-        this.#refreshFrozenIfLocal();
+        this.#refreshFrozen();
         const expected = this.#draft?.expected;
         const collectedAt = this.#subject?.drop.collectedAt;
         if (
@@ -771,7 +778,7 @@ export class GearSheetSession {
             subject.trip.id
           ),
         () => {
-          this.#refreshFrozenIfLocal();
+          this.#refreshFrozen();
           return null;
         }
       );
@@ -791,7 +798,7 @@ export class GearSheetSession {
     });
   }
 
-  #refreshFrozenIfLocal() {
+  #refreshFrozen() {
     if (!this.#isShared || !this.#liveSubject) return;
     this.#frozenSubject = this.#liveSubject;
     this.#frozenRev =
