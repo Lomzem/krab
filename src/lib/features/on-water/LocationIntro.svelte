@@ -1,7 +1,19 @@
 <script lang="ts">
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
-  let { onallow }: { onallow: () => void } = $props();
+  import type { Kind } from '#lib/features/trip/index.js';
+
+  let {
+    dropKind,
+    busy,
+    onallow,
+    onskip
+  }: {
+    dropKind: Kind | null;
+    busy: boolean;
+    onallow: () => void;
+    onskip: () => void;
+  } = $props();
 </script>
 
 <section
@@ -22,4 +34,14 @@
     class="min-h-16 grow basis-40 rounded-control compact:min-h-14"
     onclick={onallow}>Turn on location</UiButton
   >
+  <UiButton
+    size="compact"
+    class="w-full compact:w-auto compact:grow"
+    disabled={busy}
+    onclick={onskip}
+  >
+    {dropKind
+      ? `Drop ${dropKind} without position`
+      : 'Continue without location'}
+  </UiButton>
 </section>
