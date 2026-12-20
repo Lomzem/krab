@@ -5,6 +5,7 @@
     DrawerClose,
     DrawerContent,
     DrawerTitle,
+    type DrawerDriver,
     type DrawerOpenChangeReason
   } from '@ui-sdk/svelte/drawer';
   import type { DialogOpenChangeDetails } from '@ui-sdk/svelte/dialog';
@@ -24,6 +25,7 @@
     banner,
     onclose,
     closeOnOutsidePress = true,
+    driver = 'auto',
     swipeToClose = true,
     returnFocus,
     notice = null,
@@ -39,6 +41,7 @@
     banner?: Snippet;
     onclose: () => void;
     closeOnOutsidePress?: boolean;
+    driver?: DrawerDriver;
     swipeToClose?: boolean;
     returnFocus: (() => HTMLElement | null | undefined) | 'none';
     notice?: Notice | null;
@@ -101,6 +104,7 @@
 <Drawer
   {open}
   {closeOnOutsidePress}
+  {driver}
   physics={{ response: 0.12 }}
   onOpenChange={changeOpen}
 >

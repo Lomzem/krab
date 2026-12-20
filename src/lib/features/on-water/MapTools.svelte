@@ -147,7 +147,7 @@
     lat.toFixed(4) + '°, ' + lon.toFixed(4) + '°';
 </script>
 
-<Sheet {open} {onclose} {returnFocus}>
+<Sheet {open} {onclose} {returnFocus} driver="pointer">
   {#snippet title()}{page ?? 'Map tools'}{/snippet}
   {#snippet icon()}
     {#if page}
