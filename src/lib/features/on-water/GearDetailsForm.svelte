@@ -14,6 +14,7 @@
     timeInWater,
     type Drop
   } from '#lib/features/trip/index.js';
+  import SoakControls from './SoakControls.svelte';
   import CatchField from './CatchField.svelte';
   import ChangeLabel from './ChangeLabel.svelte';
   import DetailsFields from './DetailsFields.svelte';
@@ -206,6 +207,12 @@
           Restarts the soak
         </p>
       </div>
+      {#key [drop.id, drop.placementId, drop.alarm?.id, drop.correction?.id].join(':')}<SoakControls
+          {session}
+          {drop}
+          {now}
+          {idPrefix}
+        />{/key}
       {#if canShowOnMap}
         <UiButton
           size="compact"

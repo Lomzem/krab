@@ -1,3 +1,18 @@
+export {
+  readBoatTrack,
+  updateBoatTrack,
+  type BoatTrack,
+  type BoatPoint
+} from './boat-track';
+import { adjustSoak, type AdjustSoakOp } from '#lib/shared/soak.js';
+export { distanceFt, metresToFeet } from './geo';
+export {
+  soakTarget,
+  alarmTime,
+  adjustment,
+  type AdjustSoakOp,
+  type SoakChange
+} from '#lib/shared/soak.js';
 import { Effect, Equal, Result, Schema } from 'effect';
 import { availability } from './availability';
 import {
@@ -254,6 +269,7 @@ export {
   activeGear,
   collectedCount,
   coordinatesText,
+  directionTo,
   dayGroups,
   dayOf,
   dropState,
@@ -311,6 +327,13 @@ export type TripBook = {
   sync: TripSync;
   shared: SharedTripStore;
   placeDrop: (target: DropTarget) => DropAttempt;
+  adjustSoak: (
+    tripId: string,
+    op: AdjustSoakOp
+  ) => Effect.Effect<
+    Trip,
+    DropNotFound | DropChanged | SharedSessionActive | StorageFailed
+  >;
   readonly dropOwner: string | null;
   retryDrop: (
     capture: DropCapture
@@ -627,6 +650,29 @@ const bookFor = (deps: TripDeps, storage: TripStorage): TripBook => ({
       },
       isActive
     ),
+  adjustSoak: (tripId, op) =>
+    storage.readModifyWrite<
+      Trip,
+      DropNotFound | DropChanged | SharedSessionActive
+    >((trips, _sync, shared, owner) => {
+      const blocked = sharedActiveError(shared, owner);
+      if (blocked) return Result.fail(blocked);
+      const { dropId } = op;
+      const found = activeDrop(trips, dropId);
+      if (!found || found.trip.id !== tripId)
+        return Result.fail(new DropNotFound({ dropId }));
+      const patch =
+        isInWater(found.drop) &&
+        adjustSoak(found.drop, op, crypto.randomUUID());
+      if (!patch) return Result.fail(new DropChanged({ dropId }));
+      const trip = {
+        ...found.trip,
+        drops: found.trip.drops.map((drop) =>
+          drop.id === dropId ? { ...drop, ...patch } : drop
+        )
+      };
+      return Result.succeed({ put: [trip], remove: [], result: trip });
+    }, isActive),
   saveDrop: (dropId, edit, kind, tripId) =>
     storage.readModifyWrite<Saved, SaveError>(
       (trips, _sync, shared, activeOwner, guest) => {

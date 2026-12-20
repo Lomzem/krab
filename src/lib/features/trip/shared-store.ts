@@ -581,6 +581,7 @@ const isRecoverableWrite = (op: SharedOp): boolean =>
   op.type === 'placeDrop' ||
   op.type === 'editDrop' ||
   op.type === 'changeKind' ||
+  op.type === 'adjustSoak' ||
   op.type === 'moveDrop' ||
   op.type === 'collectDrop' ||
   op.type === 'bringAboard' ||

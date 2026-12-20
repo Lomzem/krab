@@ -1,3 +1,4 @@
+import { adjustSoak, soakFields, type AdjustSoakOp } from '#lib/shared/soak.js';
 import { gearCodeKey } from './gear';
 import { normalizeInviteCode, sanitizeDisplayName } from './shared-projection';
 import {
@@ -1078,6 +1079,38 @@ const applyBringAboard = (
   );
 };
 
+const applyAdjustment = (
+  state: SharedConfirmedState,
+  op: AdjustSoakOp,
+  meta: SharedOpMeta
+): SharedApplyOpOutcome => {
+  const drop = state.drops[op.dropId];
+  if (!drop) return unchanged(state, { opId: meta.opId, kind: 'not-found' });
+  if (drop.deleted)
+    return unchanged(state, {
+      opId: meta.opId,
+      kind: 'deleted',
+      serverDrop: drop
+    });
+  const patch = drop.active && adjustSoak(drop, op, meta.opId);
+  if (!patch) return invalid(state, meta.opId, 'soak-changed');
+  const updated = {
+    ...drop,
+    ...patch,
+    fieldRevs:
+      'correction' in patch
+        ? { ...drop.fieldRevs, placement: meta.rev }
+        : drop.fieldRevs,
+    rev: meta.rev,
+    updatedBy: meta.actorId
+  };
+  return commitChanges(
+    state,
+    meta.opId,
+    { opId: meta.opId, kind: 'ok', rev: meta.rev, dropId: drop.dropId },
+    { dropUpserts: [updated], rev: meta.rev }
+  );
+};
 const applyMoveDrop = (
   state: SharedConfirmedState,
   op: MoveDropOp,
@@ -1118,14 +1151,17 @@ const applyMoveDrop = (
   }
   const priorMove: SharedMove = {
     moveId: op.moveId,
+    ...soakFields(drop),
     placedAt: drop.placedAt,
     position: drop.position,
     noPosition: drop.noPosition,
     bait: drop.bait,
     depthFt: drop.depthFt
   };
+  const { alarm: _alarm, correction: _correction, ...rest } = drop;
   const updated: SharedDropRecord = {
-    ...drop,
+    ...rest,
+    placementId: meta.opId,
     placedAt: Math.max(drop.placedAt, op.at),
     position: op.position,
     noPosition: null,
@@ -1393,6 +1429,9 @@ const applyUndoMove = (
   const remaining = moves.slice(0, -1);
   const {
     moves: _moves,
+    alarm: _alarm,
+    correction: _correction,
+    placementId: _placementId,
     lastMoveId: _lastMoveId,
     lastMoveOpId: _lastMoveOpId,
     lastMoveBy: _lastMoveBy,
@@ -1401,6 +1440,7 @@ const applyUndoMove = (
   } = drop;
   const updated: SharedDropRecord = {
     ...rest,
+    ...soakFields(prior),
     placedAt: prior.placedAt,
     position: prior.position,
     noPosition: prior.noPosition,
@@ -1679,6 +1719,7 @@ export const entityKeysOf = (op: SharedOp): readonly string[] => {
       if (code) keys.push(`code:${gearCodeKey(code)}`);
       return keys;
     }
+    case 'adjustSoak':
     case 'editDrop':
     case 'changeKind':
     case 'collectDrop':
@@ -1722,6 +1763,8 @@ export const applySharedOp = (
   switch (op.type) {
     case 'placeDrop':
       return applyPlaceDrop(state, op, meta);
+    case 'adjustSoak':
+      return applyAdjustment(state, op, meta);
     case 'editDrop':
       return applyEditDrop(state, op, meta);
     case 'changeKind':
@@ -1861,6 +1904,7 @@ export const replaySharedState = (
 };
 
 const stripSharedMove = (move: SharedMove): Placement => ({
+  ...soakFields(move),
   placedAt: move.placedAt,
   ...(move.position !== null
     ? { position: move.position, noPosition: null }
@@ -1883,6 +1927,7 @@ const projectSharedDrop = (drop: SharedDropRecord): Drop => {
       : {})
   };
   const common = {
+    ...soakFields(drop),
     id: drop.dropId,
     gearId: drop.gearId,
     placedAt: drop.placedAt,

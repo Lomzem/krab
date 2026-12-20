@@ -43,7 +43,10 @@ function* rows(trip: Trip) {
         status: status(trip, drop, Boolean(next)),
         latitude: soak.position?.lat,
         longitude: soak.position?.lon,
-        accuracy_m: soak.position?.accuracyM,
+        accuracy_m:
+          soak.correction && !soak.correction.restored
+            ? undefined
+            : soak.position?.accuracyM,
         no_position: soak.noPosition,
         bait,
         depth_ft: depthFt,

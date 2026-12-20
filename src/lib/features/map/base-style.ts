@@ -115,6 +115,7 @@ const layerPaint = (
   theme: Theme
 ): [PaintName, StreetPaint['value']][] => {
   const tones = STREET[theme];
+  if (layer.id === 'saved-land') return [['fill-color', tones.land]];
   if (layer.type === 'background')
     return layer.id === SEA_LAYER ? [] : [['background-color', tones.land]];
   if (layer.type === 'raster')
@@ -185,7 +186,26 @@ const background = (theme: Theme): LayerSpecification => ({
   paint: { 'background-color': SEA[theme] }
 });
 
+export const TRACK_SOURCE = 'krab-track';
 const overlayLayers: LayerSpecification[] = [
+  {
+    id: 'krab-trail',
+    source: TRACK_SOURCE,
+    type: 'line',
+    paint: { 'line-color': STEADY, 'line-width': 3, 'line-dasharray': [2, 1] }
+  },
+  {
+    id: 'krab-launch',
+    source: TRACK_SOURCE,
+    type: 'circle',
+    paint: {
+      'circle-color': ROUGH,
+      'circle-radius': 7,
+      'circle-stroke-color': '#ffffff',
+      'circle-stroke-width': 2
+    }
+  },
+
   {
     id: 'krab-accuracy-fill',
     type: 'fill',
@@ -217,6 +237,7 @@ const withOverlays = (
   version: 8,
   sources: {
     ...sources,
+    [TRACK_SOURCE]: { type: 'geojson', data: trackData([]) },
     [ACCURACY_SOURCE]: { type: 'geojson', data: accuracy }
   },
   layers: [...layers, ...overlayLayers]
@@ -302,7 +323,10 @@ export const baseStyle = (
       : unavailable(accuracy, theme, unreached())
   );
 
-export const isOverlay = (sourceId: string) => sourceId === ACCURACY_SOURCE;
+export const isOverlay = (sourceId: string) =>
+  sourceId === ACCURACY_SOURCE ||
+  sourceId === TRACK_SOURCE ||
+  sourceId === 'coverage';
 
 const BUSY = 429;
 
@@ -315,4 +339,128 @@ export const tileOutage = (error: unknown): Outage | null => {
     (status === BUSY || (status >= 500 && status <= 599))
     ? 'not-answering'
     : null;
+};
+
+export type TrackPoint = { lat: number; lon: number; gap: boolean };
+export const trackData = (points: readonly TrackPoint[]) => {
+  const lines: [number, number][][] = [];
+  for (const point of points) {
+    const line = lines.at(-1);
+    const position: [number, number] = [point.lon, point.lat];
+    if (
+      point.gap ||
+      !line ||
+      Math.abs(line[line.length - 1][0] - point.lon) > 180
+    )
+      lines.push([position]);
+    else line.push(position);
+  }
+  const launch = points.at(0);
+  return {
+    type: 'FeatureCollection' as const,
+    features: launch
+      ? [
+          {
+            type: 'Feature' as const,
+            properties: {},
+            geometry: {
+              type: 'Point' as const,
+              coordinates: [launch.lon, launch.lat]
+            }
+          },
+          ...lines
+            .filter((line) => line.length > 1)
+            .map((coordinates) => ({
+              type: 'Feature' as const,
+              properties: {},
+              geometry: { type: 'LineString' as const, coordinates }
+            }))
+        ]
+      : []
+  };
+};
+
+export const coastStyle = (
+  accuracy: Accuracy,
+  theme: Theme,
+  protocol: string,
+  bounds: [number, number, number, number]
+): BaseStyle => {
+  const [w, s, e, n] = bounds;
+  const polygon = {
+    type: 'Polygon' as const,
+    coordinates: [
+      [
+        [w, s],
+        [e, s],
+        [e, n],
+        [w, n],
+        [w, s]
+      ]
+    ]
+  };
+  return {
+    outage: null,
+    style: withOverlays(
+      {
+        coverage: { type: 'geojson', data: polygon },
+        coast: {
+          type: 'vector',
+          tiles: [protocol + '://{z}/{x}/{y}'],
+          bounds,
+          minzoom: 6,
+          maxzoom: 14
+        }
+      },
+      [
+        background(theme),
+        {
+          id: 'saved-land',
+          source: 'coverage',
+          type: 'fill',
+          paint: { 'fill-color': STREET[theme].land }
+        },
+        ...themedLayers(
+          [
+            {
+              id: 'saved-water',
+              type: 'fill',
+              source: 'coast',
+              'source-layer': 'water'
+            },
+            {
+              id: 'saved-shore',
+              type: 'line',
+              source: 'coast',
+              'source-layer': 'water'
+            },
+            {
+              id: 'saved-river',
+              type: 'line',
+              source: 'coast',
+              'source-layer': 'waterway'
+            },
+            {
+              id: 'saved-road',
+              type: 'line',
+              source: 'coast',
+              'source-layer': 'transportation'
+            }
+          ],
+          theme
+        ),
+        {
+          id: 'saved-edge',
+          type: 'line',
+          source: 'coverage',
+          paint: {
+            'line-color': ROUGH,
+            'line-width': 2,
+            'line-dasharray': [3, 2]
+          }
+        }
+      ],
+      accuracy
+    )
+  };
 };

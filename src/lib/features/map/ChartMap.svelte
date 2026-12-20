@@ -20,10 +20,21 @@
     PopoverTrigger
   } from '@ui-sdk/svelte/popover';
   import type { LatLon } from '#lib/shared/lat-lon.js';
+  import {
+    coastBounds,
+    loadCoast,
+    readCoast,
+    type Coast,
+    type Bounds
+  } from './coast';
   import { accuracyArea } from './accuracy';
   import { clearShift, overlapOf, type Rect } from './clear-shift';
   import {
     ACCURACY_SOURCE,
+    TRACK_SOURCE,
+    trackData,
+    type TrackPoint,
+    coastStyle,
     baseStyle,
     isOverlay,
     noBaseStyle,
@@ -67,6 +78,7 @@
   let {
     camera = $bindable(null),
     places,
+    track = [],
     me,
     locate = true,
     headingDeg = null,
@@ -89,6 +101,7 @@
   }: {
     camera?: Camera | null;
     places: MapPlace[];
+    track?: readonly TrackPoint[];
     me: MyPosition | null;
     locate?: boolean;
     headingDeg?: number | null;
@@ -115,6 +128,53 @@
   let container = $state<HTMLDivElement>();
   let renderer = $state.raw<Renderer | 'idle' | 'loading'>('idle');
   let map: MapLibre | null = null;
+  let coast = $state.raw<Coast | null>(null);
+  let manual: Coast | null = null;
+  let readTile: Awaited<ReturnType<typeof loadCoast>> | null = null;
+  const protocol = 'krab' + crypto.randomUUID().replaceAll('-', '');
+  let inBounds = $state(false);
+  const checkArea = () => {
+    if (!coast || !map) return;
+    const at = map.getCenter().wrap();
+    const [w, s, e, n] = coastBounds(coast.clip);
+    inBounds =
+      map.getZoom() >= 6 &&
+      at.lat >= s &&
+      at.lat <= n &&
+      at.lng >= w &&
+      at.lng <= e;
+  };
+  export const viewport = (): Bounds | null => {
+    const bounds = map?.getBounds();
+    return bounds
+      ? [
+          bounds.getWest(),
+          bounds.getSouth(),
+          bounds.getEast(),
+          bounds.getNorth()
+        ]
+      : null;
+  };
+  const focusArea = (area: Coast) => {
+    const [w, s, e, n] = coastBounds(area.clip);
+    leaveOverview();
+    map?.fitBounds(
+      [
+        [w, s],
+        [e, n]
+      ],
+      { padding: 24, duration: 0 }
+    );
+  };
+  export const showCoast = (area: Coast | null) => {
+    manual = area;
+    if (!map) {
+      if (area) openMap();
+      return;
+    }
+    if (area) focusArea(area);
+    void apply();
+  };
   let ready = $state(false);
   let failed = $state(false);
   let availability = $state<'available' | Outage>('available');
@@ -140,6 +200,7 @@
   let statusNote = $state<HTMLParagraphElement>();
   const statusCover = $derived(status ? statusNote : undefined);
   const noticeText = $derived.by(() => {
+    if (coast) return inBounds ? 'Saved map' : 'Outside saved map';
     if (!online && availability === 'unexplained') return OUTAGE_NOTICE.offline;
     if (availability !== 'available') return OUTAGE_NOTICE[availability];
     return loadingStyle ? 'Loading map' : null;
@@ -328,6 +389,7 @@
     fitCanvas();
     const targets = [
       ...places.map((place) => place.at),
+      ...track,
       ...(me ? [me.at] : [])
     ];
     if (targets.length === 0) return;
@@ -593,8 +655,24 @@
     const loading = new AbortController();
     request = loading;
     loadingStyle = true;
-    const next = await baseStyle(latest, theme, loading.signal);
+    const street =
+      manual || !online ? null : await baseStyle(latest, theme, loading.signal);
+    const area =
+      manual ??
+      (!street || street.outage ? await readCoast().catch(() => null) : null);
+    const data = area ? await loadCoast(area).catch(() => null) : null;
+    const next =
+      area && data
+        ? coastStyle(latest, theme, protocol, coastBounds(area.clip))
+        : (street ?? (await baseStyle(latest, theme, loading.signal)));
     if (!map || current !== generation) return;
+    readTile = data;
+    coast = data ? area : null;
+    if (coast) {
+      availability = 'available';
+      if (manual) focusArea(coast);
+      checkArea();
+    }
     request = null;
     loadingStyle = false;
     const sources = new Set(
@@ -615,6 +693,8 @@
 
   const fallBack = () => {
     startGeneration();
+    coast = null;
+    readTile = null;
     appliedStyle = null;
     map?.setStyle(noBaseStyle(latest, theme), { diff: false });
     availability = 'not-answering';
@@ -773,6 +853,11 @@
       failed = true;
       return;
     }
+    loaded.addProtocol(protocol, ({ url }) =>
+      Promise.resolve({
+        data: readTile?.(url.slice(protocol.length + 3)) ?? new ArrayBuffer(0)
+      })
+    );
     let contextLost = false;
     let restoreWait: ReturnType<typeof setTimeout> | undefined;
     const giveUpOnContext = () => {
@@ -821,6 +906,9 @@
     created.on('style.load', () => {
       awaitingStyle = false;
       paintTheme(created);
+      void created
+        .getSource<GeoJSONSource>(TRACK_SOURCE)
+        ?.setData(trackData(track));
       void created.getSource<GeoJSONSource>(ACCURACY_SOURCE)?.setData(latest);
     });
     created.on('movestart', (event) => {
@@ -840,6 +928,7 @@
       if (overview) void frameSoon();
     });
     created.on('moveend', () => {
+      checkArea();
       if (!active) return;
       cull();
       zoom = created.getZoom();
@@ -864,6 +953,13 @@
     };
     const disconnect = () => {
       online = false;
+      if (!coast)
+        void readCoast().then(
+          (area) => {
+            if (area && !online && map) void apply();
+          },
+          () => undefined
+        );
     };
     const rescheme = () => {
       theme = scheme.matches ? 'dark' : 'light';
@@ -893,13 +989,15 @@
       window.removeEventListener('offline', disconnect);
       scheme.removeEventListener('change', rescheme);
       markers.clear();
+      loaded.removeProtocol(protocol);
       created.remove();
       map = null;
     };
   };
 
   $effect(() => {
-    if (active && (camera || me || places.length > 0)) untrack(openMap);
+    if (active && (camera || me || places.length > 0 || track.length))
+      untrack(openMap);
   });
 
   $effect(() => {
@@ -914,6 +1012,13 @@
   });
 
   $effect(() => {
+    if (ready)
+      void map
+        ?.getSource<GeoJSONSource>(TRACK_SOURCE)
+        ?.setData(trackData(track));
+  });
+
+  $effect(() => {
     latest = accuracy;
     if (ready) {
       void map?.getSource<GeoJSONSource>(ACCURACY_SOURCE)?.setData(latest);
@@ -922,7 +1027,7 @@
 
   $effect(() => {
     const drawn = places;
-    if (!ready || (!me && drawn.length === 0)) return;
+    if (!ready || (!me && drawn.length === 0 && !track.length)) return;
     untrack(() => {
       if (
         framePending ||
@@ -1177,7 +1282,14 @@
         ]}
       >
         <p>{noticeText}</p>
-        {#if canRetry}
+        {#if coast && online}
+          <Button
+            class="-my-1.5 min-h-11 px-2 text-sm font-semibold text-primary-ink underline {FOCUS_INSET}"
+            onclick={() => {
+              showCoast(null);
+            }}>Live map</Button
+          >
+        {:else if canRetry}
           <Button
             class="-my-1.5 -mr-1.5 flex min-h-11 touch-manipulation items-center rounded-control px-2 text-sm font-semibold text-primary-ink underline underline-offset-4 {FOCUS_INSET} {PRESS} active:bg-muted"
             onclick={() => {
@@ -1220,10 +1332,10 @@
       <div class="flex min-w-11 flex-col landscape-map:flex-row">
         <Button
           class="{ICON_BUTTON} aria-disabled:text-muted-foreground aria-disabled:active:bg-transparent"
-          aria-label={fitLabel}
-          aria-disabled={places.length > 0 ? undefined : 'true'}
+          aria-label={track.length ? 'Show full track' : fitLabel}
+          aria-disabled={places.length || track.length ? undefined : 'true'}
           onclick={() => {
-            if (places.length > 0) showAll();
+            if (places.length || track.length) showAll();
           }}
         >
           <Icon name="show-all" />

@@ -274,6 +274,7 @@ it('atomically refuses solo active-trip writes while shared is active, parks sol
       await flip(
         book.undoMove({
           dropId: soloDrop.drop.id,
+          placementId: 'solo-move',
           placedAt: T0,
           moves: 1
         })

@@ -2295,3 +2295,82 @@ it('splits sharedConfigured from accountConfigured and evaluates guestEligible a
   remember('out:tok');
   expect(signedOut.guestEligible).toBe(true);
 });
+
+it('merges a corrected pin and a crew response without inventing another soak', async () => {
+  const original = { position: start.position, noPosition: start.noPosition };
+  const alarm = { minutes: 30, id: 'a', at: T0 };
+  const corrected = withDrop({
+    ...start,
+    position: { lat: 1, lon: -140, accuracyM: 0 },
+    correction: { original, id: 'c', at: T0 + 1, reason: 'Missed mark' },
+    alarm: { ...alarm, snoozedUntil: T0 + 1000 }
+  });
+  const answered = withDrop({
+    ...start,
+    alarm: { ...alarm, acknowledged: true }
+  });
+  const merged = mergeTrips(corrected, answered);
+  expect(mergeTrips(answered, corrected)).toEqual(merged);
+  expect(merged.drops).toEqual([
+    {
+      ...corrected.drops[0],
+      alarm: { ...alarm, snoozedUntil: T0 + 1000, acknowledged: true }
+    }
+  ]);
+  await otherPhone(merged, null);
+  await pushDocument(withDrop({ ...start, notes: 'old client' }), 3);
+  expect(stored('ana').drops[0]).toEqual({
+    ...merged.drops[0],
+    notes: 'old client'
+  });
+});
+
+it('keeps separate soaks when two moves revisit the same pin at the same time', () => {
+  const place = at(48, T0 + 1);
+  const original = at(48, T0);
+  const a = {
+    ...place,
+    placementId: 'z',
+    alarm: { id: 'alarm-a', at: T0 + 2, minutes: 15 }
+  };
+  const b = {
+    ...place,
+    placementId: 'b',
+    alarm: { id: 'alarm-b', at: T0 + 3, minutes: 60 }
+  };
+  const earlier = withDrop({ ...start, ...a, moves: [original] });
+  const later = withDrop({ ...start, ...b, moves: [original, a] });
+  for (const merged of [
+    mergeTrips(earlier, later),
+    mergeTrips(later, earlier),
+    mergeTrips(later, later)
+  ]) {
+    expect(merged.drops[0].alarm).toEqual(b.alarm);
+    expect(merged.drops[0].moves).toHaveLength(2);
+    expect(merged.drops[0].moves?.[1]).toMatchObject(a);
+  }
+});
+
+it.each([undefined, 2, 3])(
+  'keeps both soak targets through a protocol %s edit at the same pin and clock time',
+  async (protocol) => {
+    const pin = at(48, T0);
+    const first = { ...pin, alarm: { id: 'alarm1', at: T0, minutes: 20 } };
+    const current = {
+      ...start,
+      placementId: 'current',
+      alarm: { id: 'alarm2', at: T0, minutes: 90 },
+      moves: [first]
+    };
+    await otherPhone(withDrop(current), null);
+    await pushDocument(
+      withDrop({
+        ...start,
+        notes: 'legacy',
+        ...(protocol !== undefined && { moves: [pin] })
+      }),
+      protocol
+    );
+    expect(stored('ana').drops).toEqual([{ ...current, notes: 'legacy' }]);
+  }
+);

@@ -77,3 +77,69 @@ test('Move here puts gear at a fresh fix with a new drop time, Undo puts it back
   await expect(sheet).toContainText("Couldn't move, location off");
   expect(await storedPlacements(page)).toEqual(dropped);
 });
+
+test('a corrected mark keeps its alarm through a snooze, then acknowledgment clears it', async ({
+  page
+}) => {
+  const sheet = page.getByRole('dialog');
+  const button = (name: string) =>
+    sheet.getByRole('button', { name, exact: true });
+  await holdFixes(page);
+  await letFixAge(page);
+  await page.clock.install({ time: START });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Turn on location' }).click();
+  await page.clock.pauseAt(PAUSED);
+  await deliverFix(page, MADE_UP_SEA, PAUSED);
+  await page.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(page)).toContainText('Pot 1 dropped');
+  await page.getByRole('tab', { name: 'Gear', exact: true }).click();
+  await page
+    .getByRole('main')
+    .getByRole('button', { name: /^Pot 1 .*in the water/i })
+    .click();
+  await button('Soak alarm').click();
+  await button('Enable and test sound').click();
+  await expect(
+    button('Mute alarms').or(sheet.getByText('Sound unavailable'))
+  ).toBeVisible();
+  await button('30 min').click();
+  await expect(sheet).toContainText('30 min · Alarm');
+  await button('Correct position').click();
+  await sheet.getByLabel('Latitude').fill('91');
+  await sheet.getByLabel('Reason').fill('Manual check');
+  await button('Save position').click();
+  await expect(sheet).toContainText('Latitude from -90 to 90');
+  await sheet.getByLabel('Latitude').fill(String(AWAY.latitude));
+  await button('Save position').click();
+  await expect(sheet).toContainText('Manual position · Manual check');
+  expect(await storedPlacements(page)).toEqual([
+    { kind: 'pot', placedAt: PAUSED.getTime(), lat: AWAY.latitude }
+  ]);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  const due = page.getByRole('button', { name: /Soak due.*Pot 1/ });
+  await page.clock.fastForward(30 * 60000 - 1);
+  await expect(due).toHaveCount(0);
+  await page.clock.fastForward(1);
+  await due.click();
+  await button('Snooze 10 min').click();
+  await expect(button('Snooze 10 min')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(due).toHaveCount(0);
+  await page.clock.fastForward(600000);
+  await due.click();
+  await button('Acknowledge').click();
+  await expect(sheet).toContainText('Acknowledged');
+  await button('Correct position').click();
+  await button('Restore original').click();
+  await expect
+    .poll(() => storedPlacements(page))
+    .toEqual([
+      { kind: 'pot', placedAt: PAUSED.getTime(), lat: MADE_UP_SEA.latitude }
+    ]);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(due).toHaveCount(0);
+});

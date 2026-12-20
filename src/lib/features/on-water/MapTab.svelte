@@ -9,7 +9,7 @@
   import { lazyView } from '#lib/shared/lazy-view.svelte.js';
   import { FOCUS_INSET, PRESS } from '#lib/shared/control-states.js';
   import type { CompassState } from '#lib/features/compass/index.js';
-  import type { Camera } from '#lib/features/map/index.js';
+  import type { Camera, Coast } from '#lib/features/map/index.js';
   import {
     compassPoint,
     isInWater,
@@ -23,6 +23,7 @@
     type PastDropRow,
     type Trip
   } from '#lib/features/trip/index.js';
+  import { BoatRecorder } from './boat-recorder.svelte';
   import LazySheet from './LazySheet.svelte';
   import GearMap from './GearMap.svelte';
   import type { SheetOrigin } from './gear-sheet.svelte';
@@ -37,6 +38,9 @@
   let {
     gear,
     tripId = null,
+    startedAt,
+    identity,
+    now,
     past,
     fix,
     lastFix,
@@ -57,6 +61,9 @@
   }: {
     gear: ActiveGear | null;
     tripId?: string | null;
+    startedAt: number | null;
+    identity: string | null;
+    now: number;
     past: readonly Trip[];
     fix: Fix | null;
     lastFix: Fix | null;
@@ -146,6 +153,16 @@
       : 'Compass unavailable';
   });
 
+  let chart = $state<ReturnType<typeof GearMap>>();
+  const onCrew = $derived(crew !== null);
+  const scope = $derived({ tripId, startedAt, identity, shared: onCrew });
+  const boat = new BoatRecorder(
+    () => scope,
+    () => fix
+  );
+  let toolsOpen = $state(false);
+  const toolsView = lazyView(() => import('./MapTools.svelte'));
+  let toolsButton = $state<HTMLButtonElement>();
   let filterOpen = $state(false);
   const filterView = lazyView(() => import('./MapFilterSheet.svelte'));
 
@@ -300,8 +317,7 @@
   ]);
   const allHidden = $derived(hidesPins && mapItems.length === 0);
   const hasFilter = $derived(gear !== null || past.length > 0);
-  const hasControls = $derived(hasFilter || compassShown || crew !== null);
-  const wideControls = $derived(crew !== null && (hasFilter || compassShown));
+  const wideControls = $derived(crew !== null || (hasFilter && compassShown));
   const crewLabel = $derived.by(() => {
     if (!crew) return '';
     const base = `Crew ${String(crew.count)}`;
@@ -330,6 +346,23 @@
 {/snippet}
 
 {#snippet mapControls()}
+  <Button
+    {@attach elementRef<HTMLButtonElement>((element) => {
+      toolsButton = element;
+    })}
+    class="relative {CAPSULE_BUTTON}"
+    aria-label={boat.recording ? 'Map tools, tracking' : 'Map tools'}
+    aria-haspopup="dialog"
+    onclick={() => {
+      toolsOpen = true;
+    }}
+  >
+    <Icon name="map" />
+    {#if boat.recording}<span
+        class="absolute top-1 right-1 size-2 rounded-full bg-action"
+        aria-hidden="true"
+      ></span>{/if}
+  </Button>
   {#if hasFilter}
     <Button
       {@attach elementRef<HTMLButtonElement>((element) => {
@@ -404,6 +437,8 @@
 {/snippet}
 
 <GearMap
+  bind:this={chart}
+  track={boat.track?.points}
   status={motionDenied ? 'Motion access off' : null}
   items={mapItems}
   {itemOf}
@@ -423,7 +458,7 @@
   {onshown}
   keepClear={newest}
   fitLabel={hidesPins ? 'Fit shown gear' : 'Show all gear'}
-  controls={hasControls ? mapControls : undefined}
+  controls={mapControls}
   {wideControls}
   crewShown={crew !== null}
   failure={mapFailed}
@@ -478,6 +513,31 @@
       bind:filter
       {multiDay}
       hasPast={past.length > 0}
+    />
+  {/snippet}
+</LazySheet>
+
+<LazySheet
+  source={toolsView}
+  title="Map tools"
+  open={toolsOpen}
+  onclose={() => {
+    toolsOpen = false;
+  }}
+  returnFocus={() => toolsButton}
+>
+  {#snippet children(MapTools, props)}
+    <MapTools
+      {...props}
+      {boat}
+      {rows}
+      {fix}
+      {now}
+      {startedAt}
+      viewport={() => chart?.viewport() ?? null}
+      oncoast={(area: Coast | null) => {
+        chart?.showCoast(area);
+      }}
     />
   {/snippet}
 </LazySheet>

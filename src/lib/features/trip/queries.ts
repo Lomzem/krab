@@ -175,7 +175,10 @@ export const roughness = (position: Position | null): SpokenText | null =>
 export const timeInWater = (drop: Drop, at: number) =>
   durationText((soakEndedAt(drop) ?? at) - drop.placedAt);
 
-const directionTo = (from: Origin | null, drop: Drop): Direction | null => {
+export const directionTo = (
+  from: Origin | null,
+  drop: Pick<Drop, 'position'>
+): Direction | null => {
   if (!from || !drop.position) return null;
   const feet = distanceFt(from, drop.position);
   const accuracy = metresToFeet(

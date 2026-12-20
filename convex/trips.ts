@@ -1,3 +1,4 @@
+import { validAlarm, validCorrection } from '../src/lib/shared/soak';
 import {
   mutationGeneric,
   queryGeneric,
@@ -109,15 +110,63 @@ const withStoredCodes = (stored: TripDocument, incoming: TripDocument) => {
   });
 };
 
+const preserveSoak = (
+  stored: TripDocument,
+  incoming: TripDocument
+): TripDocument => {
+  const prior = new Map(stored.drops.map((drop) => [drop.id, drop]));
+  return {
+    ...incoming,
+    drops: incoming.drops.map((drop) => {
+      const old = prior.get(drop.id);
+      if (!old) return drop;
+      const placements = [...(old.moves ?? []), old];
+      const keep = <
+        P extends {
+          placedAt: number;
+          placementId?: string;
+          alarm?: unknown;
+          correction?: unknown;
+        }
+      >(
+        item: P,
+        index: number
+      ): P => {
+        const source = item.placementId
+          ? placements.find((p) => p.placementId === item.placementId)
+          : placements.at(index);
+        if (!source || source.placedAt !== item.placedAt) return item;
+        return {
+          ...item,
+          ...(!item.placementId &&
+            source.placementId && { placementId: source.placementId }),
+          ...(!item.alarm && source.alarm && { alarm: source.alarm }),
+          ...(!item.correction &&
+            source.correction && {
+              correction: source.correction,
+              position: source.position,
+              noPosition: source.noPosition
+            })
+        };
+      };
+      return {
+        ...keep(drop, drop.moves?.length ?? 0),
+        ...(drop.moves && { moves: drop.moves.map(keep) })
+      };
+    })
+  };
+};
+
 const compatiblePayload = (
   stored: TripDocument | undefined,
   incoming: TripDocument | null,
   protocol: Infer<typeof protocolVersion>
 ): TripDocument | null => {
-  if (!stored || !incoming || protocol === 3) return incoming;
+  if (!stored || !incoming) return incoming;
+  if (protocol === 3) return preserveSoak(stored, incoming);
   const legacy = protocol === undefined;
   const drops = new Map(stored.drops.map((drop) => [drop.id, drop]));
-  return {
+  return preserveSoak(stored, {
     ...incoming,
     gear: legacy ? withStoredCodes(stored, incoming) : incoming.gear,
     drops: incoming.drops.map((item) => {
@@ -149,10 +198,18 @@ const compatiblePayload = (
       }
       return placed;
     })
-  };
+  });
 };
 
 const validRetrieval = (drop: TripDocument['drops'][number]) => {
+  if (
+    ![drop, ...(drop.moves ?? [])].every(
+      (placement) =>
+        (!placement.alarm || validAlarm(placement.alarm)) &&
+        (!placement.correction || validCorrection(placement.correction))
+    )
+  )
+    return false;
   if (!Number.isFinite(drop.placedAt) || drop.undoneLiftIds?.includes(''))
     return false;
   if (drop.liftedAt === undefined) {

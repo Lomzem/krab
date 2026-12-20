@@ -1,3 +1,10 @@
+import {
+  isSoakAdjustment,
+  validAlarm,
+  validCorrection,
+  type SoakFields,
+  type AdjustSoakOp
+} from '#lib/shared/soak.js';
 import { Result } from 'effect';
 import {
   EDITABLE_FIELDS,
@@ -44,7 +51,7 @@ export type SharedEditableField =
   | 'notes'
   | 'catch';
 
-export type SharedMove = {
+export type SharedMove = SoakFields & {
   readonly moveId: string;
   readonly placedAt: number;
   readonly position: Position | null;
@@ -76,7 +83,7 @@ export type SharedGearRecord = {
   readonly updatedBy: string;
 };
 
-export type SharedDropRecord = {
+export type SharedDropRecord = SoakFields & {
   readonly dropId: string;
   readonly gearId: string;
   readonly placedAt: number;
@@ -262,6 +269,7 @@ export type SharedOp =
   | ReassignDropOp
   | CollectDropOp
   | BringAboardOp
+  | AdjustSoakOp
   | MoveDropOp
   | DeleteDropOp
   | RestoreDropOp
@@ -556,6 +564,9 @@ const isMove = (v: unknown): v is SharedMove =>
   isNum(v.placedAt) &&
   isNullOr(v.position, isPos) &&
   isNoPos(v.noPosition) &&
+  isOpt(v.placementId, isStr) &&
+  isOpt(v.alarm, validAlarm) &&
+  isOpt(v.correction, validCorrection) &&
   isOpt(v.bait, isStr) &&
   (v.depthFt === undefined || isNullOr(v.depthFt, isNum));
 
@@ -589,6 +600,9 @@ const isDrop = (v: unknown): v is SharedDropRecord =>
   isNum(v.placedAt) &&
   isNullOr(v.position, isPos) &&
   isNoPos(v.noPosition) &&
+  isOpt(v.placementId, isStr) &&
+  isOpt(v.alarm, validAlarm) &&
+  isOpt(v.correction, validCorrection) &&
   isStr(v.label) &&
   isStr(v.bait) &&
   isNullOr(v.depthFt, isNum) &&
@@ -649,6 +663,8 @@ const isOp = (v: unknown): v is SharedOp => {
         isNullOr(v.depthFt, isNum) &&
         isStr(v.notes)
       );
+    case 'adjustSoak':
+      return isSoakAdjustment(v);
     case 'editDrop':
       return (
         isStr(v.dropId) &&

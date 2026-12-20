@@ -1,4 +1,9 @@
 import {
+  soakFields,
+  validAlarm,
+  validCorrection
+} from '../src/lib/shared/soak';
+import {
   mutationGeneric,
   queryGeneric,
   type DataModelFromSchemaDefinition,
@@ -789,6 +794,8 @@ const convertInitialMoves = (
     if (!move) continue;
     if (
       !Number.isFinite(move.placedAt) ||
+      (move.alarm !== undefined && !validAlarm(move.alarm)) ||
+      (move.correction !== undefined && !validCorrection(move.correction)) ||
       !isValidLocated(move.position, move.noPosition) ||
       (move.bait !== undefined &&
         move.bait.length > SHARED_LIMITS.maxBaitChars) ||
@@ -798,6 +805,7 @@ const convertInitialMoves = (
     }
     out.push({
       moveId: `${dropId.slice(0, 96)}:m:${String(i)}`,
+      ...soakFields(move),
       placedAt: move.placedAt,
       position: move.position,
       noPosition: move.noPosition,
@@ -917,6 +925,8 @@ const prepareInitialState = (
     const gear = gearPrep.gear.get(item.gearId);
     if (!gear) return null;
     if (
+      (item.alarm !== undefined && !validAlarm(item.alarm)) ||
+      (item.correction !== undefined && !validCorrection(item.correction)) ||
       !isValidLocated(item.position, item.noPosition) ||
       !isValidDepth(item.depthFt) ||
       item.label.length > SHARED_LIMITS.maxLabelChars ||
@@ -943,6 +953,7 @@ const prepareInitialState = (
     drops.push({
       dropId: item.id,
       gearId: item.gearId,
+      ...soakFields(item),
       placedAt: item.placedAt,
       position: item.position,
       noPosition: item.noPosition,
@@ -1063,6 +1074,7 @@ const loadScopedRows = async (
     op.type === 'editDrop' ||
     op.type === 'collectDrop' ||
     op.type === 'bringAboard' ||
+    op.type === 'adjustSoak' ||
     op.type === 'moveDrop' ||
     op.type === 'deleteDrop' ||
     op.type === 'undoDrop' ||
