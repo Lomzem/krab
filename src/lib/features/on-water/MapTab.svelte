@@ -350,7 +350,7 @@
     {@attach elementRef<HTMLButtonElement>((element) => {
       toolsButton = element;
     })}
-    class="relative {CAPSULE_BUTTON}"
+    class="relative {CAPSULE_BUTTON} landscape-map:order-last"
     aria-label={boat.recording ? 'Map tools, tracking' : 'Map tools'}
     aria-haspopup="dialog"
     onclick={() => {

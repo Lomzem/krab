@@ -385,7 +385,6 @@
     }
     closingSelf = true;
     removingBusy = false;
-    identityOpen = false;
     removingDone = true;
     await tick();
     removingDone = false;
