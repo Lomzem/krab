@@ -76,7 +76,6 @@
         onclick={() => (selected = all ? [] : choices)}
       >
         {all ? 'Clear all' : 'Select all'}
-        {choices.length}
       </UiButton>
     </div>
     <CollapsiblePanel class="min-w-0">
