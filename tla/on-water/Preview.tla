@@ -1,8 +1,6 @@
 ----------------------------- MODULE Preview -----------------------------
 EXTENDS Naturals
 
-\* Two valid files from one peer. File 2 is newer and has revision 2.
-\* The receiver starts at revision 1 with NearbyLink.refresh already run.
 Files == {1, 2}
 VARIABLES generation, token, finished, rev, dismissed, received, latest, eligible
 vars == <<generation, token, finished, rev, dismissed, received, latest, eligible>>
@@ -45,8 +43,6 @@ Next ==
     \/ Refresh
     \/ Done
 
-\* Of the files that finished while still selected since the last close
-\* or cloud update, show the newest one the cloud hasn't overtaken.
 PreviewIsolation ==
     received = (IF 2 \in eligible THEN 2 ELSE IF 1 \in eligible THEN 1 ELSE 0)
 =============================================================================

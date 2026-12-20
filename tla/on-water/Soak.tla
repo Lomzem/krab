@@ -4,8 +4,6 @@ EXTENDS Naturals, FiniteSets
 VARIABLES plan, current, prior, active, rev, moveRev, accepted, admissionOK
 vars == <<plan, current, prior, active, rev, moveRev, accepted, admissionOK>>
 
-\* Each set describes requests from a shared snapshot. Replace and restore
-\* both use the first fix. Late uses the snapshot just after move A.
 Alarms == {"ack", "short", "long", "rearm"}
 Fixes == {"fix", "rival", "replace", "restore"}
 Plans == {Alarms \cup {"fix", "move", "collect"},
@@ -28,8 +26,6 @@ Init ==
     /\ accepted = {}
     /\ admissionOK = TRUE
 
-\* Commit order is arbitrary. A rejected request probes a self-loop, so
-\* only successful writes need to consume an operation ID.
 Ready(op) == op \in plan \ accepted
 Moved == "again" \in accepted \/ ("move" \in accepted /\ "undo" \notin accepted)
 
