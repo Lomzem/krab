@@ -88,17 +88,17 @@ test('a subset survives refusal and reload, and Drop consumes only its own prepa
   await board.getByRole('button', { name: /^C1 / }).tap();
   const selectAll = sheet.getByRole('button', { name: 'Select all' });
   await expect(selectAll).toHaveText('Select all');
-  await selectAll.tap();
+  await selectAll.tap({ scroll: 'none' });
   await expect(
     sheet.getByRole('button', { name: 'Save for 4', exact: true })
   ).toBeVisible();
   const clearAll = sheet.getByRole('button', { name: 'Clear all' });
   await expect(clearAll).toHaveText('Clear all');
-  await clearAll.tap();
+  await clearAll.tap({ scroll: 'none' });
   await expect(
     sheet.getByRole('button', { name: 'Save', exact: true })
   ).toBeVisible();
-  await selectAll.tap();
+  await selectAll.tap({ scroll: 'none' });
   await sheet.getByRole('button', { name: 'Also prepare' }).tap();
   const fourth = sheet.getByRole('checkbox', { name: 'C4' });
   await fourth.tap();
