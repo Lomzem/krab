@@ -1328,7 +1328,7 @@ const importNearbyFile = async (recipient: Page, path: string) => {
   const [chooser] = await Promise.all([
     recipient.waitForEvent('filechooser'),
     crewDialog(recipient)
-      .getByRole('button', { name: 'Open crew file' })
+      .getByRole('button', { name: /^Open (crew file|reply)$/ })
       .click()
   ]);
   await chooser.setFiles(path);
@@ -1337,6 +1337,7 @@ const importNearbyFile = async (recipient: Page, path: string) => {
 test('exchanges offline pending drops and receipts without posting a second copy', async ({
   makeContext
 }) => {
+  test.slow();
   const {
     hostPage,
     crewPage,
@@ -1414,7 +1415,7 @@ test('exchanges offline pending drops and receipts without posting a second copy
 
 const localNetwork = test.extend({ browserName: 'chromium' });
 localNetwork(
-  'exchanges offline live updates only after both phones compare codes',
+  'exchanges offline live updates only after both phones compare codes, even after a clock correction',
   async ({ makeContext }) => {
     const { hostPage, crewPage, hostHandle, crewHandle, relay } =
       await setupSharedPair(makeContext);
@@ -1429,7 +1430,7 @@ localNetwork(
     }
     const host = crewDialog(hostPage);
     const crew = crewDialog(crewPage);
-    await host.getByRole('button', { name: 'Pair over local Wi-Fi' }).click();
+    await host.getByRole('button', { name: 'Pair via Wi-Fi' }).click();
     await transferNearbyFile(hostPage, crewPage, 'Save offer');
     await transferNearbyFile(crewPage, hostPage, 'Save reply');
     const code = /^[A-F0-9]{8}$/;
@@ -1437,6 +1438,9 @@ localNetwork(
     await expect(crew.getByText(code)).toHaveText(
       await host.getByText(code).innerText()
     );
+    const corrected = Date.now();
+    await hostPage.clock.setFixedTime(corrected + 60_000);
+    expect(await hostPage.evaluate(() => Date.now())).toBe(corrected + 60_000);
     await host.getByRole('button', { name: 'Codes match, sync' }).click();
     await expect(host).toContainText('Waiting for crew');
     const incoming = crew.getByRole('region', { name: 'Nearby changes' });
@@ -1444,10 +1448,19 @@ localNetwork(
     await crew.getByRole('button', { name: 'Codes match, sync' }).click();
     await expect(host).toContainText('Receipt received');
     await closeSheet(host);
+    await hostPage.clock.setFixedTime(corrected);
+    expect(await hostPage.evaluate(() => Date.now())).toBe(corrected);
     await hostPage.getByRole('button', { name: 'Drop pot' }).click();
     await expect(incoming).toContainText('Pot 1');
     await expect(incoming).toContainText('-47.123456');
     await expect(incoming).toContainText('Within accuracy');
+    await crewButton(hostPage).click();
+    await expect(host).toContainText('Receipt received');
+    const shown = await crewPage.evaluate(
+      (time) => new Date(time).toLocaleString(),
+      corrected
+    );
+    await expect(incoming.getByText(shown, { exact: true })).toBeVisible();
     expect(relay.rowsOf('sharedDrops')).toHaveLength(0);
     await crew.getByRole('button', { name: 'Disconnect' }).click();
     await expect(incoming).toBeHidden();

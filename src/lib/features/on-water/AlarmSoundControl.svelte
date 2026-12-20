@@ -5,31 +5,29 @@
   let { sound, compact = false }: { sound: AlarmSound; compact?: boolean } =
     $props();
   const labels = {
-    on: 'Sound on · Mute',
-    off: 'Sound off · Enable',
-    paused: 'Sound paused · Resume',
-    unavailable: 'Sound unavailable · Retry'
+    on: 'Mute alarms',
+    off: 'Enable sound',
+    paused: 'Resume sound',
+    unavailable: 'Retry sound'
+  };
+  const status = {
+    on: 'Sound on',
+    off: 'Sound off',
+    paused: 'Sound paused',
+    unavailable: 'Sound unavailable'
   };
 </script>
 
 <UiButton
   size="compact"
-  class="[overflow-wrap:anywhere]"
+  class="px-2! [overflow-wrap:anywhere]"
+  aria-label={compact
+    ? status[sound.status] + ' · ' + labels[sound.status]
+    : labels[sound.status]}
   onclick={() => {
     if (sound.status === 'on') sound.disable();
     else void sound.enable();
   }}
 >
-  {#if compact}
-    {labels[sound.status]}
-  {:else if sound.status === 'on'}
-    Mute alarms
-  {:else if sound.status === 'paused'}
-    Sound paused · Resume
-  {:else}
-    Enable and test sound
-  {/if}
+  {compact ? status[sound.status] : labels[sound.status]}
 </UiButton>
-{#if !compact && sound.status === 'unavailable'}
-  <p role="alert" class="text-destructive">Sound unavailable</p>
-{/if}

@@ -1,6 +1,12 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import {
+    Collapsible,
+    CollapsiblePanel,
+    CollapsibleTrigger
+  } from '@ui-sdk/svelte/collapsible';
+  import { FOCUS, PRESS } from '#lib/shared/control-states.js';
+  import {
     coastArea,
     coastBounds,
     coastTiles,
@@ -154,9 +160,26 @@
       miles(distanceFt({ lat: south, lon: west }, { lat: north, lon: west }))
     );
   };
+  const summary =
+    'group flex min-h-12 w-full touch-manipulation items-center gap-2 rounded-control text-left active:bg-muted ' +
+    FOCUS +
+    ' ' +
+    PRESS;
+  const size = (bytes: number) =>
+    bytes < 1000000
+      ? String(Math.ceil(bytes / 1000)) + ' KB'
+      : (bytes / 1000000).toFixed(1) + ' MB';
   const coords = (lat: number, lon: number) =>
     lat.toFixed(4) + '°, ' + lon.toFixed(4) + '°';
 </script>
+
+{#snippet arrow()}
+  <Icon
+    name="forward"
+    size={18}
+    class="shrink-0 text-muted-foreground group-aria-expanded:rotate-90"
+  />
+{/snippet}
 
 <Sheet {open} {onclose} {returnFocus} driver="pointer">
   {#snippet title()}{page ?? 'Map tools'}{/snippet}
@@ -194,21 +217,41 @@
     {/key}
   {:else if page === 'Boat tracking'}
     <div class="grid gap-3">
-      <p class="text-muted-foreground">This device only</p>
-      {#if scope.startedAt === null}<p>Saved with next solo trip</p>{/if}
-      <p>Records while Krab is visible</p>
       {#if launch}
-        <div
-          class="grid gap-1 rounded-panel border border-border p-3 tabular-nums"
+        {@const count = boat.track?.points.length}
+        <Collapsible
+          onOpenChange={() => {
+            removing = false;
+          }}
         >
-          <strong>Launch</strong>
-          <p>{coords(launch.lat, launch.lon)}</p>
-          {#if fix}<p>{miles(distanceFt(fix, launch))} to launch</p>{/if}
-          <p>
-            {boat.track?.points.length}
-            {boat.track?.points.length === 1 ? 'position' : 'positions'}
-          </p>
-        </div>
+          <CollapsibleTrigger type="button" class={summary}>
+            <span class="font-semibold">Launch</span>
+            {#if fix}<span class="tabular-nums"
+                >{miles(distanceFt(fix, launch))}</span
+              >{/if}
+            <span class="ml-auto text-sm text-muted-foreground"
+              >{count} {count === 1 ? 'position' : 'positions'}</span
+            >
+            {@render arrow()}
+          </CollapsibleTrigger>
+          <CollapsiblePanel class="grid gap-2 text-sm text-muted-foreground">
+            <p class="tabular-nums">{coords(launch.lat, launch.lon)}</p>
+            {#if scope.startedAt === null}<p>Saved with next solo trip</p>{/if}
+            {#if !boat.recording && !removing}
+              <UiButton
+                variant="destructive-ghost"
+                disabled={boat.busy}
+                onclick={() => {
+                  removing = true;
+                }}>Delete track</UiButton
+              >
+            {/if}
+          </CollapsiblePanel>
+        </Collapsible>
+      {:else}
+        <p class="text-sm text-muted-foreground">
+          Device only · Keep Krab visible
+        </p>
       {/if}
       {#if boat.issue}<p role="alert">{boat.issue}</p>{/if}
       {#if !stable}<p role="status">Waiting for GPS</p>{/if}
@@ -240,54 +283,10 @@
             boat.start(fix);
           }}>{launch ? 'Resume tracking' : 'Start tracking'}</UiButton
         >
-        {#if launch}<UiButton
-            variant="destructive-ghost"
-            disabled={boat.busy}
-            onclick={() => {
-              removing = true;
-            }}>Delete track</UiButton
-          >{/if}
       {/if}
     </div>
   {:else if page === 'Offline maps'}
     <div class="grid gap-3">
-      <p class="text-muted-foreground">Coastlines and roads without labels</p>
-      {#if saved}
-        {@const bounds = coastBounds(saved.clip)}
-        <div
-          class="grid gap-2 rounded-panel border border-border p-3 tabular-nums"
-        >
-          <strong>Saved area</strong>
-          <p>{width(saved.clip)} · {(saved.bytes / 1000000).toFixed(2)} MB</p>
-          <p>SW {coords(bounds[1], bounds[0])}</p>
-          <p>NE {coords(bounds[3], bounds[2])}</p>
-          <p>{new Date(saved.savedAt).toLocaleDateString()}</p>
-          <UiButton
-            onclick={() => {
-              oncoast(saved);
-              onclose();
-            }}>Show saved map</UiButton
-          >
-          {#if removing}
-            <UiButton variant="destructive" onclick={() => void remove()}
-              >Delete saved map</UiButton
-            >
-            <UiButton
-              onclick={() => {
-                removing = false;
-              }}>Cancel</UiButton
-            >
-          {:else}
-            <UiButton
-              variant="destructive-ghost"
-              disabled={!!transfer}
-              onclick={() => {
-                removing = true;
-              }}>Delete map</UiButton
-            >
-          {/if}
-        </div>
-      {/if}
       {#if issue}<p role="alert">{issue}</p>{/if}
       {#if transfer}
         <p role="status">Downloading {received} tiles</p>
@@ -296,19 +295,91 @@
             transfer?.abort();
           }}>Cancel download</UiButton
         >
-      {:else if area}
-        <p>Current view · {width(area)}</p>
-        <p>{coastTiles(area).length} tiles · max 45 MB</p>
-        <UiButton
-          variant="primary"
-          disabled={!loaded}
-          onclick={() => void download()}
-          >{saved ? 'Replace with current view' : 'Download area'}</UiButton
-        >
       {:else}
-        <p>Zoom in before downloading</p>
+        {#key saved?.savedAt}
+          <Collapsible
+            onOpenChange={() => {
+              removing = false;
+            }}
+          >
+            <CollapsibleTrigger type="button" class={summary}>
+              <span class="font-semibold"
+                >{saved ? 'Saved area' : 'Current view'}</span
+              >
+              <span class="ml-auto text-sm text-muted-foreground tabular-nums">
+                {#if saved}{size(saved.bytes)}{:else if area}{width(area)}{/if}
+              </span>
+              {@render arrow()}
+            </CollapsibleTrigger>
+            <CollapsiblePanel class="grid gap-2 text-sm text-muted-foreground">
+              {#if saved}
+                {@const bounds = coastBounds(saved.clip)}
+                <div class="tabular-nums">
+                  <p>
+                    {width(saved.clip)} · {new Date(
+                      saved.savedAt
+                    ).toLocaleDateString()}
+                  </p>
+                  <p>SW {coords(bounds[1], bounds[0])}</p>
+                  <p>NE {coords(bounds[3], bounds[2])}</p>
+                </div>
+              {/if}
+              <p>Coastlines and roads without labels</p>
+              <p>Device may remove stored maps</p>
+              {#if removing}
+                <UiButton variant="destructive" onclick={() => void remove()}
+                  >Delete saved map</UiButton
+                >
+                <UiButton
+                  onclick={() => {
+                    removing = false;
+                  }}>Cancel</UiButton
+                >
+              {:else}
+                {#if area}
+                  <p>
+                    {saved
+                      ? width(area)
+                      : String(coastTiles(area).length) + ' tiles'} · max 45 MB
+                  </p>
+                  {#if saved}
+                    <UiButton disabled={!loaded} onclick={() => void download()}
+                      >Replace with current view</UiButton
+                    >
+                  {/if}
+                {:else if saved}
+                  <p>Zoom in before downloading</p>
+                {/if}
+                {#if saved}
+                  <UiButton
+                    variant="destructive-ghost"
+                    onclick={() => {
+                      removing = true;
+                    }}>Delete map</UiButton
+                  >
+                {/if}
+              {/if}
+            </CollapsiblePanel>
+          </Collapsible>
+        {/key}
+        {#if saved}
+          <UiButton
+            variant="primary"
+            onclick={() => {
+              oncoast(saved);
+              onclose();
+            }}>Show saved map</UiButton
+          >
+        {:else if area}
+          <UiButton
+            variant="primary"
+            disabled={!loaded}
+            onclick={() => void download()}>Download area</UiButton
+          >
+        {:else}
+          <p>Zoom in before downloading</p>
+        {/if}
       {/if}
-      <p class="text-sm text-muted-foreground">Device may remove stored maps</p>
     </div>
   {/if}
 </Sheet>

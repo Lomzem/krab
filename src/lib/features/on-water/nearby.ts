@@ -21,6 +21,7 @@ const Changes = Schema.Struct({
   ...envelope,
   type: Schema.Literal('changes'),
   id: Schema.NonEmptyString,
+  sequence: Schema.Int,
   receipts: Schema.Array(Schema.NonEmptyString),
   name: Schema.String,
   at: Schema.Int,
@@ -155,6 +156,7 @@ export const readPacket = (
       packet.name.length > 100 ||
       packet.rows.length > 2048 ||
       packet.id.length > 64 ||
+      packet.sequence < 1 ||
       packet.rev < 0 ||
       new Set(packet.rows.map((row) => row.opId)).size !== packet.rows.length ||
       packet.rows.some(

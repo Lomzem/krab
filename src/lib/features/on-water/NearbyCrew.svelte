@@ -55,7 +55,11 @@
     aria-label="Nearby sync"
   >
     <div class="flex items-center justify-between gap-2">
-      <h3 class="font-semibold">Nearby sync</h3>
+      <h3 class="font-semibold">
+        {#if link.phase === 'files'}Trusted crew only{:else if link.phase === 'offer'}Send
+          offer{:else if link.phase === 'answer'}Return reply{:else if link.phase === 'compare'}Compare
+          codes{:else}Nearby sync{/if}
+      </h3>
       <UiButton
         size="compact"
         onclick={() => {
@@ -67,22 +71,11 @@
           files{/if}
       </UiButton>
     </div>
-    {#if link.phase === 'files'}
-      <p class="text-sm">Exchange files with trusted crew</p>
-      <p class="text-sm text-muted-foreground">
-        Includes pending positions and notes
-      </p>
-    {:else if link.phase === 'preparing'}
-      <p role="status">Finding local network</p>
-    {:else if link.phase === 'offer'}
-      <p aria-live="polite">Send offer, then open reply</p>
-    {:else if link.phase === 'answer'}
-      <p aria-live="polite">Return reply to sender</p>
-      <p class="text-sm">Keep both phones nearby</p>
+    {#if link.phase === 'preparing'}
+      <p role="status">Finding network</p>
     {:else if link.phase === 'connecting'}
-      <p role="status">Connecting nearby</p>
+      <p role="status">Connecting</p>
     {:else if link.phase === 'compare'}
-      <p>Compare codes on both phones</p>
       <p class="text-title font-semibold tracking-widest">{link.code}</p>
       <p class="text-sm text-muted-foreground">
         Shares pending positions and notes
@@ -95,10 +88,8 @@
       >
     {:else if link.phase === 'waiting'}
       <p role="status">Waiting for crew</p>
-    {:else}
-      <p role="status" class="font-medium text-primary-ink">
-        Sharing pending changes
-      </p>
+    {:else if link.phase === 'sharing'}
+      <p role="status" class="font-medium text-primary-ink">Sharing changes</p>
     {/if}
     {#if ready}
       <div class="flex flex-wrap gap-2">
@@ -109,28 +100,45 @@
             onclick={() => void send(true)}>Share {fileKind}</UiButton
           >
         {/if}
-        <UiButton size="compact" onclick={() => void send(false)}
+        <UiButton size="compact" class="px-2" onclick={() => void send(false)}
           >Save {fileKind}</UiButton
         >
-        <FileInput
-          value={[]}
-          maxSize={FILE_LIMIT}
-          onReject={() => {
-            link.error = 'File too large';
-          }}
-          onValueChange={(files, details) => {
-            details.cancel();
-            if (files[0]) void link.open(files[0]);
-          }}
-        >
-          <FileInputTrigger
-            class={[
-              'min-h-11 rounded-control bg-secondary px-3 text-base font-medium text-secondary-foreground',
-              FOCUS
-            ]}>Open crew file</FileInputTrigger
+        {#if link.phase !== 'answer'}
+          <FileInput
+            value={[]}
+            maxSize={FILE_LIMIT}
+            onReject={() => {
+              link.error = 'File too large';
+            }}
+            onValueChange={(files, details) => {
+              details.cancel();
+              if (files[0]) void link.open(files[0]);
+            }}
           >
-        </FileInput>
+            <FileInputTrigger
+              class={[
+                'min-h-11 rounded-control bg-secondary px-2 text-base font-medium text-secondary-foreground',
+                FOCUS
+              ]}
+              >{link.phase === 'offer'
+                ? 'Open reply'
+                : 'Open crew file'}</FileInputTrigger
+            >
+          </FileInput>
+        {/if}
       </div>
+    {/if}
+    {#if link.phase === 'files'}
+      {#if typeof RTCPeerConnection !== 'undefined'}
+        <UiButton
+          size="compact"
+          variant="accent-outline"
+          onclick={() => void link.start()}>Pair via Wi-Fi</UiButton
+        >
+      {/if}
+      <p class="text-sm text-muted-foreground">
+        Shares pending positions and notes
+      </p>
     {/if}
     {#if link.error}
       <p role="alert" class="font-medium text-destructive">{link.error}</p>
@@ -147,12 +155,13 @@
         class="grid min-w-0 gap-2 border-t border-border pt-2 [overflow-wrap:anywhere]"
       >
         <h4 class="font-semibold">
-          {packet.name || 'Crew'} · {packet.rows.length} nearby
+          {packet.name || 'Crew'} · {packet.rows.length} pending
         </h4>
         <p class="text-sm text-muted-foreground">
-          {new Date(packet.at).toLocaleString()}
+          Preview · <time datetime={new Date(packet.at).toISOString()}
+            >{new Date(packet.at).toLocaleString()}</time
+          >
         </p>
-        <p class="text-sm">Preview only · awaiting cloud</p>
         {#each packet.rows as row (row.opId)}
           {@const direction = directionTo(fix, row)}
           <div>
@@ -173,23 +182,28 @@
                 {/if}
               </p>
             {/if}
-            <p class="text-sm whitespace-pre-wrap">{row.detail}</p>
+            {#if row.position}
+              <p class="text-sm tabular-nums">
+                {row.position.lat}, {row.position.lon}
+              </p>
+            {/if}
+            {#if row.detail}
+              {#if row.position}
+                <details>
+                  <summary
+                    class="min-h-11 cursor-pointer py-2 text-base font-medium"
+                    >Details</summary
+                  >
+                  <p class="text-sm whitespace-pre-wrap">{row.detail}</p>
+                </details>
+              {:else}
+                <p class="text-sm whitespace-pre-wrap">{row.detail}</p>
+              {/if}
+            {/if}
           </div>
         {/each}
-        {#if link.phase === 'files'}
-          <p class="text-sm text-muted-foreground">
-            Return changes for receipt
-          </p>
-        {/if}
       </section>
     {/each}
-    {#if link.phase === 'files' && typeof RTCPeerConnection !== 'undefined'}
-      <UiButton
-        size="compact"
-        variant="accent-outline"
-        onclick={() => void link.start()}>Pair over local Wi-Fi</UiButton
-      >
-    {/if}
   </section>
 {:else}
   <UiButton

@@ -33,6 +33,7 @@
   } = $props();
 
   const prefix = $props.id();
+  let settingsOpen = $state(false);
   const start = $derived(fix ?? launch);
   const route = $derived({
     start,
@@ -115,26 +116,24 @@
     <div
       class="sticky -top-4 z-10 -mt-4 border-b border-border bg-card pt-4 pb-2 compact:static"
     >
-      <div
-        class="flex flex-wrap items-baseline justify-between gap-x-2 font-semibold"
-      >
-        <h3>{selected.length} of {stops.length} selected</h3>
-        {#if plan}<p>{distance(plan.distance)}</p>{/if}
-      </div>
       <div aria-live="polite">
         {#if plan}
-          <p
-            class="text-control font-semibold {plan.late
+          <div
+            class="flex flex-wrap items-baseline justify-between gap-x-2 font-semibold {plan.late
               ? 'text-destructive'
               : 'text-primary-ink'}"
           >
-            Return {time(plan.returnAt)}
-          </p>
-          {#if route.deadline !== null}
-            <p class={plan.late ? 'font-semibold text-destructive' : ''}>
-              {margin(route.deadline, plan.returnAt)}
-            </p>
-          {/if}
+            <h3 class="text-title">Return {time(plan.returnAt)}</h3>
+            {#if route.deadline !== null}
+              <p>{margin(route.deadline, plan.returnAt)}</p>
+            {/if}
+          </div>
+          <div
+            class="flex flex-wrap justify-between gap-x-2 text-sm text-muted-foreground"
+          >
+            <p>Straight-line estimates</p>
+            <p>{distance(plan.distance)}</p>
+          </div>
         {:else if !selected.length}
           <p>Select a pickup</p>
         {:else if missing}
@@ -144,75 +143,93 @@
         {:else if invalid}
           <p class="text-destructive">Check minutes · {invalid.name}</p>
         {:else}
-          <p class="text-destructive">Check travel settings</p>
+          <p class="text-destructive">Check trip settings</p>
         {/if}
       </div>
+    </div>
+
+    <div class="flex flex-wrap items-center justify-between gap-x-2">
       <p class="text-sm text-muted-foreground">
-        Straight-line estimates · Not for navigation
+        {selected.length} of {stops.length} selected
       </p>
+      <UiButton
+        size="compact"
+        aria-expanded={settingsOpen}
+        onclick={() => {
+          settingsOpen = !settingsOpen;
+        }}
+      >
+        Trip settings
+        <Icon name="forward" size={18} class={[settingsOpen && 'rotate-90']} />
+      </UiButton>
     </div>
+    {#if settingsOpen}
+      <div class="grid grid-cols-2 gap-2 @max-[16rem]:grid-cols-1">
+        <div class={field}>
+          <label for="{prefix}-speed">Speed (knots)</label>
+          <UiInput
+            id="{prefix}-speed"
+            inputmode="decimal"
+            bind:value={draft.speed}
+            aria-invalid={invalidSpeed}
+          />
+          {#if invalidSpeed}<p class="text-destructive">
+              0.1 to 100 knots
+            </p>{/if}
+        </div>
+        <div class={field}>
+          <label for="{prefix}-haul">Pickup (min)</label>
+          <UiInput
+            id="{prefix}-haul"
+            inputmode="decimal"
+            bind:value={draft.hauling}
+            aria-invalid={invalidHaul}
+          />
+          {#if invalidHaul}<p class="text-destructive">0 to 1440 min</p>{/if}
+        </div>
+        <div class="col-span-full {field}">
+          <label for="{prefix}-deadline">Return by</label>
+          <UiInput
+            type="datetime-local"
+            id="{prefix}-deadline"
+            bind:value={draft.returnBy}
+          />
+        </div>
+      </div>
 
-    <div class="grid grid-cols-2 gap-2 @max-[16rem]:grid-cols-1">
-      <div class={field}>
-        <label for="{prefix}-speed">Speed (knots)</label>
-        <UiInput
-          id="{prefix}-speed"
-          inputmode="decimal"
-          bind:value={draft.speed}
-          aria-invalid={invalidSpeed}
-        />
-        {#if invalidSpeed}<p class="text-destructive">0.1 to 100 knots</p>{/if}
-      </div>
-      <div class={field}>
-        <label for="{prefix}-haul">Pickup (min)</label>
-        <UiInput
-          id="{prefix}-haul"
-          inputmode="decimal"
-          bind:value={draft.hauling}
-          aria-invalid={invalidHaul}
-        />
-        {#if invalidHaul}<p class="text-destructive">0 to 1440 min</p>{/if}
-      </div>
-      <div class="col-span-full {field}">
-        <label for="{prefix}-deadline">Return by (optional)</label>
-        <UiInput
-          type="datetime-local"
-          id="{prefix}-deadline"
-          bind:value={draft.returnBy}
-        />
-      </div>
-    </div>
-
-    {#if launch && fix}
-      <fieldset class="grid grid-cols-2 gap-2">
-        <legend class="mb-1 text-sm font-semibold">Return to</legend>
-        <UiButton
-          size="compact"
-          variant={draft.roundTrip ? 'outline' : 'primary'}
-          aria-pressed={!draft.roundTrip}
-          onclick={() => {
-            draft.roundTrip = false;
-          }}>Launch</UiButton
-        >
-        <UiButton
-          size="compact"
-          variant={draft.roundTrip ? 'primary' : 'outline'}
-          aria-pressed={draft.roundTrip}
-          onclick={() => {
-            draft.roundTrip = true;
-          }}>Current position</UiButton
-        >
-      </fieldset>
-    {:else if start}
-      <p class="text-sm">
-        {fix ? 'Round trip from current position' : 'Round trip from launch'}
-      </p>
+      {#if launch && fix}
+        <fieldset class="grid grid-cols-2 gap-2">
+          <legend class="mb-1 text-sm font-semibold">Return to</legend>
+          <UiButton
+            size="compact"
+            variant={draft.roundTrip ? 'outline' : 'primary'}
+            aria-pressed={!draft.roundTrip}
+            onclick={() => {
+              draft.roundTrip = false;
+            }}>Launch</UiButton
+          >
+          <UiButton
+            size="compact"
+            variant={draft.roundTrip ? 'primary' : 'outline'}
+            aria-pressed={draft.roundTrip}
+            onclick={() => {
+              draft.roundTrip = true;
+            }}>Current position</UiButton
+          >
+        </fieldset>
+      {:else if start}
+        <p class="text-sm">
+          {fix ? 'Round trip from current position' : 'Round trip from launch'}
+        </p>
+      {/if}
     {/if}
     {#if plan && suggestion}
       {@const saved = Math.floor((plan.returnAt - suggestion.returnAt) / 60000)}
       <div class="grid gap-1">
         <p class="text-sm" id="{prefix}-estimate">
-          {saved || '<1'} min earlier · {distance(suggestion.distance)}
+          {saved || '<1'} min earlier
+          {#if suggestion.distance > 0}
+            · {distance(suggestion.distance)}{/if}
           {#if route.deadline !== null}
             · <span
               class={suggestion.late ? 'font-semibold text-destructive' : ''}
@@ -295,19 +312,24 @@
                   {#if stop.invalidExtra || stop.invalidSoak}<span
                       class="text-destructive">Check minutes</span
                     >
-                  {:else if stop.target !== null || stop.edit.soak}<span
+                  {:else if stop.target !== null || stop.edit.soak || leg?.wait}<span
                       >Ready {time(stop.readyAt)}</span
                     >{/if}
                   {#if stop.extra > 0 && !stop.invalidExtra}<span
                       >Extra travel {stop.extra} min</span
                     >{/if}
                   {#if leg}
-                    <span>{distance(leg.nm)} · Pick up {time(leg.at)}</span>
-                    {#if leg.wait > 0}<span
-                        >Wait {Math.ceil(leg.wait / 60000)} min</span
-                      >{/if}
+                    <span>
+                      {#if leg.wait > 0}
+                        Wait {Math.ceil(leg.wait / 60000)} min
+                      {:else}
+                        Pick up {time(leg.at)}
+                      {/if}
+                      {#if leg.nm > 0}
+                        · {distance(leg.nm)}{/if}
+                    </span>
                     {#if leg.late}<span class="font-semibold text-destructive"
-                        >Too late to return</span
+                        >Late return</span
                       >{/if}
                   {/if}
                 {:else}<span>Skipped</span>{/if}
@@ -410,6 +432,10 @@
         </li>
       {/each}
     </ol>
-    {#if plan}<p>Return leg · {distance(plan.home)}</p>{/if}
+    {#if plan && plan.home > 0}
+      <p class="text-sm text-muted-foreground">
+        Return leg · {distance(plan.home)}
+      </p>
+    {/if}
   </div>
 {/if}

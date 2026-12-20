@@ -14,6 +14,7 @@
   }: { session: GearSheetSession; drop: Drop; now: number; idPrefix: string } =
     $props();
   let panel = $state<'alarm' | 'correction' | null>(null);
+  let custom = $state(false);
   let minutes = $state('');
   let lat = $state('');
   let lon = $state('');
@@ -41,6 +42,7 @@
 
   function toggle(next: 'alarm' | 'correction') {
     invalid = false;
+    custom = false;
     if (panel === next) {
       panel = null;
       return;
@@ -76,21 +78,29 @@
     event.preventDefault();
     submit();
   }
-  const time = (at: number) =>
-    new Date(at).toLocaleString(undefined, {
-      month: 'short',
-      day: 'numeric',
+  const time = (at: number) => {
+    const date = new Date(at);
+    const today = date.toDateString() === new Date(now).toDateString();
+    return date.toLocaleString(undefined, {
+      ...(!today && { month: 'short', day: 'numeric' }),
       hour: 'numeric',
       minute: '2-digit'
     });
+  };
 </script>
 
 {#if due}
-  <div class="grid gap-2 rounded-panel bg-secondary p-3">
-    <p role="alert" class="font-semibold">Soak due · {saved} min</p>
+  <div class="grid grid-cols-2 gap-x-2 gap-y-1">
+    <div class="col-span-2 flex items-center justify-between gap-2">
+      <p role="alert" class="font-semibold">Due · {saved} min</p>
+      {#if panel !== 'alarm'}
+        <AlarmSoundControl sound={session.alarmSound} compact />
+      {/if}
+    </div>
     <UiButton
       size="compact"
       variant="primary"
+      class="px-1!"
       aria-disabled={locked}
       onclick={() => {
         session.adjustSoak({ type: 'acknowledge' });
@@ -98,6 +108,8 @@
     >
     <UiButton
       size="compact"
+      variant="accent-outline"
+      class="px-1!"
       aria-disabled={locked}
       onclick={() => {
         session.adjustSoak({ type: 'snooze' });
@@ -108,6 +120,7 @@
 <div class="grid grid-cols-2 gap-2">
   <UiButton
     size="compact"
+    class="px-1!"
     aria-expanded={panel === 'alarm'}
     aria-disabled={locked}
     onclick={() => {
@@ -116,6 +129,7 @@
   >
   <UiButton
     size="compact"
+    class="px-1!"
     aria-expanded={panel === 'correction'}
     aria-disabled={locked}
     onclick={() => {
@@ -124,12 +138,16 @@
   >
 </div>
 {#if saved && !due}
-  <p aria-live="polite" class="text-sm font-medium">
-    {saved} min · {alertAt === null ? 'Acknowledged' : 'Alarm ' + time(alertAt)}
-  </p>
-{/if}
-{#if alertAt !== null && panel !== 'alarm'}
-  <AlarmSoundControl sound={session.alarmSound} compact />
+  <div class="flex items-center justify-between gap-2">
+    <p aria-live="polite" class="text-sm font-medium tabular-nums">
+      {saved} min · {alertAt === null
+        ? 'Acknowledged'
+        : 'Alarm ' + time(alertAt)}
+    </p>
+    {#if alertAt !== null && panel !== 'alarm'}
+      <AlarmSoundControl sound={session.alarmSound} compact />
+    {/if}
+  </div>
 {/if}
 {#if corrected}
   <p role="status" class="text-sm font-medium [overflow-wrap:anywhere]">
@@ -140,39 +158,55 @@
   <p class="text-sm text-muted-foreground">Save edits first</p>
 {/if}
 {#if panel === 'alarm'}
-  <fieldset class="grid min-w-0 gap-3" disabled={locked}>
-    <legend class="mb-2 text-sm font-semibold">Time from drop</legend>
-    <div class="grid grid-cols-3 gap-2">
+  <fieldset class="grid min-w-0 gap-2" disabled={locked}>
+    <legend class="mb-1 text-sm font-semibold">From drop</legend>
+    <div class="grid grid-cols-4 gap-1">
       {#each [30, 60, 90] as preset (preset)}
         <UiButton
           size="compact"
-          class="px-1"
+          class="px-1!"
           onclick={() => {
             setAlarm(preset);
           }}>{preset} min</UiButton
         >
       {/each}
+      <UiButton
+        size="compact"
+        class="px-1!"
+        aria-expanded={custom}
+        onclick={() => {
+          custom = !custom;
+          invalid = false;
+        }}>Custom</UiButton
+      >
     </div>
-    <label for="{idPrefix}-minutes">Minutes</label>
-    <UiInput
-      id="{idPrefix}-minutes"
-      inputmode="numeric"
-      autocomplete="off"
-      bind:value={minutes}
-      onkeydown={enter}
-      aria-invalid={invalid && !validMinutes}
-    />
-    {#if invalid && !validMinutes}
-      <p class={PROBLEM} role="alert">Enter 1 to 10080 minutes</p>
+    {#if custom}
+      <div class="grid grid-cols-[1fr_auto] gap-2">
+        <UiInput
+          id="{idPrefix}-minutes"
+          aria-label="Minutes"
+          placeholder="Minutes"
+          inputmode="numeric"
+          autocomplete="off"
+          bind:value={minutes}
+          onkeydown={enter}
+          aria-invalid={invalid && !validMinutes}
+        />
+        <UiButton size="compact" variant="primary" onclick={submit}
+          >Set alarm</UiButton
+        >
+      </div>
+      {#if invalid && !validMinutes}
+        <p class={PROBLEM} role="alert">1 to 10080 minutes</p>
+      {/if}
     {/if}
-    <div class="text-sm text-muted-foreground">
-      <p>Keep Krab open for alerts</p>
-      <p>Sound repeats every minute</p>
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <p class="text-sm text-muted-foreground">Keep Krab open</p>
+      <AlarmSoundControl sound={session.alarmSound} />
     </div>
-    <UiButton variant="primary" onclick={submit}>Set alarm</UiButton>
-    <AlarmSoundControl sound={session.alarmSound} />
     {#if saved}
       <UiButton
+        size="compact"
         onclick={() => {
           setAlarm(null);
         }}>Turn off alarm</UiButton
@@ -180,44 +214,61 @@
     {/if}
   </fieldset>
 {:else if panel === 'correction'}
-  <fieldset class="grid min-w-0 gap-2" disabled={locked}>
-    <legend class="mb-2 text-sm font-semibold">Keep the original soak</legend>
-    <p class="text-sm text-muted-foreground">South and west are negative</p>
-    <label for="{idPrefix}-lat">Latitude</label>
-    <UiInput
-      id="{idPrefix}-lat"
-      autocomplete="off"
-      bind:value={lat}
-      onkeydown={enter}
-      aria-invalid={invalid && latitude === null}
-    />
-    {#if invalid && latitude === null}<p role="alert" class={PROBLEM}>
-        Latitude from -90 to 90
-      </p>{/if}
-    <label for="{idPrefix}-lon">Longitude</label>
-    <UiInput
-      id="{idPrefix}-lon"
-      autocomplete="off"
-      bind:value={lon}
-      onkeydown={enter}
-      aria-invalid={invalid && longitude === null}
-    />
-    {#if invalid && longitude === null}<p role="alert" class={PROBLEM}>
-        Longitude from -180 to 180
-      </p>{/if}
-    <label for="{idPrefix}-reason">Reason</label>
-    <UiInput
-      id="{idPrefix}-reason"
-      maxlength={120}
-      autocomplete="off"
-      bind:value={reason}
-      onkeydown={enter}
-      aria-invalid={invalid && !reason.trim()}
-    />
-    {#if invalid && !reason.trim()}<p role="alert" class={PROBLEM}>
-        Enter a reason
-      </p>{/if}
-    <UiButton variant="primary" onclick={submit}>Save position</UiButton>
+  <fieldset
+    class="grid min-w-0 gap-2"
+    aria-label="Correct position"
+    disabled={locked}
+  >
+    <div
+      class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 text-sm font-medium"
+    >
+      <label for="{idPrefix}-lat">Latitude</label>
+      <UiInput
+        id="{idPrefix}-lat"
+        autocomplete="off"
+        bind:value={lat}
+        onkeydown={enter}
+        aria-invalid={invalid && latitude === null}
+      />
+      {#if invalid && latitude === null}<p
+          role="alert"
+          class={[PROBLEM, 'col-span-2']}
+        >
+          Latitude from -90 to 90
+        </p>{/if}
+      <label for="{idPrefix}-lon">Longitude</label>
+      <UiInput
+        id="{idPrefix}-lon"
+        autocomplete="off"
+        bind:value={lon}
+        onkeydown={enter}
+        aria-invalid={invalid && longitude === null}
+      />
+      {#if invalid && longitude === null}<p
+          role="alert"
+          class={[PROBLEM, 'col-span-2']}
+        >
+          Longitude from -180 to 180
+        </p>{/if}
+      <label for="{idPrefix}-reason">Reason</label>
+      <UiInput
+        id="{idPrefix}-reason"
+        maxlength={120}
+        autocomplete="off"
+        bind:value={reason}
+        onkeydown={enter}
+        aria-invalid={invalid && !reason.trim()}
+      />
+      {#if invalid && !reason.trim()}<p
+          role="alert"
+          class={[PROBLEM, 'col-span-2']}
+        >
+          Enter a reason
+        </p>{/if}
+    </div>
+    <UiButton size="compact" variant="primary" onclick={submit}
+      >Save position</UiButton
+    >
     {#if corrected}
       {@const original = corrected.original.position}
       <p class="text-sm [overflow-wrap:anywhere]">
@@ -226,6 +277,7 @@
           : 'No position'}
       </p>
       <UiButton
+        size="compact"
         onclick={() => {
           session.adjustSoak({ type: 'restore' });
         }}>Restore original</UiButton

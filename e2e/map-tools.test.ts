@@ -94,6 +94,7 @@ test.describe('offline', () => {
     await expect.poll(shore, { timeout: 10000 }).toBe(true);
     await button('Map tools').click();
     await button('Offline maps').click();
+    await page.getByRole('button', { name: /Saved area/ }).click();
     await button('Delete map').click();
     await button('Delete saved map').click();
     await expect(page.getByText('Saved area', { exact: true })).toBeHidden();
@@ -208,12 +209,16 @@ test('the planner includes the soak alarm in the deadline and keeps edits on rec
   await expect(sheet).toContainText('Straight-line estimates');
   await expect(sheet).toContainText('1 of 1 selected');
   await expect(sheet).toContainText('Ready 12:30');
+  await button('Trip settings').click();
   await page.getByLabel('Return by').fill('2030-06-07T12:20');
   await expect(sheet).toContainText('12 min late');
   await page.getByLabel('Speed').fill('8');
   await context.setOffline(true);
   await context.setOffline(false);
   await expect(page.getByLabel('Speed')).toHaveValue('8');
+  await button('Trip settings').click();
+  await expect(sheet.getByText('Return 12:32 PM')).toBeVisible();
+  await expect(sheet.getByText('12 min late')).toBeVisible();
   await sheet.getByRole('button', { name: /Pot 1 Ready/ }).click();
   await expect(sheet).toContainText('0 of 1 selected');
   await expect(sheet).not.toContainText('min late');

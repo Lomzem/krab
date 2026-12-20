@@ -69,7 +69,7 @@ export class NearbyLink {
   #peer: string | null = null;
   #sentId: string | null = null;
   #sentRows = '';
-  #lastExport = 0;
+  #sequence = 0;
   #generation = 0;
   readonly #source: () => CrewSource | null;
 
@@ -111,7 +111,7 @@ export class NearbyLink {
 
   #changes(source: CrewSource, rows: Changes['rows']): Changes {
     const id = crypto.randomUUID();
-    this.#lastExport = Math.max(Date.now(), this.#lastExport + 1);
+    this.#sequence++;
     this.#sentId = id;
     this.#sentRows = JSON.stringify(rows);
     this.receipt = 'Waiting for receipt';
@@ -120,7 +120,8 @@ export class NearbyLink {
       type: 'changes',
       id,
       name: source.session.displayName,
-      at: this.#lastExport,
+      sequence: this.#sequence,
+      at: Date.now(),
       rev: source.confirmed.rev,
       rows,
       receipts: this.#packets.map((packet) => packet.id)
@@ -166,7 +167,7 @@ export class NearbyLink {
 
   #accept(packet: Changes, source: CrewSource) {
     const previous = this.#packets.find((other) => other.from === packet.from);
-    if (previous && packet.at <= previous.at) {
+    if (previous && packet.sequence <= previous.sequence) {
       this.error = 'Older changes ignored';
       return false;
     }
@@ -322,7 +323,11 @@ export class NearbyLink {
       this.close('Check crew identity');
       return;
     }
-    if (this.#accept(packet, source)) this.#send('received:' + packet.id);
+    if (!this.#accept(packet, source)) {
+      this.close(this.error);
+      return;
+    }
+    this.#send('received:' + packet.id);
   }
 
   #send(raw: string) {

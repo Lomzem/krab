@@ -139,14 +139,15 @@ it('refuses malformed, oversized and foreign imports without replacing an existi
   await receiver.open(file);
   const [first] = receiver.received;
   assert(first);
-  const next = { ...first, at: first.at + 1 };
+  const next = { ...first, sequence: first.sequence + 1 };
   const rejected = [
     '{',
     'x'.repeat(1024 * 1024 + 1),
     JSON.stringify({ ...next, sessionId: 'another-trip' }),
     JSON.stringify({ ...next, memberRev: 3 }),
     JSON.stringify({ ...next, rows: [{ title: 'x', detail: {} }] }),
-    JSON.stringify({ ...first, at: first.at - 1, rows: [] }),
+    JSON.stringify({ ...first, at: first.at + 1, rows: [] }),
+    JSON.stringify({ ...next, sequence: 0 }),
     JSON.stringify({ ...next, rev: -1 }),
     JSON.stringify({ ...next, receipts: ['a'.repeat(65)] }),
     JSON.stringify({
@@ -173,6 +174,27 @@ it('refuses malformed, oversized and foreign imports without replacing an existi
     expect(receiver.error).toBeTruthy();
     expect(receiver.received).toEqual([first]);
   }
+});
+
+it('orders crew files by export even if the sender clock moves back', async () => {
+  const local = source('account-a', [pending(0)]);
+  const host = new NearbyLink(() => local);
+  const receiver = new NearbyLink(() => source('account-b'));
+  const first = exportFile(host);
+  await receiver.open(first);
+  const [original] = receiver.received;
+  assert(original);
+  const earlier = {
+    ...original,
+    sequence: original.sequence + 1,
+    at: original.at - 60000,
+    rows: []
+  };
+  await receiver.open(new File([JSON.stringify(earlier)], 'second.txt'));
+  expect(receiver.emptyPreview).toBe(true);
+  await receiver.open(first);
+  expect(receiver.received).toEqual([]);
+  expect(receiver.error).toBe('Older changes ignored');
 });
 
 it('keeps unrelated previews through cloud updates and reordered files, retiring only confirmed rows', async () => {

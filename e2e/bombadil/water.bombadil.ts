@@ -29,7 +29,7 @@ const water = extract(({ document: doc, window: win }) => {
       [...doc.querySelectorAll<HTMLElement>('[role="status"]')].some(
         (element) => element.innerText.trim() === 'Saved map'
       ),
-    alarm: has('Set alarm'),
+    alarm: has('30 min'),
     due: has('Snooze 10 min') && has('Acknowledge'),
     scheduled,
     snoozed: scheduled && text.includes('30 min in the water'),
@@ -42,7 +42,15 @@ const water = extract(({ document: doc, window: win }) => {
     correcting: has('Save position'),
     latitude,
     reason: field(/^Reason/),
-    planned: text.includes('1 of 1 selected') && text.includes('Pick up '),
+    planned:
+      text.includes('1 of 1 selected') &&
+      (/\bPick up (?:[A-Z][a-z]{2} \d{1,2}, )?(?:1[0-2]|[1-9]):[0-5]\d [AP]M\b/.test(
+        text
+      ) ||
+        (/\bReady (?:[A-Z][a-z]{2} \d{1,2}, )?(?:1[0-2]|[1-9]):[0-5]\d [AP]M\b/.test(
+          text
+        ) &&
+          /\bWait [1-9]\d* min\b/.test(text))),
     skipped: text.includes('0 of 1 selected') && text.includes('Skipped'),
     recording:
       has('Pause tracking') &&

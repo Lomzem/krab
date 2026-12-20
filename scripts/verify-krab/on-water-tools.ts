@@ -54,8 +54,8 @@ test('pickup distance follows a corrected mark and its restoration', async ({
   await pot.click();
   keep('drop.json', await readTrips(page));
   await button('Soak alarm').click();
-  await button('Enable and test sound').scrollIntoViewIfNeeded();
-  await capture('03-alarm', button('Enable and test sound'));
+  await button('Enable sound').scrollIntoViewIfNeeded();
+  await capture('03-alarm', button('Enable sound'));
   await button('30 min').click();
   await expect(sheet).toContainText('30 min · Alarm');
   await button('Correct position').click();
