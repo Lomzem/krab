@@ -7,7 +7,7 @@ import {
   SESSION_BASE_BYTES,
   type SharedConfirmedState as ServerState
 } from '../../../../convex/sharedReducer';
-import { decodeTrip } from './index';
+import { adjustment, decodeTrip } from './index';
 import {
   applySharedOp as clientApplySharedOp,
   entityKeysOf as clientEntityKeysOf,
@@ -395,3 +395,161 @@ it('matches convex/sharedReducer.ts identically across 500 randomized op sequenc
   expect(seenResultKinds.has('invalid')).toBe(true);
   expect(seenResultKinds.has('ended')).toBe(true);
 }, 20_000);
+
+const permutations = <T>(items: readonly T[]): T[][] => {
+  if (!items.length) return [[]];
+  const result: T[][] = [];
+  for (const [index, item] of items.entries()) {
+    for (const rest of permutations(items.toSpliced(index, 1)))
+      result.push([item, ...rest]);
+  }
+  return result;
+};
+
+it('exhausts two snoozes, acknowledgment and correction racing a move, rearm or retrieval on two phones', () => {
+  const initial: ClientOp = {
+    type: 'placeDrop',
+    dropId: 'red',
+    gearId: 'g',
+    kind: 'pot',
+    placedAt: T0,
+    position: null,
+    noPosition: 'skipped',
+    label: '',
+    depthFt: null,
+    bait: '',
+    notes: ''
+  };
+  const arm = {
+    type: 'adjustSoak',
+    dropId: 'red',
+    placedAt: T0,
+    moveCount: 0,
+    expectedId: null,
+    at: T0,
+    change: { type: 'alarm', minutes: 30 }
+  } as const;
+  const due = { ...arm, expectedId: 'alarm', at: T0 + 1800000 };
+  const short = { ...due, change: { type: 'snooze' } } as const;
+  const long = { ...short, at: due.at + 5000 };
+  const ack = { ...due, change: { type: 'acknowledge' } } as const;
+  const correction = {
+    ...arm,
+    change: { type: 'correction', lat: 1, lon: -140, reason: 'GPS' }
+  } as const;
+  const move = {
+    type: 'moveDrop',
+    dropId: 'red',
+    moveId: 'moving',
+    at: due.at,
+    position: { lat: 2, lon: -140, accuracyM: 5 }
+  } as const;
+  const collect = { type: 'collectDrop', dropId: 'red', at: due.at } as const;
+  const rearm = { ...due, change: { type: 'alarm', minutes: 60 } } as const;
+  for (const boundary of [move, collect, rearm]) {
+    for (const order of permutations<ClientOp>([
+      ack,
+      short,
+      long,
+      correction,
+      boundary
+    ])) {
+      let state = emptyState('session');
+      const steps = [initial, arm, ...order];
+      for (const [i, op] of steps.entries()) {
+        const meta = {
+          opId: i === 1 ? 'alarm' : String(i),
+          actorId: ACTORS[i % 2],
+          rev: state.rev + 1
+        };
+        const next = clientApplySharedOp(state, op, meta);
+        expect(serverApplySharedOp(state as ServerState, op, meta)).toEqual(
+          next
+        );
+        state = next.nextState;
+      }
+      const drop = projectSharedTrip(state).drops[0];
+      const before = order.slice(0, order.indexOf(boundary));
+      const soak = boundary === move ? drop.moves?.[0] : drop;
+      if (boundary === move) {
+        expect(drop.position).toEqual(move.position);
+        expect(drop.alarm).toBeUndefined();
+        expect(drop.correction).toBeUndefined();
+      }
+      expect(soak?.placedAt).toBe(T0);
+      expect(soak?.position?.lat).toBe(
+        before.includes(correction) || boundary === rearm ? 1 : undefined
+      );
+      if (boundary === rearm) {
+        expect(drop.alarm).toEqual({
+          minutes: 60,
+          id: String(steps.indexOf(boundary)),
+          at: due.at
+        });
+      } else {
+        const expectedSnooze = [long, short].find((op) => before.includes(op));
+        expect(soak?.alarm?.acknowledged).toBe(
+          before.includes(ack) || undefined
+        );
+        expect(soak?.alarm?.snoozedUntil).toBe(
+          expectedSnooze ? expectedSnooze.at + 600000 : undefined
+        );
+      }
+    }
+  }
+});
+
+it('rejects a correction for an undone move when its replacement has the same time and move count', () => {
+  let state = emptyState('session');
+  const send = (opId: string, op: ClientOp) => {
+    const meta = { opId, actorId: 'host', rev: state.rev + 1 };
+    const next = clientApplySharedOp(state, op, meta);
+    expect(serverApplySharedOp(state as ServerState, op, meta)).toEqual(next);
+    state = next.nextState;
+    return next.mutated;
+  };
+  const dropId = 'red';
+  const move = (moveId: string, lat: number): ClientOp => ({
+    type: 'moveDrop',
+    dropId,
+    moveId,
+    at: T0 - 1,
+    position: { lat, lon: -140, accuracyM: 5 }
+  });
+  expect(
+    send('place', {
+      type: 'placeDrop',
+      dropId,
+      gearId: 'g',
+      kind: 'pot',
+      placedAt: T0,
+      position: null,
+      noPosition: 'skipped',
+      label: '',
+      depthFt: null,
+      bait: '',
+      notes: ''
+    })
+  ).toBe(true);
+  expect(send('first', move('a', 1))).toBe(true);
+  const correct = () =>
+    adjustment(
+      projectSharedTrip(state).drops[0],
+      { type: 'correction', lat: 3, lon: -140, reason: 'Missed fix' },
+      T0 + 1
+    );
+  const stale = correct();
+  expect(
+    send('undo', {
+      type: 'undoMove',
+      dropId,
+      originalOpId: 'first',
+      moveId: 'a'
+    })
+  ).toBe(true);
+  expect(send('second', move('b', 2))).toBe(true);
+  expect(send('late', stale)).toBe(false);
+  expect(projectSharedTrip(state).drops[0].position?.lat).toBe(2);
+  expect(send('current', correct())).toBe(true);
+  expect(projectSharedTrip(state).drops[0].position?.lat).toBe(3);
+});

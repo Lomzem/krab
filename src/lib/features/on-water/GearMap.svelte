@@ -3,6 +3,8 @@
   import {
     loadChartMap,
     type Camera,
+    type Bounds,
+    type Coast,
     type MyPosition,
     type Spot
   } from '#lib/features/map/index.js';
@@ -21,6 +23,7 @@
 
   let {
     items,
+    track = [],
     itemOf,
     onopen,
     camera = $bindable(null),
@@ -41,6 +44,7 @@
     active = true
   }: {
     items: MapItem[];
+    track?: readonly { lat: number; lon: number; gap: boolean }[];
     itemOf?: (id: string) => HereItem[];
     onopen: (origin: SheetOrigin) => void;
     camera?: Camera | null;
@@ -64,7 +68,12 @@
   let chart = $state<{
     focusTarget: (ids: readonly string[]) => HTMLElement | null;
     canvas: () => HTMLElement | null;
+    viewport: () => Bounds | null;
+    showCoast: (area: Coast | null) => void;
   }>();
+
+  export const viewport = () => chart?.viewport() ?? null;
+  export const showCoast = (area: Coast | null) => chart?.showCoast(area);
 
   let heldItems = untrack(() => items);
   let heldMe = untrack(() => me);
@@ -151,6 +160,7 @@
       bind:this={chart}
       bind:camera
       {places}
+      {track}
       me={shownMe}
       {locate}
       headingDeg={shownHeading}

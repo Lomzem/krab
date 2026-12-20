@@ -894,11 +894,7 @@ const waitSheetFrame = (page: Page) =>
 const drawerSettled = async (page: Page) => {
   await waitSheetFrame(page);
   await waitSheetFrame(page);
-  await page.evaluate(async () => {
-    const sheet = document.querySelector<HTMLElement>(
-      '[data-slot="drawer-content"]'
-    );
-    if (!sheet) return;
+  await sheetOf(page).evaluate(async (sheet) => {
     const timed = (animation: Animation) =>
       animation.timeline instanceof DocumentTimeline &&
       animation.effect?.getComputedTiming().iterations !== Infinity;
@@ -908,8 +904,8 @@ const drawerSettled = async (page: Page) => {
 };
 
 const swipeDismissDrawer = (page: Page) =>
-  page.evaluate(() => {
-    const viewport = document.querySelector<HTMLElement>(
+  sheetOf(page).evaluate((sheet) => {
+    const viewport = sheet.closest<HTMLElement>(
       '[data-slot="drawer-viewport"]'
     );
     if (!viewport || viewport.scrollTop <= 0) return false;

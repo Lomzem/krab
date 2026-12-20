@@ -16,6 +16,9 @@
   import { tick } from 'svelte';
   import {
     collectedCount,
+    readBoatTrack,
+    updateBoatTrack,
+    type BoatTrack,
     dayGroups,
     dropState,
     isInWater,
@@ -54,6 +57,7 @@
 
   let {
     active,
+    identity,
     past,
     unreadable,
     damaged,
@@ -68,6 +72,7 @@
     notice
   }: {
     active: Trip | null;
+    identity: string | null;
     past: readonly Trip[];
     unreadable: readonly unknown[];
     damaged: boolean;
@@ -129,7 +134,30 @@
     selected !== null ? (summaryById.get(selected) ?? null) : null
   );
   const trip = $derived(current?.trip ?? null);
-  const hasMap = $derived(trip?.drops.some((drop) => drop.position));
+  let track = $state.raw<BoatTrack | null>(null);
+  const scope = $derived(
+    trip
+      ? { tripId: trip.id, startedAt: trip.startedAt, identity, shared: false }
+      : null
+  );
+  $effect(() => {
+    const key = scope;
+    track = null;
+    let live = true;
+    if (key)
+      void readBoatTrack(key).then(
+        (stored) => {
+          if (live) track = stored;
+        },
+        () => undefined
+      );
+    return () => {
+      live = false;
+    };
+  });
+  const hasMap = $derived(
+    track?.points.length || trip?.drops.some((drop) => drop.position)
+  );
   const shown = $derived(trip ? pastGear(trip, selection) : null);
   const multiDay = $derived(shown?.multiDay ?? false);
   const rows = $derived(shown?.rows ?? []);
@@ -245,7 +273,10 @@
   const confirmDelete = async () => {
     if (deleting || !trip) return;
     deleting = true;
+    const key = scope;
     const deleted = await ondelete(trip.id);
+    if (deleted && key)
+      await updateBoatTrack(key, { kind: 'clear' }).catch(() => null);
     deleting = false;
     if (deleted) deleteOpen = false;
   };
@@ -398,6 +429,7 @@
               class="flex h-[clamp(19rem,35dvh,22rem)] flex-col overflow-hidden rounded-panel border border-border @max-[20rem]:-mx-4 @max-[20rem]:rounded-none @max-[20rem]:border-x-0 @3xl:h-[clamp(19rem,50dvh,36rem)]"
             >
               <GearMap
+                track={track?.points}
                 items={mapItems}
                 locate={false}
                 show={mapShow}

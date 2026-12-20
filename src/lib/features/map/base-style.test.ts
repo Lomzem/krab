@@ -2,6 +2,8 @@ import type { LayerSpecification } from 'maplibre-gl';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   ACCURACY_SOURCE,
+  TRACK_SOURCE,
+  trackData,
   baseStyle,
   SEA_LAYER,
   streetPaint,
@@ -179,6 +181,10 @@ it('falls back to a plain sea with the accuracy overlay when Street does not ans
   expect(outage).toBe('not-answering');
   expect(style.version).toBe(8);
   expect(style.sources).toEqual({
+    [TRACK_SOURCE]: {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] }
+    },
     [ACCURACY_SOURCE]: { type: 'geojson', data: accuracy }
   });
   expect(style.layers).toMatchObject([
@@ -187,6 +193,8 @@ it('falls back to a plain sea with the accuracy overlay when Street does not ans
       type: 'background',
       paint: { 'background-color': '#112230' }
     },
+    { id: 'krab-trail', type: 'line', source: TRACK_SOURCE },
+    { id: 'krab-launch', type: 'circle', source: TRACK_SOURCE },
     { id: 'krab-accuracy-fill', type: 'fill', source: ACCURACY_SOURCE },
     {
       id: 'krab-accuracy-edge',
@@ -196,4 +204,25 @@ it('falls back to a plain sea with the accuracy overlay when Street does not ans
     }
   ]);
   expect(streetPaint(style.layers, 'light')).toEqual([]);
+});
+
+it('draws separate boat paths on each side of a GPS gap and a single launch point', () => {
+  const points = [1, 2, 8, 9].map((lon) => ({
+    lat: 3,
+    lon,
+    gap: lon === 1 || lon === 8
+  }));
+  expect(trackData(points).features.map((f) => f.geometry.coordinates)).toEqual(
+    [
+      [1, 3],
+      [
+        [1, 3],
+        [2, 3]
+      ],
+      [
+        [8, 3],
+        [9, 3]
+      ]
+    ]
+  );
 });

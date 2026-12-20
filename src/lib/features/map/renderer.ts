@@ -5,3 +5,4 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 setWorkerUrl(workerUrl);
 
 export { Map, Marker } from 'maplibre-gl';
+export { addProtocol, removeProtocol } from 'maplibre-gl';

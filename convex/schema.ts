@@ -16,7 +16,39 @@ const noPosition = v.union(
   v.null()
 );
 
+const stamp = { id: v.string(), at: v.number() };
+const minutes = v.union(v.number(), v.null());
+const soakFields = {
+  placementId: v.optional(v.string()),
+  alarm: v.optional(
+    v.object({
+      ...stamp,
+      minutes,
+      acknowledged: v.optional(v.literal(true)),
+      snoozedUntil: v.optional(v.number())
+    })
+  ),
+  correction: v.optional(
+    v.object({
+      ...stamp,
+      reason: v.string(),
+      restored: v.optional(v.literal(true)),
+      original: v.union(
+        v.object({ position, noPosition: v.null() }),
+        v.object({
+          position: v.null(),
+          noPosition: v.union(
+            v.literal('denied'),
+            v.literal('no-fix'),
+            v.literal('skipped')
+          )
+        })
+      )
+    })
+  )
+};
 const placement = v.object({
+  ...soakFields,
   placedAt: v.number(),
   position: v.union(position, v.null()),
   noPosition,
@@ -25,6 +57,7 @@ const placement = v.object({
 });
 
 const drop = v.object({
+  ...soakFields,
   id: v.string(),
   gearId: v.string(),
   placedAt: v.number(),
@@ -86,6 +119,7 @@ const dropCatch = v.union(
 );
 
 const sharedMove = v.object({
+  ...soakFields,
   moveId: v.string(),
   placedAt: v.number(),
   position: v.union(position, v.null()),
@@ -118,6 +152,7 @@ const sharedGearFields = {
 };
 
 const sharedDropFields = {
+  ...soakFields,
   dropId: v.string(),
   gearId: v.string(),
   placedAt: v.number(),
@@ -154,6 +189,27 @@ export const sharedGearDoc = v.object(sharedGearFields);
 export const sharedDropDoc = v.object(sharedDropFields);
 
 export const sharedOpValidator = v.union(
+  v.object({
+    type: v.literal('adjustSoak'),
+    dropId: v.string(),
+    placedAt: v.number(),
+    moveCount: v.number(),
+    placementId: v.optional(v.string()),
+    expectedId: v.union(v.string(), v.null()),
+    at: v.number(),
+    change: v.union(
+      v.object({ type: v.literal('alarm'), minutes }),
+      v.object({ type: v.literal('acknowledge') }),
+      v.object({ type: v.literal('snooze') }),
+      v.object({
+        type: v.literal('correction'),
+        lat: v.number(),
+        lon: v.number(),
+        reason: v.string()
+      }),
+      v.object({ type: v.literal('restore') })
+    )
+  }),
   v.object({
     type: v.literal('placeDrop'),
     dropId: v.string(),

@@ -1,3 +1,4 @@
+import { soakFields } from '#lib/shared/soak.js';
 import { Result, Schema } from 'effect';
 import {
   AnotherTripActive,
@@ -359,13 +360,20 @@ export const restoreDrop = (
 
 export const placementOf = (drop: Drop): Placement => {
   const { placedAt, bait, depthFt, position, noPosition } = drop;
+  const fields = { placedAt, bait, depthFt, ...soakFields(drop) };
   return position
-    ? { placedAt, bait, depthFt, position, noPosition: null }
-    : { placedAt, bait, depthFt, position: null, noPosition };
+    ? { ...fields, position, noPosition: null }
+    : { ...fields, position: null, noPosition };
 };
 
 const withMoves = (drop: Drop, moves: readonly Placement[]): Drop => {
-  const { moves: _replaced, ...rest } = drop;
+  const {
+    placementId: _placementId,
+    moves: _replaced,
+    alarm: _alarm,
+    correction: _correction,
+    ...rest
+  } = drop;
   return moves.length > 0 ? { ...rest, moves } : rest;
 };
 
@@ -379,8 +387,10 @@ export const moveDrop = (
     return Result.fail(new NotInWater({ dropId: drop.id }));
   }
   const moves = [...(drop.moves ?? []), placementOf(drop)];
+  const placementId = crypto.randomUUID();
   const moved: Drop = {
     ...withMoves(drop, moves),
+    placementId,
     placedAt: at,
     position,
     noPosition: null
@@ -390,7 +400,7 @@ export const moveDrop = (
       ...trip,
       drops: [...trip.drops.filter((item) => item.id !== drop.id), moved]
     },
-    move: { dropId: drop.id, placedAt: at, moves: moves.length }
+    move: { dropId: drop.id, placementId, placedAt: at, moves: moves.length }
   });
 };
 
@@ -405,6 +415,9 @@ export const unmoveDrop = (
     !prior ||
     trip.endedAt !== null ||
     !isInWater(drop) ||
+    drop.placementId !== move.placementId ||
+    drop.alarm ||
+    drop.correction ||
     drop.placedAt !== move.placedAt ||
     moves.length !== move.moves
   ) {

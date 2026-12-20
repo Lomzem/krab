@@ -1,5 +1,9 @@
+import { AlarmSound } from './alarm-sound.svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import {
+  adjustment,
+  type AdjustSoakOp,
+  type SoakChange,
   dayOf,
   findDrop,
   gearName,
@@ -59,6 +63,7 @@ type SharedRevInfo = {
 type SheetCommands = {
   trips: () => readonly Trip[];
   prepared: () => readonly PrepSetup[];
+  adjustSoak: (tripId: string, op: AdjustSoakOp) => Promise<SaveProblem | null>;
   save: (
     dropId: string,
     edit: DropEdit,
@@ -293,6 +298,7 @@ export class SheetDraft {
 }
 
 export class GearSheetSession {
+  readonly alarmSound = new AlarmSound();
   #commands: SheetCommands;
   readonly #failed = new SvelteMap<string, Recovery>();
   #origin = $state.raw<SheetOrigin | null>(null);
@@ -598,6 +604,21 @@ export class GearSheetSession {
       },
       (outcome) => {
         if (outcome?.result !== null) this.#commands.saveLost(subject.name);
+      }
+    );
+  }
+
+  adjustSoak(change: SoakChange) {
+    const subject = this.#subject;
+    if (!subject || this.labelLocked() || this.remoteUpdated) return;
+    const op = adjustment(subject.drop, change, Date.now());
+    void this.#operate(
+      'other',
+      null,
+      () => this.#commands.adjustSoak(subject.trip.id, op),
+      (problem) => {
+        if (!problem) this.#refreshFrozen();
+        return problem;
       }
     );
   }

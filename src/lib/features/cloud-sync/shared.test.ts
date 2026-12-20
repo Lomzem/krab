@@ -1,6 +1,14 @@
 import { Effect, Result } from 'effect';
 import { IDBFactory } from 'fake-indexeddb';
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  expect,
+  it,
+  onTestFinished,
+  vi
+} from 'vitest';
 import {
   applyOps,
   createSession,
@@ -4093,3 +4101,120 @@ it('does not re-run a guest join lock task when the task itself rejects inside n
   expect(fallbackCalls).toBe(1);
   host.disconnect();
 });
+
+it.each(['alarm', 'correction'] as const)(
+  'legacy readers recover a shared %s without advancing through a missing revision or losing a queued edit',
+  async (type) => {
+    const host = createDevice(server, timers, 'host');
+    const crew = createDevice(server, timers, 'crew');
+    await host.controller.createSession();
+    const sessionId = host.controller.session?.sessionId ?? '';
+    await crew.controller.joinSession({
+      code: host.controller.session?.inviteCode ?? ''
+    });
+    await host.controller.enqueueSharedOp(placeOp('pot', 'gear'));
+    await vi.waitFor(() => {
+      expect(crew.controller.session?.rev).toBe(1);
+    });
+    crew.net.setOffline(true);
+    const change =
+      type === 'alarm'
+        ? { type, minutes: 30 }
+        : { type, lat: 11, lon: -146, reason: 'Missed mark' };
+    const op: SharedOp = {
+      type: 'adjustSoak',
+      dropId: 'pot',
+      placedAt: T0 + 1000,
+      moveCount: 0,
+      at: T0 + 2000,
+      expectedId: null,
+      change
+    };
+    const apply = (opId: string, write: SharedOp) =>
+      server.call(applyOps, 'host', {
+        sessionId,
+        membershipGen: 1,
+        ops: [{ opId, op: write }]
+      });
+    await apply('adjust', op);
+    const head = await server.call<SharedHead>(watchHead, 'crew', {
+      sessionId
+    });
+    expect(head).toMatchObject({ kind: 'ok', rev: 2, latestOp: null });
+    const current = { sessionId, supportsSoak: true };
+    expect(await server.call(watchHead, 'crew', current)).toMatchObject({
+      latestOp: { rev: 2, op }
+    });
+    const pull = (afterRev: number, supportsSoak = false) =>
+      server.call<PullOpsResponse>(pullOps, 'crew', {
+        sessionId,
+        afterRev,
+        ...(supportsSoak && { supportsSoak })
+      });
+    expect(await pull(0)).toMatchObject({ ops: [{ rev: 1 }], hasMore: true });
+    expect(await pull(1, true)).toMatchObject({
+      rev: 2,
+      ops: [{ op, rev: 2 }]
+    });
+    const queue = {
+      type: 'editDrop',
+      dropId: 'pot',
+      patch: { notes: 'Still here' },
+      baseFieldRevs: { notes: 0 }
+    } as const;
+    await run(
+      crew.book.shared.enqueueOp({
+        owner: 'crew',
+        sessionId,
+        membershipGen: 1,
+        opId: 'offline',
+        op: queue,
+        createdAt: T0
+      })
+    );
+    const page = await pull(1);
+    assert(page.kind === 'ok');
+    const runtime = await loadSharedRuntime();
+    expect(
+      page.ops.every(
+        (item) =>
+          runtime.isSharedRemoteOp(item) && item.op.type !== 'adjustSoak'
+      )
+    ).toBe(true);
+    const gap = await run(
+      crew.book.shared.applyRemoteOps({
+        owner: 'crew',
+        sessionId,
+        ops: page.ops
+      })
+    );
+    expect(gap).toMatchObject({ applied: 0, gap: true, remoteOps: [] });
+    expect(await run(crew.book.shared.read())).toMatchObject({
+      confirmed: { rev: 1 },
+      session: { rev: 1 },
+      outbox: [{ op: queue }]
+    });
+    if (type === 'correction') {
+      await apply('newer', { ...queue, patch: { notes: 'Changed' } });
+      expect(await pull(1)).toMatchObject({ ops: [{ rev: 3, opId: 'newer' }] });
+    }
+    crew.net.setOffline(false);
+    await crew.net.triggerPush(sessionId);
+    await vi.waitFor(() => {
+      expect(crew.controller.session?.rev).toBe(3);
+    });
+    const stored = await run(crew.book.shared.read());
+    const drop = stored.confirmed?.drops.pot;
+    assert(drop);
+    expect(drop[type]).toMatchObject({ id: 'adjust' });
+    if (type === 'alarm') expect(drop.notes).toBe('Still here');
+    else {
+      expect(drop.notes).toBe('Changed');
+      await vi.waitFor(() => {
+        expect(crew.controller.conflicts).toHaveLength(1);
+      });
+    }
+    host.disconnect();
+    crew.disconnect();
+  }
+);

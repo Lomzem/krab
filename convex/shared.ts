@@ -1,4 +1,9 @@
 import {
+  soakFields,
+  validAlarm,
+  validCorrection
+} from '../src/lib/shared/soak';
+import {
   mutationGeneric,
   queryGeneric,
   type DataModelFromSchemaDefinition,
@@ -789,6 +794,8 @@ const convertInitialMoves = (
     if (!move) continue;
     if (
       !Number.isFinite(move.placedAt) ||
+      (move.alarm !== undefined && !validAlarm(move.alarm)) ||
+      (move.correction !== undefined && !validCorrection(move.correction)) ||
       !isValidLocated(move.position, move.noPosition) ||
       (move.bait !== undefined &&
         move.bait.length > SHARED_LIMITS.maxBaitChars) ||
@@ -798,6 +805,7 @@ const convertInitialMoves = (
     }
     out.push({
       moveId: `${dropId.slice(0, 96)}:m:${String(i)}`,
+      ...soakFields(move),
       placedAt: move.placedAt,
       position: move.position,
       noPosition: move.noPosition,
@@ -917,6 +925,8 @@ const prepareInitialState = (
     const gear = gearPrep.gear.get(item.gearId);
     if (!gear) return null;
     if (
+      (item.alarm !== undefined && !validAlarm(item.alarm)) ||
+      (item.correction !== undefined && !validCorrection(item.correction)) ||
       !isValidLocated(item.position, item.noPosition) ||
       !isValidDepth(item.depthFt) ||
       item.label.length > SHARED_LIMITS.maxLabelChars ||
@@ -943,6 +953,7 @@ const prepareInitialState = (
     drops.push({
       dropId: item.id,
       gearId: item.gearId,
+      ...soakFields(item),
       placedAt: item.placedAt,
       position: item.position,
       noPosition: item.noPosition,
@@ -1063,6 +1074,7 @@ const loadScopedRows = async (
     op.type === 'editDrop' ||
     op.type === 'collectDrop' ||
     op.type === 'bringAboard' ||
+    op.type === 'adjustSoak' ||
     op.type === 'moveDrop' ||
     op.type === 'deleteDrop' ||
     op.type === 'undoDrop' ||
@@ -2014,9 +2026,10 @@ export const getSnapshot = query({
 export const watchHead = query({
   args: {
     sessionId: v.string(),
+    supportsSoak: v.optional(v.boolean()),
     guest: v.optional(guestAuthValidator)
   },
-  handler: async (ctx, { sessionId, guest }) => {
+  handler: async (ctx, { sessionId, guest, supportsSoak }) => {
     const principal = await resolveSessionPrincipal(ctx, sessionId, guest);
     if (principal.kind !== 'ok') return principal;
     const session = await sessionById(ctx, sessionId);
@@ -2040,7 +2053,10 @@ export const watchHead = query({
       membershipGen: principal.member.membershipGen,
       inviteCode: session.inviteCode,
       inviteExpiresAt: session.inviteExpiresAt,
-      latestOp: session.latestOp ?? null
+      latestOp:
+        !supportsSoak && session.latestOp?.op.type === 'adjustSoak'
+          ? null
+          : (session.latestOp ?? null)
     };
   }
 });
@@ -2074,9 +2090,29 @@ export const watchMembers = query({
   }
 });
 
+const forceLegacySnapshot = (rev: number) => ({
+  kind: 'ok' as const,
+  rev,
+  hasMore: false,
+  ops: [
+    {
+      rev: Number.MAX_SAFE_INTEGER,
+      opId: '',
+      actorId: '',
+      op: {
+        type: 'editDrop' as const,
+        dropId: '',
+        patch: {},
+        baseFieldRevs: {}
+      }
+    }
+  ]
+});
+
 export const pullOps = query({
   args: {
     sessionId: v.string(),
+    supportsSoak: v.optional(v.boolean()),
     afterRev: v.number(),
     limit: v.optional(v.number()),
     guest: v.optional(guestAuthValidator)
@@ -2103,7 +2139,18 @@ export const pullOps = query({
         q.eq('sessionId', args.sessionId).gt('rev', floorRev)
       )
       .take(pageSize + 1);
-    const page = rows.slice(0, pageSize);
+    let page = rows.slice(0, pageSize);
+    if (!args.supportsSoak) {
+      const firstUnknown = page.findIndex(
+        (row) => row.op.type === 'adjustSoak'
+      );
+      if (firstUnknown > 0) page = page.slice(0, firstUnknown);
+      if (firstUnknown === 0) {
+        const afterGap = rows.find((row) => row.op.type !== 'adjustSoak');
+        if (!afterGap) return forceLegacySnapshot(session.rev);
+        page = [afterGap];
+      }
+    }
     return {
       kind: 'ok' as const,
       rev: session.rev,
@@ -2113,7 +2160,7 @@ export const pullOps = query({
         actorId: row.actorId,
         op: row.op
       })),
-      hasMore: rows.length > pageSize
+      hasMore: rows.length > page.length
     };
   }
 });

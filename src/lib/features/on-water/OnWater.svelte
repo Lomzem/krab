@@ -27,6 +27,8 @@
   import type { Camera } from '#lib/features/map/index.js';
   import {
     activeGear,
+    alarmTime,
+    gearName,
     inWaterCount,
     isInWater,
     loadSharedRuntime,
@@ -42,6 +44,7 @@
   import Confirm from './Confirm.svelte';
   import { crewAlertOf } from './controls';
   import DirectionCue from './DirectionCue.svelte';
+  import AlarmSoundControl from './AlarmSoundControl.svelte';
   import DockRow from './DockRow.svelte';
   import DockStatus from './DockStatus.svelte';
   import DropControl from './DropControl.svelte';
@@ -335,6 +338,7 @@
   const gearSheet = new GearSheetSession({
     trips: () => allTrips,
     prepared: () => preparedSetups,
+    adjustSoak: (tripId, op) => water.adjustSoak(tripId, op),
     save: (dropId, edit, nextKind, sharedBase, tripId) =>
       water.save(dropId, edit, nextKind, sharedBase, tripId),
     reassign: (dropId, code, swapId, tripId) =>
@@ -401,7 +405,30 @@
       water.unsaved.length > 0 ||
       (tab === 'gear' && locationOff !== null)
   );
-  const dockShown = $derived(rowShown || panelShown);
+  const alarms = $derived.by(() => {
+    const trip = water.trip;
+    if (!trip) return [];
+    return trip.drops
+      .flatMap((drop) => {
+        const at = isInWater(drop) ? alarmTime(drop) : null;
+        return at === null ? [] : [{ at, drop }];
+      })
+      .sort((a, b) => a.at - b.at);
+  });
+  const due = $derived(alarms.filter((item) => item.at <= now));
+  const dueKeys = $derived(
+    due.length
+      ? JSON.stringify(due.map(({ drop, at }) => [drop.id, drop.alarm?.id, at]))
+      : null
+  );
+  $effect(() => {
+    if (dueKeys) return gearSheet.alarmSound.repeatWhileDue();
+  });
+  const dueDrop = $derived(due.at(0)?.drop);
+  const dueGear = $derived(
+    dueDrop ? water.trip?.gear.find((item) => item.id === dueDrop.gearId) : null
+  );
+  const dockShown = $derived(rowShown || panelShown || dueDrop !== undefined);
   const sheetDirection = $derived.by(() => {
     const shown = gearSheet.subject;
     if (!shown || !gear || shown.trip.endedAt !== null) return null;
@@ -456,11 +483,28 @@
   });
 
   $effect(() => {
-    const timer = setInterval(() => {
+    const update = () => {
       now = Date.now();
-    }, TICK_MS);
+    };
+    document.addEventListener('visibilitychange', update);
+    const timer = setInterval(update, TICK_MS);
     return () => {
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
+    };
+  });
+
+  $effect(() => {
+    const next = alarms.find((alarm) => alarm.at > now);
+    if (!next || next.at - now > TICK_MS) return;
+    const timer = setTimeout(
+      () => {
+        now = Date.now();
+      },
+      Math.max(0, next.at - Date.now())
+    );
+    return () => {
+      clearTimeout(timer);
     };
   });
 
@@ -526,6 +570,7 @@
     }
     return () => {
       destroyed = true;
+      gearSheet.alarmSound.disable();
       mounted = false;
       clearTimeout(fontDeadline);
       if (idle !== null) window.cancelIdleCallback(idle);
@@ -1189,6 +1234,9 @@
     <TabsPanel value="map" keepMounted class="flex min-h-0 flex-1 flex-col">
       {#if water.load === 'ready' && (tab === 'map' || mapKept)}
         <MapTab
+          {now}
+          identity={activePrincipalKey}
+          startedAt={water.trip?.startedAt ?? null}
           {gear}
           tripId={water.trip?.id ?? null}
           past={water.past}
@@ -1334,6 +1382,7 @@
       {#if tab === 'trips' && water.load !== 'opening' && pastTripsView.view}
         {@const PastTrips = pastTripsView.view}
         <PastTrips
+          identity={activePrincipalKey}
           bind:this={pastTrips}
           active={water.trip}
           past={water.past}
@@ -1456,6 +1505,7 @@
     >
       {#snippet children(CrewSheet, props)}
         <CrewSheet
+          fix={readiness.fix}
           {...props}
           shared={controller}
           onend={() => {
@@ -1586,52 +1636,74 @@
       class={[
         'row-start-1 bg-card',
         panelShown && rowShown && 'border-b border-border',
-        !rowShown && 'hidden'
+        !rowShown && !dueDrop && 'hidden'
       ]}
     >
-      <DockRow
-        notice={water.notice}
-        showStatus={tab === 'map' &&
-          dockStatus?.kind === 'ready' &&
-          water.notice?.key === dropNoticeOnShow}
-        onundo={undo}
-        blocked={water.undoBlocked}
-        unsaved={endOpen ? [] : water.unsaved}
-        retrying={water.retrying}
-        placing={water.pending !== null}
-        onretry={(id) => water.retry(id)}
-        ondiscard={(id) => {
-          water.discard(id);
-        }}
-        returnFocus={restingFocus}
-      >
-        {#if tab !== 'trips'}
-          <DockStatus
-            screen={tab}
-            status={dockStatus}
-            loaded={water.load === 'ready'}
-            {gear}
-            selected={selectedRow ?? null}
-            onclear={clearMapSelection}
-            compass={$compass}
-            onopen={opensFrom('map')}
-            off={locationOff}
-            onsteps={(opener: HTMLElement) => {
-              stepsOpener = opener;
-              stepsOpen = true;
+      {#if dueDrop && dueGear}
+        {@const target = dueDrop}
+        <div
+          role="alert"
+          class="mx-auto grid max-w-2xl grid-cols-[minmax(0,1fr)_minmax(0,auto)] gap-2 px-3 py-1"
+        >
+          <Button
+            class="min-h-11 w-full rounded-control bg-accent px-3 font-semibold text-accent-foreground {FOCUS_SHELL} {PRESS} [overflow-wrap:anywhere]"
+            onclick={(event) => {
+              if (event.currentTarget instanceof HTMLElement)
+                opensFrom('list')(target.id, event.currentTarget);
             }}
-            onretry={async () => {
-              if (locationMode === 'skipped') {
-                await leaveIntro('enabled');
-                return;
-              }
-              void retryLocation();
-              await tick();
-              restingFocus()?.focus();
-            }}
-          />
-        {/if}
-      </DockRow>
+          >
+            Soak due · {gearName(dueGear)}{due.length > 1
+              ? ' + ' + String(due.length - 1)
+              : ''}
+          </Button>
+          <AlarmSoundControl sound={gearSheet.alarmSound} compact />
+        </div>
+      {/if}
+      <div class:hidden={!rowShown}>
+        <DockRow
+          notice={water.notice}
+          showStatus={tab === 'map' &&
+            dockStatus?.kind === 'ready' &&
+            water.notice?.key === dropNoticeOnShow}
+          onundo={undo}
+          blocked={water.undoBlocked}
+          unsaved={endOpen ? [] : water.unsaved}
+          retrying={water.retrying}
+          placing={water.pending !== null}
+          onretry={(id) => water.retry(id)}
+          ondiscard={(id) => {
+            water.discard(id);
+          }}
+          returnFocus={restingFocus}
+        >
+          {#if tab !== 'trips'}
+            <DockStatus
+              screen={tab}
+              status={dockStatus}
+              loaded={water.load === 'ready'}
+              {gear}
+              selected={selectedRow ?? null}
+              onclear={clearMapSelection}
+              compass={$compass}
+              onopen={opensFrom('map')}
+              off={locationOff}
+              onsteps={(opener: HTMLElement) => {
+                stepsOpener = opener;
+                stepsOpen = true;
+              }}
+              onretry={async () => {
+                if (locationMode === 'skipped') {
+                  await leaveIntro('enabled');
+                  return;
+                }
+                void retryLocation();
+                await tick();
+                restingFocus()?.focus();
+              }}
+            />
+          {/if}
+        </DockRow>
+      </div>
     </div>
   </footer>
 

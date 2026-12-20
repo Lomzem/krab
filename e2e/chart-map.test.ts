@@ -8,7 +8,7 @@ import {
   toastOf,
   type Providers
 } from './fixtures';
-import { gearSpots, markerAt, type Spot } from './gear-on-map';
+import { shareInColour, gearSpots, markerAt, type Spot } from './gear-on-map';
 import { MADE_UP_SEA } from '../playwright.config';
 import { deliverFix, holdFixes, letFixAge } from './held-geolocation';
 import {
@@ -2289,31 +2289,6 @@ const seedPastTrip = (page: Page, pots: number, westOfFirst: number) =>
         };
       }),
     { pots, westOfFirst, sea: MADE_UP_SEA }
-  );
-
-const shareInColour = async (page: Page, clip: Box, colour: string) =>
-  page.evaluate(
-    async ({ png, colour }) => {
-      const want = (colour.match(/\d+/g) ?? []).map(Number);
-      const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
-      const image = await createImageBitmap(
-        new Blob([bytes], { type: 'image/png' })
-      );
-      const canvas = new OffscreenCanvas(image.width, image.height);
-      const context = canvas.getContext('2d');
-      if (!context) return 0;
-      context.drawImage(image, 0, 0);
-      const { data } = context.getImageData(0, 0, image.width, image.height);
-      let near = 0;
-      for (let at = 0; at < data.length; at += 4)
-        if (want.every((value, part) => Math.abs(data[at + part] - value) < 24))
-          near += 1;
-      return near / (data.length / 4);
-    },
-    {
-      png: (await page.screenshot({ clip, scale: 'css' })).toString('base64'),
-      colour
-    }
   );
 
 test('Show on map moves the Street layer with the selected pot when returning from Gear', async ({

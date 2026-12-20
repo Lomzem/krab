@@ -15,27 +15,80 @@ const placementsOf = (drop: Drop): readonly Placement[] => [
   placementOf(drop)
 ];
 
-const placementKey = ({ placedAt, position, noPosition }: Placement) =>
-  [
+const placementKey = (placement: Placement) => {
+  if (placement.placementId) return 'move:' + placement.placementId;
+  const { placedAt } = placement;
+  const { position, noPosition } = placement.correction?.original ?? placement;
+  return [
     placedAt,
     position?.lat,
     position?.lon,
     position?.accuracyM,
     noPosition
   ].join('|');
+};
 
 const byPlacement = (a: Placement, b: Placement) =>
   a.placedAt - b.placedAt || placementKey(a).localeCompare(placementKey(b));
 
+type Version = { at: number; id: string };
+const newer = (a: Version | undefined, b: Version | undefined) =>
+  !b || (a && (a.at > b.at || (a.at === b.at && a.id >= b.id)));
+
+const reconcilePlacement = (own: Placement, other: Placement): Placement => {
+  const a = own.alarm;
+  const b = other.alarm;
+  let alarm = newer(a, b) ? a : b;
+  if (a && b && a.id === b.id) {
+    const snoozedUntil = Math.max(a.snoozedUntil ?? 0, b.snoozedUntil ?? 0);
+    alarm = {
+      ...a,
+      ...(snoozedUntil && { snoozedUntil }),
+      ...((a.acknowledged || b.acknowledged) && { acknowledged: true })
+    };
+  }
+  const current = newer(own.correction, other.correction) ? own : other;
+  const located = current.position
+    ? { position: current.position, noPosition: null }
+    : { position: null, noPosition: current.noPosition };
+  return {
+    ...own,
+    ...located,
+    ...(current.correction && { correction: current.correction }),
+    ...(alarm && { alarm })
+  };
+};
+
 const withPlacements = (drop: Drop, remote: Drop): Drop => {
   const own = placementsOf(drop);
-  const all = new Map(
-    [...own, ...placementsOf(remote)].map((item) => [placementKey(item), item])
+  const all = new Map(own.map((item) => [placementKey(item), item]));
+  const remotePlacements = placementsOf(remote);
+  for (const item of remotePlacements) {
+    const key = placementKey(item);
+    const prior = all.get(key);
+    all.set(key, prior ? reconcilePlacement(item, prior) : item);
+  }
+  const complete = [own, remotePlacements].find(
+    (items) => items.length === all.size
   );
-  if (all.size === own.length) return drop;
-  const ordered = [...all.values()].sort(byPlacement);
+  const ordered = complete
+    ? complete.map((item) =>
+        reconcilePlacement(item, all.get(placementKey(item)) ?? item)
+      )
+    : [...all.values()].sort(byPlacement);
   const current = ordered.at(-1) ?? placementOf(drop);
-  return { ...drop, ...current, moves: ordered.slice(0, -1) };
+  const {
+    placementId: _placementId,
+    alarm: _alarm,
+    correction: _correction,
+    moves: _moves,
+    ...rest
+  } = drop;
+  return {
+    ...rest,
+    ...current,
+    ...(ordered.length > 1 && { moves: ordered.slice(0, -1) })
+  };
 };
 
 const retrievalOf = (

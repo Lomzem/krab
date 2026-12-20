@@ -3,7 +3,7 @@ import { registerCustomAction } from '@antithesishq/bombadil/browser';
 const cleanText = (value: string | null | undefined): string =>
   (value ?? '').replaceAll(/\s+/g, ' ').trim();
 
-const activeDialog = (doc: Document): HTMLElement | null => {
+export const activeDialog = (doc: Document): HTMLElement | null => {
   const dialogs = [
     ...doc.querySelectorAll('[role="dialog"], [role="alertdialog"]')
   ].filter((el): el is HTMLElement => {
@@ -138,5 +138,18 @@ export const invokeRunnerControl = registerCustomAction(
       const status = res === null ? 'network-error' : String(res.status);
       console.error(`Runner control "${command}" failed: ${status}`);
     }
+  }
+);
+
+export const revealButton = registerCustomAction(
+  'revealButton',
+  (document: Document, window: Window, name: string) => {
+    const root = activeDialog(document) ?? document;
+    const buttons = root.querySelectorAll('button');
+    const button = [...buttons].find(
+      (el) => cleanText(el.getAttribute('aria-label') ?? el.innerText) === name
+    );
+    button?.scrollIntoView({ block: 'center' });
+    return waitFrame(window);
   }
 );

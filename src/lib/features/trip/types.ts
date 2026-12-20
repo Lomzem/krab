@@ -1,3 +1,4 @@
+import { validAlarm, validCorrection } from '#lib/shared/soak.js';
 import { Effect, Schema, Tuple } from 'effect';
 
 const Kind = Schema.Literals(['pot', 'net']);
@@ -66,7 +67,13 @@ const Retrieval = Schema.Union([
 
 const [Placed, Unplaced] = Located.members;
 
+const soakFields = {
+  placementId: Schema.optionalKey(Schema.NonEmptyString),
+  alarm: Schema.optionalKey(Schema.declare(validAlarm)),
+  correction: Schema.optionalKey(Schema.declare(validCorrection))
+};
 const placementFields = {
+  ...soakFields,
   placedAt: Schema.Finite,
   bait: Schema.optionalKey(Schema.String),
   depthFt: Schema.optionalKey(Schema.NullOr(Schema.Finite))
@@ -88,6 +95,7 @@ const dropLocated = <const Fields extends Schema.Struct.Fields>(
         gearId: Schema.String,
         placedAt: Schema.Finite,
         ...located,
+        ...soakFields,
         label: Schema.String,
         bait: Schema.String,
         depthFt: Schema.NullOr(Schema.Finite),
@@ -152,7 +160,12 @@ export type TripOptions = {
   owner?: string | null;
 };
 
-export type Move = { dropId: string; placedAt: number; moves: number };
+export type Move = {
+  dropId: string;
+  placementId: string;
+  placedAt: number;
+  moves: number;
+};
 
 export type DropDetails = Pick<Drop, 'label' | 'bait' | 'depthFt' | 'notes'>;
 

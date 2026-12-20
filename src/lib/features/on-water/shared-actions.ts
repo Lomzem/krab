@@ -12,6 +12,7 @@ import {
   isInWater,
   KIND_NAMES,
   ZERO_FIELD_REVS,
+  type AdjustSoakOp,
   type Deletion,
   type DropEdit,
   type EditDropBaseRevs,
@@ -83,6 +84,7 @@ export type SharedOnWaterBridge = {
     code: string,
     swapId: string | null
   ) => Promise<SaveProblem | null>;
+  readonly adjustSoak: (op: AdjustSoakOp) => Promise<SaveProblem | null>;
   readonly save: (
     dropId: string,
     edit: DropEdit,
@@ -443,6 +445,11 @@ export const createSharedOnWaterActions = (
       if (trip) host.updateNoticeName(ids, trip);
       return null;
     },
+    adjustSoak: async (op) => {
+      const result = await host.trackSaving([op.dropId], () => enqueue(op));
+      if (Result.isSuccess(result)) return null;
+      return result.failure === 'storage' ? 'storage' : 'changed';
+    },
     save: async (dropId, edit, kind, sharedBase) => {
       const replayed = shared.replayed;
       const confirmed = shared.confirmed;
@@ -557,6 +564,7 @@ export const createSharedOnWaterActions = (
       const name = gearName(found.gear);
       const move: Move = {
         dropId,
+        placementId: opId,
         placedAt: at,
         moves: (found.drop.moves?.length ?? 0) + 1
       };
