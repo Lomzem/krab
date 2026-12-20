@@ -1760,6 +1760,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
       let applied = 0;
       let gap = false;
       const remoteOps: SharedRemoteOp[] = [];
+      const recentOpIds = [...(shared.session.recentOpIds ?? [])];
 
       for (const remote of ordered) {
         if (remote.rev <= confirmed.rev) continue;
@@ -1789,6 +1790,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
         if (wasOwn && outcome.mutated) {
           outbox = rebaseRemainingOwnOps(outbox, remote, prevState);
         }
+        recentOpIds.push(remote.opId);
         applied += 1;
       }
 
@@ -1803,7 +1805,7 @@ export const sharedTripStore = (storage: TripStorage): SharedTripStore => ({
       );
       const next: SharedLocalState = {
         ...shared,
-        session: patchedSession,
+        session: { ...patchedSession, recentOpIds: recentOpIds.slice(-256) },
         confirmed,
         outbox
       };

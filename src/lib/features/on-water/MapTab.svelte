@@ -533,7 +533,7 @@
       {rows}
       {fix}
       {now}
-      {startedAt}
+      {scope}
       viewport={() => chart?.viewport() ?? null}
       oncoast={(area: Coast | null) => {
         chart?.showCoast(area);

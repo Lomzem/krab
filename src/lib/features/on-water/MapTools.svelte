@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import {
     coastArea,
     coastBounds,
@@ -14,12 +14,14 @@
     distanceFt,
     roughness,
     type Fix,
-    type GearRow
+    type GearRow,
+    type readBoatTrack
   } from '#lib/features/trip/index.js';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import Icon from '#lib/shared/Icon.svelte';
   import { elementRef } from '#lib/shared/element-ref.js';
   import Sheet from './Sheet.svelte';
+  import { PickupDraft } from './pickup-draft.svelte';
   import PickupPlanner from './PickupPlanner.svelte';
   import type { BoatRecorder } from './boat-recorder.svelte';
 
@@ -31,7 +33,7 @@
     fix,
     now,
     boat,
-    startedAt,
+    scope,
     viewport,
     oncoast
   }: {
@@ -42,10 +44,19 @@
     fix: Fix | null;
     now: number;
     boat: BoatRecorder;
-    startedAt: number | null;
+    scope: Parameters<typeof readBoatTrack>[0];
     viewport: () => Bounds | null;
     oncoast: (coast: Coast | null) => void;
   } = $props();
+
+  const planner = $derived({ scope, draft: new PickupDraft() });
+  $effect.pre(() => {
+    const { draft } = planner;
+    const active = rows;
+    untrack(() => {
+      draft.retain(active);
+    });
+  });
 
   const pages = ['Pickup planner', 'Boat tracking', 'Offline maps'] as const;
   type Page = (typeof pages)[number];
@@ -178,11 +189,13 @@
       {/each}
     </div>
   {:else if page === 'Pickup planner' && open}
-    <PickupPlanner {rows} {fix} {launch} {now} />
+    {#key planner.scope}
+      <PickupPlanner draft={planner.draft} {rows} {fix} {launch} {now} />
+    {/key}
   {:else if page === 'Boat tracking'}
     <div class="grid gap-3">
       <p class="text-muted-foreground">This device only</p>
-      {#if startedAt === null}<p>Saved with next solo trip</p>{/if}
+      {#if scope.startedAt === null}<p>Saved with next solo trip</p>{/if}
       <p>Records while Krab is visible</p>
       {#if launch}
         <div

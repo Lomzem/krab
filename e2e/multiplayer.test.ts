@@ -1319,13 +1319,19 @@ const transferNearbyFile = async (
     sender.waitForEvent('download'),
     crewDialog(sender).getByRole('button', { name: button }).click()
   ]);
+  const path = await download.path();
+  await importNearbyFile(recipient, path);
+  return path;
+};
+
+const importNearbyFile = async (recipient: Page, path: string) => {
   const [chooser] = await Promise.all([
     recipient.waitForEvent('filechooser'),
     crewDialog(recipient)
       .getByRole('button', { name: 'Open crew file' })
       .click()
   ]);
-  await chooser.setFiles(await download.path());
+  await chooser.setFiles(path);
 };
 
 test('exchanges offline pending drops and receipts without posting a second copy', async ({
@@ -1341,6 +1347,7 @@ test('exchanges offline pending drops and receipts without posting a second copy
     crewHandle
   } = await setupSharedPair(makeContext);
   await tabOf(hostPage, 'Map').click();
+  await tabOf(crewPage, 'Map').click();
   hostHandle.setOffline(true);
   crewHandle.setOffline(true);
   await hostContext.setOffline(true);
@@ -1348,6 +1355,8 @@ test('exchanges offline pending drops and receipts without posting a second copy
   await expect(crewButton(hostPage)).toHaveAccessibleName('Crew 2, offline');
   await hostPage.getByRole('button', { name: 'Drop pot' }).click();
   await expect(toastOf(hostPage)).toContainText('Pot 1 dropped');
+  await crewPage.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(crewPage)).toContainText('Pot 1 dropped');
   for (const page of [hostPage, crewPage]) {
     await crewButton(page).click();
     await crewDialog(page).getByRole('button', { name: 'Nearby sync' }).click();
@@ -1363,12 +1372,44 @@ test('exchanges offline pending drops and receipts without posting a second copy
   await expect(crewDialog(hostPage)).toContainText('Receipt received');
   await expect(crewDialog(hostPage)).toContainText('1 pending');
   expect(relay.rowsOf('sharedDrops')).toHaveLength(0);
-  hostHandle.setOffline(false);
   crewHandle.setOffline(false);
+  await crewContext.setOffline(false);
+  await expect.poll(() => relay.rowsOf('sharedDrops').length).toBe(1);
+  await expect(crewDialog(crewPage)).toContainText('Live');
+  await expect(incoming).toContainText('Pot 1');
+  await closeSheet(crewDialog(hostPage));
+  await tabOf(hostPage, 'Gear').click();
+  await clickGearRow(hostPage, 'Pot 1');
+  const details = hostPage.getByRole('dialog');
+  await fillNotes(details, 'Blue buoy');
+  await details.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(details).toBeHidden();
+  await tabOf(hostPage, 'Map').click();
+  await hostPage.getByRole('button', { name: 'Drop pot' }).click();
+  await expect(toastOf(hostPage)).toContainText('Pot 2 dropped');
+  await crewButton(hostPage).click();
+  const delayed = await transferNearbyFile(hostPage, crewPage, 'Save changes');
+  await expect(incoming).toContainText('Pot 2');
+  await expect(incoming).toContainText('Blue buoy');
+  crewHandle.setOffline(true);
+  await crewContext.setOffline(true);
+  hostHandle.setOffline(false);
   await hostContext.setOffline(false);
+  await expect.poll(() => relay.rowsOf('sharedDrops').length).toBe(3);
+  await expect(incoming).toContainText('Pot 2');
+  crewHandle.setOffline(false);
   await crewContext.setOffline(false);
   await expect(incoming).toBeHidden();
-  await expect.poll(() => relay.rowsOf('sharedDrops').length).toBe(1);
+  await crewPage.reload();
+  await expect(crewButton(crewPage)).toHaveAccessibleName('Crew 2, live');
+  await crewButton(crewPage).click();
+  await crewDialog(crewPage)
+    .getByRole('button', { name: 'Nearby sync' })
+    .click();
+  await importNearbyFile(crewPage, delayed);
+  await expect(crewDialog(crewPage)).toContainText('No new changes');
+  await expect(incoming).toBeHidden();
+  expect(relay.rowsOf('sharedDrops')).toHaveLength(3);
 });
 
 const localNetwork = test.extend({ browserName: 'chromium' });

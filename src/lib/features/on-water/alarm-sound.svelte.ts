@@ -1,7 +1,10 @@
 import { Result } from 'effect';
+
+const REPEAT_MS = 60_000;
+
 export class AlarmSound {
   #context: AudioContext | null = null;
-  status = $state<'off' | 'on' | 'unavailable'>('off');
+  status = $state<'off' | 'on' | 'paused' | 'unavailable'>('off');
 
   enable() {
     return this.#start().catch(() => {
@@ -18,11 +21,11 @@ export class AlarmSound {
     const context = (this.#context ??= new AudioContext());
     context.onstatechange = () => {
       if (context === this.#context)
-        this.status = context.state === 'running' ? 'on' : 'off';
+        this.status = context.state === 'running' ? 'on' : 'paused';
     };
     await context.resume();
     if (context !== this.#context) return;
-    this.status = 'on';
+    this.status = context.state === 'running' ? 'on' : 'paused';
     this.play();
   }
 
@@ -31,6 +34,19 @@ export class AlarmSound {
     this.#context = null;
     this.status = 'off';
     if (context) void context.close().catch(() => undefined);
+  }
+
+  repeatWhileDue() {
+    const notify = () => {
+      if (document.visibilityState === 'visible') this.play();
+    };
+    notify();
+    document.addEventListener('visibilitychange', notify);
+    const timer = setInterval(notify, REPEAT_MS);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', notify);
+    };
   }
 
   play() {

@@ -44,6 +44,7 @@
   import Confirm from './Confirm.svelte';
   import { crewAlertOf } from './controls';
   import DirectionCue from './DirectionCue.svelte';
+  import AlarmSoundControl from './AlarmSoundControl.svelte';
   import DockRow from './DockRow.svelte';
   import DockStatus from './DockStatus.svelte';
   import DropControl from './DropControl.svelte';
@@ -415,13 +416,13 @@
       .sort((a, b) => a.at - b.at);
   });
   const due = $derived(alarms.filter((item) => item.at <= now));
-  let lastDue = new Set<string>();
+  const dueKeys = $derived(
+    due.length
+      ? JSON.stringify(due.map(({ drop, at }) => [drop.id, drop.alarm?.id, at]))
+      : null
+  );
   $effect(() => {
-    const keys = due.map(({ drop, at }) =>
-      [drop.id, drop.alarm?.id, at].join(':')
-    );
-    if (keys.some((key) => !lastDue.has(key))) gearSheet.alarmSound.play();
-    lastDue = new Set(keys);
+    if (dueKeys) return gearSheet.alarmSound.repeatWhileDue();
   });
   const dueDrop = $derived(due.at(0)?.drop);
   const dueGear = $derived(
@@ -1640,7 +1641,10 @@
     >
       {#if dueDrop && dueGear}
         {@const target = dueDrop}
-        <div role="alert" class="mx-auto max-w-2xl px-3 py-1">
+        <div
+          role="alert"
+          class="mx-auto grid max-w-2xl grid-cols-[minmax(0,1fr)_minmax(0,auto)] gap-2 px-3 py-1"
+        >
           <Button
             class="min-h-11 w-full rounded-control bg-accent px-3 font-semibold text-accent-foreground {FOCUS_SHELL} {PRESS} [overflow-wrap:anywhere]"
             onclick={(event) => {
@@ -1652,6 +1656,7 @@
               ? ' + ' + String(due.length - 1)
               : ''}
           </Button>
+          <AlarmSoundControl sound={gearSheet.alarmSound} compact />
         </div>
       {/if}
       <div class:hidden={!rowShown}>

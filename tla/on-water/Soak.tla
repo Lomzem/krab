@@ -1,8 +1,8 @@
 ------------------------------ MODULE Soak ------------------------------
 EXTENDS Naturals, FiniteSets
 
-VARIABLES plan, current, prior, active, rev, moveRev, accepted, admissionOK
-vars == <<plan, current, prior, active, rev, moveRev, accepted, admissionOK>>
+VARIABLES plan, current, prior, active, rev, moveRev, accepted, admissionOK, early
+vars == <<plan, current, prior, active, rev, moveRev, accepted, admissionOK, early>>
 
 Alarms == {"ack", "short", "long", "rearm"}
 Fixes == {"fix", "rival", "replace", "restore"}
@@ -25,6 +25,7 @@ Init ==
     /\ moveRev = 0
     /\ accepted = {}
     /\ admissionOK = TRUE
+    /\ early = {}
 
 Ready(op) == op \in plan \ accepted
 Moved == "again" \in accepted \/ ("move" \in accepted /\ "undo" \notin accepted)
@@ -49,7 +50,8 @@ ExpectedId(op) ==
     IF op \in Alarms THEN "due"
     ELSE IF op \in {"restore", "replace"} THEN "fix" ELSE "none"
 
-Matches(op) ==
+Matches(op, elapsed) ==
+    /\ (op \in {"ack", "short", "long"} => elapsed >= 30)
     /\ active
     /\ current.placedAt = 100
     /\ current.placementId = (IF op = "late" THEN "move" ELSE "none")
@@ -72,8 +74,8 @@ Adjust(op) ==
     /\ Ready(op)
     /\ (op \in {"replace", "restore"} => "fix" \in accepted)
     /\ (op = "late" => "move" \in accepted)
-    /\ Commit(op, Matches(op), Expected(op), Patch(op))
-    /\ UNCHANGED <<prior, active, moveRev>>
+    /\ Commit(op, Matches(op, IF op = "long" THEN 35 ELSE 30), Expected(op), Patch(op))
+    /\ UNCHANGED <<prior, active, moveRev, early>>
 
 Move(op) ==
     /\ Ready(op) /\ active
@@ -81,7 +83,7 @@ Move(op) ==
     /\ prior' = current
     /\ moveRev' = rev + 1
     /\ Commit(op, TRUE, TRUE, Placement(op))
-    /\ UNCHANGED active
+    /\ UNCHANGED <<active, early>>
 
 Undo ==
     /\ Ready("undo") /\ "move" \in accepted
@@ -90,15 +92,23 @@ Undo ==
           /\ IF allowed
              THEN /\ prior' = Placement("none") /\ moveRev' = 0
              ELSE UNCHANGED <<prior, moveRev>>
-    /\ UNCHANGED active
+    /\ UNCHANGED <<active, early>>
 
 Collect ==
     /\ Ready("collect") /\ moveRev = 0
     /\ active' = FALSE
     /\ Commit("collect", TRUE, TRUE, current)
-    /\ UNCHANGED <<prior, moveRev>>
+    /\ UNCHANGED <<prior, moveRev, early>>
+
+BeforeTarget(op) ==
+    /\ active /\ current.alarm.id = "due"
+    /\ op \notin early /\ op \in plan
+    /\ early' = early \cup {op}
+    /\ Commit(op, Matches(op, 29), FALSE, Patch(op))
+    /\ UNCHANGED <<prior, active, moveRev>>
 
 Next ==
+    \/ \E op \in {"ack", "short"} : BeforeTarget(op)
     \/ \E op \in Alarms \cup Fixes \cup {"late"} : Adjust(op)
     \/ Move("move")
     \/ Undo

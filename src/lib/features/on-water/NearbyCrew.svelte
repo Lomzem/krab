@@ -11,7 +11,7 @@
   const visible = $derived(
     expanded ||
       link.phase !== 'files' ||
-      link.received !== null ||
+      link.received.length > 0 ||
       !!link.receipt ||
       !!link.error
   );
@@ -138,8 +138,10 @@
     {#if link.receipt}
       <p role="status" class="text-sm">{link.receipt}</p>
     {/if}
-    {#if link.received}
-      {@const packet = link.received}
+    {#if link.emptyPreview}
+      <p role="status" class="text-sm">No new changes</p>
+    {/if}
+    {#each link.received as packet (packet.from)}
       <section
         aria-label="Nearby changes"
         class="grid min-w-0 gap-2 border-t border-border pt-2 [overflow-wrap:anywhere]"
@@ -180,7 +182,7 @@
           </p>
         {/if}
       </section>
-    {/if}
+    {/each}
     {#if link.phase === 'files' && typeof RTCPeerConnection !== 'undefined'}
       <UiButton
         size="compact"

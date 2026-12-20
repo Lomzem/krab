@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { expect, storedPlacements, test, toastOf } from './fixtures';
 import {
   deliverFix,
@@ -78,12 +79,7 @@ test('Move here puts gear at a fresh fix with a new drop time, Undo puts it back
   expect(await storedPlacements(page)).toEqual(dropped);
 });
 
-test('a corrected mark keeps its alarm through a snooze, then acknowledgment clears it', async ({
-  page
-}) => {
-  const sheet = page.getByRole('dialog');
-  const button = (name: string) =>
-    sheet.getByRole('button', { name, exact: true });
+const openFirstPot = async (page: Page) => {
   await holdFixes(page);
   await letFixAge(page);
   await page.clock.install({ time: START });
@@ -98,6 +94,15 @@ test('a corrected mark keeps its alarm through a snooze, then acknowledgment cle
     .getByRole('main')
     .getByRole('button', { name: /^Pot 1 .*in the water/i })
     .click();
+};
+
+test('a corrected mark keeps its alarm through a snooze, then acknowledgment clears it', async ({
+  page
+}) => {
+  const sheet = page.getByRole('dialog');
+  const button = (name: string) =>
+    sheet.getByRole('button', { name, exact: true });
+  await openFirstPot(page);
   await button('Soak alarm').click();
   await button('Enable and test sound').click();
   await expect(
@@ -105,6 +110,9 @@ test('a corrected mark keeps its alarm through a snooze, then acknowledgment cle
   ).toBeVisible();
   await button('30 min').click();
   await expect(sheet).toContainText('30 min · Alarm');
+  await expect(button('Move here')).toHaveAccessibleDescription(
+    'Restarts soak, clears alarm'
+  );
   await button('Correct position').click();
   await sheet.getByLabel('Latitude').fill('91');
   await sheet.getByLabel('Reason').fill('Manual check');
@@ -143,3 +151,57 @@ test('a corrected mark keeps its alarm through a snooze, then acknowledgment cle
   await expect(sheet).toBeHidden();
   await expect(due).toHaveCount(0);
 });
+
+const soundTest = test.extend({ browserName: 'chromium' });
+soundTest(
+  'foreground tones repeat each minute, stop on snooze and finish on acknowledgment',
+  async ({ page }) => {
+    await page.addInitScript(() => {
+      let count = 0;
+      OscillatorNode.prototype.start = function (time?: number) {
+        AudioScheduledSourceNode.prototype.start.call(this, time);
+        document.documentElement.dataset.tones = String(++count);
+      };
+    });
+    const tones = async (expected: number) =>
+      expect(page.locator('html')).toHaveAttribute(
+        'data-tones',
+        String(expected)
+      );
+    await openFirstPot(page);
+    const button = (name: string) =>
+      page.getByRole('button', { name, exact: true });
+    const sheet = page.getByRole('dialog');
+    await button('Soak alarm').click();
+    await button('30 min').click();
+    await button('Sound off · Enable').click();
+    await tones(2);
+    await button('Sound on · Mute').click();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+    await page.clock.fastForward(30 * 60000);
+    const due = page.getByRole('button', { name: /Soak due.*Pot 1/ });
+    await expect(due).toBeVisible();
+    await tones(2);
+    await button('Sound off · Enable').click();
+    await tones(4);
+    await page.clock.fastForward(59999);
+    await tones(4);
+    await page.clock.fastForward(1);
+    await tones(6);
+    await due.click();
+    await button('Snooze 10 min').click();
+    await expect(button('Snooze 10 min')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(sheet).toBeHidden();
+    await page.clock.fastForward(599999);
+    await tones(6);
+    await page.clock.fastForward(1);
+    await tones(8);
+    await due.click();
+    await button('Acknowledge').click();
+    await expect(sheet).toContainText('Acknowledged');
+    await page.clock.fastForward(120000);
+    await tones(8);
+  }
+);

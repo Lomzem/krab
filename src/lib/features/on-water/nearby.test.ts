@@ -25,29 +25,40 @@ const session: SharedSessionMeta = {
   memberCount: 2
 };
 
-const source = (owner: string, pending: readonly SharedOutboxOp[] = []) =>
-  ({
-    session,
-    owner,
-    pending,
+const source = (
+  owner: string,
+  pending: readonly SharedOutboxOp[] = []
+): CrewSource => {
+  const confirmed = {
+    sessionId: session.sessionId,
+    hostUserId: 'host',
+    startedAt: 1,
+    endedAt: null,
     rev: session.rev,
-    view: {
-      sessionId: session.sessionId,
-      hostUserId: 'host',
-      startedAt: 1,
-      endedAt: null,
-      rev: session.rev,
-      rosterRev: 0,
-      nextPot: 1,
-      nextNet: 1,
-      dropCount: 0,
-      totalDrops: 0,
-      totalGear: 0,
-      approxBytes: 0,
-      gear: {},
-      drops: {}
-    }
-  }) satisfies CrewSource & { rev: number };
+    rosterRev: 0,
+    nextPot: 1,
+    nextNet: 1,
+    dropCount: 0,
+    totalDrops: 0,
+    totalGear: 0,
+    approxBytes: 0,
+    gear: {},
+    drops: {}
+  };
+  return { session, owner, pending, confirmed, view: confirmed };
+};
+
+const advance = (other: CrewSource, ...opIds: string[]) => {
+  other.confirmed = {
+    ...other.confirmed,
+    rev: other.confirmed.rev + opIds.length
+  };
+  other.session = {
+    ...other.session,
+    rev: other.confirmed.rev,
+    recentOpIds: [...(other.session.recentOpIds ?? []), ...opIds]
+  };
+};
 
 const pending = (bits: number): SharedOutboxOp => ({
   owner: bits & 1 ? 'other' : 'account-a',
@@ -99,12 +110,12 @@ it('checks all owner, trip, membership and crew changes while a file is in fligh
       }
     };
     await read;
-    expect(receiver.received !== null).toBe(bits === 0);
+    expect(receiver.received.length > 0).toBe(bits === 0);
     expect(receiver.file() !== null).toBe(bits === 0);
   }
 });
 
-it('accepts receipts only for the latest export and invalidates a preview on cloud progress', async () => {
+it('accepts receipts only for the latest export and retires confirmed previews', async () => {
   const sender = new NearbyLink(() => source('account-a', [pending(0)]));
   const other = source('account-b');
   const receiver = new NearbyLink(() => other);
@@ -116,9 +127,9 @@ it('accepts receipts only for the latest export and invalidates a preview on clo
   expect(sender.receipt).not.toBe('Receipt received');
   await sender.open(exportFile(receiver));
   expect(sender.receipt).toBe('Receipt received');
-  other.rev++;
+  advance(other, pending(0).opId);
   receiver.refresh();
-  expect(receiver.received).toBeNull();
+  expect(receiver.received).toEqual([]);
 });
 
 it('refuses malformed, oversized and foreign imports without replacing an existing preview', async () => {
@@ -126,36 +137,85 @@ it('refuses malformed, oversized and foreign imports without replacing an existi
   const receiver = new NearbyLink(() => source('account-b'));
   const file = exportFile(sender);
   await receiver.open(file);
-  const first = receiver.received;
+  const [first] = receiver.received;
   assert(first);
+  const next = { ...first, at: first.at + 1 };
   const rejected = [
     '{',
     'x'.repeat(1024 * 1024 + 1),
-    JSON.stringify({ ...first, sessionId: 'another-trip' }),
-    JSON.stringify({ ...first, memberRev: 3 }),
-    JSON.stringify({ ...first, rows: [{ title: 'x', detail: {} }] }),
+    JSON.stringify({ ...next, sessionId: 'another-trip' }),
+    JSON.stringify({ ...next, memberRev: 3 }),
+    JSON.stringify({ ...next, rows: [{ title: 'x', detail: {} }] }),
     JSON.stringify({ ...first, at: first.at - 1, rows: [] }),
-    JSON.stringify({ ...first, rev: 0 }),
-    JSON.stringify({ ...first, rows: [...first.rows, ...first.rows] }),
+    JSON.stringify({ ...next, rev: -1 }),
+    JSON.stringify({ ...next, receipts: ['a'.repeat(65)] }),
     JSON.stringify({
-      ...first,
+      ...next,
+      rows: [{ ...first.rows[0], target: 'invalid' }]
+    }),
+    JSON.stringify({ ...next, rows: [...first.rows, ...first.rows] }),
+    JSON.stringify({
+      ...next,
       rows: [{ ...first.rows[0], position: { lat: 91, lon: 0, accuracyM: 1 } }]
     }),
     JSON.stringify({
-      ...first,
+      ...next,
       type: 'offer',
       sdp: 'm=audio 9 UDP/TLS/RTP/SAVPF 111'
     }),
     JSON.stringify({
-      ...first,
+      ...next,
       rows: Array(2049).fill({ title: 'x', detail: '' })
     })
   ];
   for (const raw of rejected) {
     await receiver.open(new File([raw], 'krab.txt'));
     expect(receiver.error).toBeTruthy();
-    expect(receiver.received).toBe(first);
+    expect(receiver.received).toEqual([first]);
   }
+});
+
+it('keeps unrelated previews through cloud updates and reordered files, retiring only confirmed rows', async () => {
+  const op = pending(0);
+  const edit = { ...op, opId: 'newer-edit' };
+  const third = { ...op, opId: 'third-phone', owner: 'account-c' };
+  const a = source('account-a', [op]);
+  const b = source('account-b');
+  const host = new NearbyLink(() => a);
+  const receiver = new NearbyLink(() => b);
+  const crew = new NearbyLink(() => source('account-c', [third]));
+  const ids = () =>
+    receiver.received
+      .flatMap((p) => p.rows)
+      .map((row) => row.opId)
+      .sort();
+  const late = exportFile(host);
+  a.pending = [op, edit];
+  const newer = exportFile(host);
+  const firstRead = receiver.open(late);
+  const incoming = receiver.open(newer);
+  advance(b, 'unrelated');
+  receiver.refresh();
+  await Promise.all([firstRead, incoming]);
+  expect(ids()).toEqual([edit.opId, op.opId]);
+  await Promise.all([receiver.open(exportFile(crew)), receiver.open(late)]);
+  expect(ids()).toEqual([edit.opId, third.opId, op.opId]);
+
+  advance(b, op.opId);
+  receiver.refresh();
+  expect(ids()).toEqual([edit.opId, third.opId]);
+  await receiver.open(exportFile(host));
+  expect(ids()).toEqual([edit.opId, third.opId]);
+  a.pending = [];
+  await receiver.open(exportFile(host));
+  await receiver.open(newer);
+  expect(ids()).toEqual([third.opId]);
+  advance(b, edit.opId, third.opId);
+  receiver.refresh();
+  expect(ids()).toEqual([]);
+  const reopened = new NearbyLink(() => b);
+  await reopened.open(newer);
+  expect(reopened.received).toEqual([]);
 });
 
 it('checks every order of file completion, dismissal and confirmed cloud progress', async () => {
@@ -177,10 +237,10 @@ it('checks every order of file completion, dismissal and confirmed cloud progres
       if (step === 'read') await read;
       if (step === 'close') receiver.close();
       if (step === 'advance') {
-        other.rev++;
+        advance(other, pending(0).opId);
         receiver.refresh();
       }
-      expect(receiver.received !== null).toBe(
+      expect(receiver.received.length > 0).toBe(
         sequence[0] === 'read' && step === 'read'
       );
     }
@@ -237,7 +297,7 @@ it('guides crew only to the latest active mark across corrections, moves and col
     const receiver = new NearbyLink(() => source('account-b'));
     await receiver.open(exportFile(sender));
     expect(
-      receiver.received?.rows.flatMap((row) =>
+      receiver.received[0]?.rows.flatMap((row) =>
         row.position ? [row.position] : []
       )
     ).toEqual(expected[i]);

@@ -1,16 +1,16 @@
 import { Result } from 'effect';
+import { SHARED_LIMITS } from '#lib/features/trip/index.js';
 import {
   changesFor,
   FILE_LIMIT,
   readPacket,
+  unresolved,
   type Changes,
   type CrewSource,
   type Signal
 } from './nearby';
 
-type Source = CrewSource & { rev: number };
-
-export const crewKey = (source: Source | null) =>
+export const crewKey = (source: CrewSource | null) =>
   source &&
   JSON.stringify([
     source.owner,
@@ -50,7 +50,13 @@ type Phase =
 
 export class NearbyLink {
   phase = $state<Phase>('files');
-  received = $state.raw<Changes | null>(null);
+  #packets = $state.raw<readonly Changes[]>([]);
+  get received() {
+    return this.#packets.filter((packet) => packet.rows.length > 0);
+  }
+  get emptyPreview() {
+    return this.#packets.length > 0 && this.received.length === 0;
+  }
   receipt = $state('');
   error = $state('');
   code = $state('');
@@ -63,11 +69,11 @@ export class NearbyLink {
   #peer: string | null = null;
   #sentId: string | null = null;
   #sentRows = '';
-  #rev: number | undefined;
+  #lastExport = 0;
   #generation = 0;
-  readonly #source: () => Source | null;
+  readonly #source: () => CrewSource | null;
 
-  constructor(read: () => Source | null) {
+  constructor(read: () => CrewSource | null) {
     const key = crewKey(read());
     this.#source = () => {
       const source = read();
@@ -84,7 +90,7 @@ export class NearbyLink {
     pc?.close();
     this.phase = 'files';
     this.#signal = null;
-    this.received = null;
+    this.#packets = [];
     this.#sentId = null;
     this.#sentRows = '';
     this.#peerApproved = false;
@@ -94,7 +100,7 @@ export class NearbyLink {
     this.code = '';
   }
 
-  #envelope({ session }: Source) {
+  #envelope({ session }: CrewSource) {
     return {
       format: 'krab-crew-1' as const,
       sessionId: session.sessionId,
@@ -103,20 +109,21 @@ export class NearbyLink {
     };
   }
 
-  #changes(source: Source, rows: Changes['rows']): Changes {
+  #changes(source: CrewSource, rows: Changes['rows']): Changes {
     const id = crypto.randomUUID();
+    this.#lastExport = Math.max(Date.now(), this.#lastExport + 1);
     this.#sentId = id;
-    this.#sentRows = JSON.stringify([source.rev, rows]);
+    this.#sentRows = JSON.stringify(rows);
     this.receipt = 'Waiting for receipt';
     return {
       ...this.#envelope(source),
       type: 'changes',
       id,
       name: source.session.displayName,
-      at: Date.now(),
-      rev: source.rev,
+      at: this.#lastExport,
+      rev: source.confirmed.rev,
       rows,
-      receipt: this.received?.id ?? null
+      receipts: this.#packets.map((packet) => packet.id)
     };
   }
 
@@ -145,14 +152,10 @@ export class NearbyLink {
       this.close();
       return;
     }
-    if (this.#rev !== source.rev) {
-      this.#generation++;
-      this.received = null;
-    }
-    this.#rev = source.rev;
+    this.#packets = this.#packets.map((packet) => unresolved(packet, source));
     if (this.phase !== 'sharing' && !this.#sentId) return;
     const rows = changesFor(source);
-    if (this.#sentRows === JSON.stringify([source.rev, rows])) return;
+    if (this.#sentRows === JSON.stringify(rows)) return;
     if (this.phase === 'sharing') {
       this.#send(JSON.stringify(this.#changes(source, rows)));
     } else {
@@ -161,8 +164,27 @@ export class NearbyLink {
     }
   }
 
+  #accept(packet: Changes, source: CrewSource) {
+    const previous = this.#packets.find((other) => other.from === packet.from);
+    if (previous && packet.at <= previous.at) {
+      this.error = 'Older changes ignored';
+      return false;
+    }
+    if (!previous && this.#packets.length >= SHARED_LIMITS.maxMembers) {
+      this.error = 'Clear previews before adding crew';
+      return false;
+    }
+    this.#packets = [
+      ...this.#packets.filter((other) => other.from !== packet.from),
+      unresolved(packet, source)
+    ];
+    if (this.#sentId && packet.receipts.includes(this.#sentId))
+      this.receipt = 'Receipt received';
+    return true;
+  }
+
   async open(file: File) {
-    const gen = ++this.#generation;
+    const gen = this.#generation;
     const raw =
       file.size <= FILE_LIMIT ? await file.text().catch(() => null) : null;
     const source = this.#source();
@@ -174,16 +196,7 @@ export class NearbyLink {
     }
     this.error = '';
     if (packet.type === 'changes' && this.phase === 'files') {
-      if (
-        packet.rev < source.rev ||
-        (this.received?.from === packet.from && this.received.at > packet.at)
-      ) {
-        this.error = 'Older changes ignored';
-        return;
-      }
-      this.received = packet;
-      if (this.#sentId && packet.receipt === this.#sentId)
-        this.receipt = 'Receipt received';
+      this.#accept(packet, source);
     } else if (packet.type === 'offer' && this.phase === 'files') {
       await this.start(packet);
     } else if (packet.type === 'answer' && this.#pc && this.phase === 'offer') {
@@ -214,7 +227,7 @@ export class NearbyLink {
     });
   }
 
-  async #connect(source: Source, offer?: Signal) {
+  async #connect(source: CrewSource, offer?: Signal) {
     const pc = new RTCPeerConnection({ iceServers: [] });
     this.#pc = pc;
     this.#timer = setTimeout(() => {
@@ -309,12 +322,7 @@ export class NearbyLink {
       this.close('Check crew identity');
       return;
     }
-    if (packet.rev < source.rev) {
-      this.received = null;
-      return;
-    }
-    this.received = packet;
-    this.#send('received:' + packet.id);
+    if (this.#accept(packet, source)) this.#send('received:' + packet.id);
   }
 
   #send(raw: string) {

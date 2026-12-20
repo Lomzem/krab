@@ -204,7 +204,9 @@
           id="{idPrefix}-move"
           class="text-sm font-medium text-muted-foreground"
         >
-          Restarts the soak
+          {drop.alarm?.minutes
+            ? 'Restarts soak, clears alarm'
+            : 'Restarts the soak'}
         </p>
       </div>
       {#key [drop.id, drop.placementId, drop.alarm?.id, drop.correction?.id].join(':')}<SoakControls

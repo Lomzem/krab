@@ -3,6 +3,7 @@
   import UiInput from '#lib/shared/ui/UiInput.svelte';
   import { alarmTime, type Drop } from '#lib/features/trip/index.js';
   import type { GearSheetSession } from './gear-sheet.svelte';
+  import AlarmSoundControl from './AlarmSoundControl.svelte';
   import { PROBLEM } from './controls';
 
   let {
@@ -127,6 +128,9 @@
     {saved} min · {alertAt === null ? 'Acknowledged' : 'Alarm ' + time(alertAt)}
   </p>
 {/if}
+{#if alertAt !== null && panel !== 'alarm'}
+  <AlarmSoundControl sound={session.alarmSound} compact />
+{/if}
 {#if corrected}
   <p role="status" class="text-sm font-medium [overflow-wrap:anywhere]">
     Manual position · {corrected.reason}
@@ -161,25 +165,12 @@
     {#if invalid && !validMinutes}
       <p class={PROBLEM} role="alert">Enter 1 to 10080 minutes</p>
     {/if}
-    <p class="text-sm text-muted-foreground">Keep Krab open for alerts</p>
+    <div class="text-sm text-muted-foreground">
+      <p>Keep Krab open for alerts</p>
+      <p>Sound repeats every minute</p>
+    </div>
     <UiButton variant="primary" onclick={submit}>Set alarm</UiButton>
-    {#if session.alarmSound.status === 'on'}
-      <UiButton
-        onclick={() => {
-          session.alarmSound.disable();
-        }}>Mute alarms</UiButton
-      >
-    {:else}
-      <UiButton onclick={() => void session.alarmSound.enable()}
-        >Enable and test sound</UiButton
-      >
-      {#if session.alarmSound.status === 'unavailable'}<p
-          role="alert"
-          class={PROBLEM}
-        >
-          Sound unavailable
-        </p>{/if}
-    {/if}
+    <AlarmSoundControl sound={session.alarmSound} />
     {#if saved}
       <UiButton
         onclick={() => {

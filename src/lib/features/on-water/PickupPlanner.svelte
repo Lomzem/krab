@@ -1,6 +1,5 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
   import { Button } from '@ui-sdk/svelte/button';
   import type { Fix, GearRow } from '#lib/features/trip/index.js';
   import type { LatLon } from '#lib/shared/lat-lon.js';
@@ -8,6 +7,7 @@
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
   import UiInput from '#lib/shared/ui/UiInput.svelte';
+  import type { PickupDraft } from './pickup-draft.svelte';
   import {
     comparePickup,
     pickupOrder,
@@ -19,11 +19,13 @@
   } from './pickup-planner';
 
   let {
+    draft,
     rows,
     fix,
     launch,
     now
   }: {
+    draft: PickupDraft;
     rows: readonly GearRow[];
     fix: Fix | null;
     launch: LatLon | null;
@@ -31,24 +33,16 @@
   } = $props();
 
   const prefix = $props.id();
-  const edits = new SvelteMap<string, StopEdit>();
-  let order = $state.raw<string[]>([]);
-  let speed = $state('6');
-  let hauling = $state('2');
-  let returnBy = $state('');
-  let roundTrip = $state(false);
-  let editing = $state<string | null>(null);
-  let destination = $state('');
   const start = $derived(fix ?? launch);
   const route = $derived({
     start,
-    end: roundTrip ? start : (launch ?? start),
+    end: draft.roundTrip ? start : (launch ?? start),
     now,
-    knots: planningNumber(speed),
-    haul: planningNumber(hauling),
-    deadline: returnBy ? Date.parse(returnBy) : null
+    knots: planningNumber(draft.speed),
+    haul: planningNumber(draft.hauling),
+    deadline: draft.returnBy ? Date.parse(draft.returnBy) : null
   });
-  const stops = $derived(pickupStops(rows, order, edits));
+  const stops = $derived(pickupStops(rows, draft.order, draft.edits));
   const selected = $derived(stops.filter((stop) => stop.number));
   const missing = $derived(selected.find((stop) => !stop.position));
   const invalid = $derived(
@@ -58,14 +52,16 @@
   const invalidHaul = $derived(!validHaul(route.haul));
   const { plan, suggestion } = $derived(comparePickup(stops, route));
   const target = $derived(
-    /^\d+$/.test(destination) ? selected[Number(destination) - 1] : undefined
+    /^\d+$/.test(draft.destination)
+      ? selected[Number(draft.destination) - 1]
+      : undefined
   );
   const movable = $derived(
-    target && !target.edit.fixed && target.id !== editing
+    target && !target.edit.fixed && target.id !== draft.editing
   );
 
   const change = (id: string, patch: StopEdit) => {
-    edits.set(id, { ...edits.get(id), ...patch });
+    draft.edits.set(id, { ...draft.edits.get(id), ...patch });
   };
 
   const select = (which: 'all' | 'none' | 'located') => {
@@ -76,8 +72,8 @@
   };
 
   const move = (id: string, button: HTMLElement) => {
-    order = pickupOrder(stops, { id, to: Number(destination) });
-    destination = '';
+    draft.order = pickupOrder(stops, { id, to: Number(draft.destination) });
+    draft.destination = '';
     void tick().then(() =>
       button.closest('li')?.scrollIntoView({ block: 'nearest' })
     );
@@ -162,7 +158,7 @@
         <UiInput
           id="{prefix}-speed"
           inputmode="decimal"
-          bind:value={speed}
+          bind:value={draft.speed}
           aria-invalid={invalidSpeed}
         />
         {#if invalidSpeed}<p class="text-destructive">0.1 to 100 knots</p>{/if}
@@ -172,7 +168,7 @@
         <UiInput
           id="{prefix}-haul"
           inputmode="decimal"
-          bind:value={hauling}
+          bind:value={draft.hauling}
           aria-invalid={invalidHaul}
         />
         {#if invalidHaul}<p class="text-destructive">0 to 1440 min</p>{/if}
@@ -182,7 +178,7 @@
         <UiInput
           type="datetime-local"
           id="{prefix}-deadline"
-          bind:value={returnBy}
+          bind:value={draft.returnBy}
         />
       </div>
     </div>
@@ -192,18 +188,18 @@
         <legend class="mb-1 text-sm font-semibold">Return to</legend>
         <UiButton
           size="compact"
-          variant={roundTrip ? 'outline' : 'primary'}
-          aria-pressed={!roundTrip}
+          variant={draft.roundTrip ? 'outline' : 'primary'}
+          aria-pressed={!draft.roundTrip}
           onclick={() => {
-            roundTrip = false;
+            draft.roundTrip = false;
           }}>Launch</UiButton
         >
         <UiButton
           size="compact"
-          variant={roundTrip ? 'primary' : 'outline'}
-          aria-pressed={roundTrip}
+          variant={draft.roundTrip ? 'primary' : 'outline'}
+          aria-pressed={draft.roundTrip}
           onclick={() => {
-            roundTrip = true;
+            draft.roundTrip = true;
           }}>Current position</UiButton
         >
       </fieldset>
@@ -228,7 +224,7 @@
         <UiButton
           aria-describedby="{prefix}-estimate"
           onclick={() => {
-            order = suggestion.order;
+            draft.order = suggestion.order;
           }}
           >{suggestion.readyFirst ? 'Ready first' : 'Use suggested order'} · Return
           {time(suggestion.returnAt)}</UiButton
@@ -265,7 +261,7 @@
     <ol class="divide-y divide-border border-y border-border">
       {#each stops as stop (stop.id)}
         {@const leg = plan?.legs.get(stop.id)}
-        {@const open = editing === stop.id}
+        {@const open = draft.editing === stop.id}
         <li class="scroll-mt-36 py-2">
           <div class="flex items-center gap-1">
             <Button
@@ -323,8 +319,8 @@
                 aria-expanded={open}
                 aria-label="{open ? 'Done' : 'Edit'} {stop.name}"
                 onclick={() => {
-                  editing = open ? null : stop.id;
-                  destination = '';
+                  draft.editing = open ? null : stop.id;
+                  draft.destination = '';
                 }}>{open ? 'Done' : 'Edit'}</UiButton
               >
             {/if}
@@ -339,7 +335,7 @@
                 aria-pressed={!!stop.edit.fixed}
                 variant={stop.edit.fixed ? 'primary' : 'outline'}
                 onclick={() => {
-                  order = stops.map((item) => item.id);
+                  draft.order = stops.map((item) => item.id);
                   change(stop.id, { fixed: !stop.edit.fixed });
                 }}>Fix stop {stop.number}</UiButton
               >
@@ -349,7 +345,7 @@
                   <UiInput
                     id="{prefix}-move"
                     inputmode="numeric"
-                    bind:value={destination}
+                    bind:value={draft.destination}
                     placeholder={String(stop.number)}
                   />
                 </div>
@@ -360,7 +356,7 @@
                       move(stop.id, event.currentTarget);
                   }}>Move</UiButton
                 >
-                {#if destination && !movable}
+                {#if draft.destination && !movable}
                   <p class="col-span-full text-sm text-destructive">
                     {target?.edit.fixed ? 'Fixed stop' : 'Choose another stop'}
                   </p>

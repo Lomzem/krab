@@ -1,48 +1,61 @@
 ----------------------------- MODULE Preview -----------------------------
 EXTENDS Naturals
 
-Files == {1, 2}
-VARIABLES generation, token, finished, rev, dismissed, received, latest, eligible
-vars == <<generation, token, finished, rev, dismissed, received, latest, eligible>>
+Files == {1, 2, 3}
+Sender(f) == IF f = 3 THEN "B" ELSE "A"
+Rows(f) == CASE f = 1 -> {"pot", "net"} [] f = 3 -> {"move"} [] OTHER -> {}
+Operations == {"pot", "net", "move", "unrelated"}
+Empty == [peer \in {"A", "B"} |-> 0]
+
+VARIABLES generation, token, finished, confirmed, newest, visible, cancelled, completed
+vars == <<generation, token, finished, confirmed, newest, visible, cancelled, completed>>
 
 Init ==
-    /\ generation = 0 /\ token = [f \in Files |-> 0] /\ finished = {}
-    /\ rev = 1 /\ dismissed = FALSE /\ received = 0
-    /\ latest = 0 /\ eligible = {}
+    /\ generation = 1 /\ token = [f \in Files |-> 0] /\ finished = {}
+    /\ confirmed = {} /\ newest = Empty /\ visible = {}
+    /\ cancelled = {} /\ completed = {}
 
 Open(f) ==
     /\ token[f] = 0
-    /\ generation' = generation + 1
-    /\ token' = [token EXCEPT ![f] = generation + 1]
-    /\ latest' = f
-    /\ UNCHANGED <<finished, rev, dismissed, received, eligible>>
+    /\ token' = [token EXCEPT ![f] = generation]
+    /\ UNCHANGED <<generation, finished, confirmed, newest, visible, cancelled, completed>>
 
 Finish(f) ==
     /\ token[f] # 0 /\ f \notin finished
     /\ finished' = finished \cup {f}
-    /\ received' = IF token[f] = generation /\ f >= rev /\ f >= received
-                   THEN f ELSE received
-    /\ eligible' = IF f = latest /\ ~(f = 1 /\ rev = 2)
-                   THEN eligible \cup {f} ELSE eligible
-    /\ UNCHANGED <<generation, token, rev, dismissed, latest>>
+    /\ IF token[f] = generation /\ f > newest[Sender(f)]
+       THEN /\ newest' = [newest EXCEPT ![Sender(f)] = f]
+            /\ LET other == {id \in visible : id \notin Rows(newest[Sender(f)])}
+               IN visible' = other \cup (Rows(f) \ confirmed)
+       ELSE UNCHANGED <<newest, visible>>
+    /\ completed' = IF f \in cancelled THEN completed ELSE completed \cup {f}
+    /\ UNCHANGED <<generation, token, confirmed, cancelled>>
 
-Invalidate ==
+Close ==
+    /\ generation = 1
     /\ generation' = generation + 1
-    /\ received' = 0
-    /\ latest' = 0 /\ eligible' = {}
-    /\ UNCHANGED <<token, finished>>
+    /\ newest' = Empty /\ visible' = {}
+    /\ cancelled' = {f \in Files : token[f] # 0}
+    /\ completed' = {}
+    /\ UNCHANGED <<token, finished, confirmed>>
 
-Close == ~dismissed /\ dismissed' = TRUE /\ Invalidate /\ UNCHANGED rev
-Refresh == rev = 1 /\ rev' = 2 /\ Invalidate /\ UNCHANGED dismissed
-Done == finished = Files /\ dismissed /\ rev = 2 /\ UNCHANGED vars
+Refresh(id) ==
+    /\ id \in Operations \ confirmed
+    /\ confirmed' = confirmed \cup {id}
+    /\ visible' = visible \ {id}
+    /\ UNCHANGED <<generation, token, finished, newest, cancelled, completed>>
+
+Done == finished = Files /\ generation = 2 /\ confirmed = Operations /\ UNCHANGED vars
 
 Next ==
     \/ \E f \in Files : Open(f)
     \/ \E f \in Files : Finish(f)
     \/ Close
-    \/ Refresh
+    \/ \E id \in Operations : Refresh(id)
     \/ Done
 
 PreviewIsolation ==
-    received = (IF 2 \in eligible THEN 2 ELSE IF 1 \in eligible THEN 1 ELSE 0)
+    LET fromA == IF 1 \in completed /\ 2 \notin completed THEN {"pot", "net"} ELSE {}
+        fromB == IF 3 \in completed THEN {"move"} ELSE {}
+    IN visible = (fromA \cup fromB) \ confirmed
 =============================================================================

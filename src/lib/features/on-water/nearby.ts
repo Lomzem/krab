@@ -21,13 +21,15 @@ const Changes = Schema.Struct({
   ...envelope,
   type: Schema.Literal('changes'),
   id: Schema.NonEmptyString,
-  receipt: Schema.NullOr(Schema.NonEmptyString),
+  receipts: Schema.Array(Schema.NonEmptyString),
   name: Schema.String,
   at: Schema.Int,
   rev: Schema.Int,
   rows: Schema.Array(
     Schema.Struct({
       opId: Schema.NonEmptyString,
+      target: Schema.Literals(['drop', 'gear', 'session']),
+      targetId: Schema.NonEmptyString,
       position: Schema.NullOr(
         Schema.Struct({
           lat: Schema.Finite,
@@ -58,6 +60,13 @@ export type CrewSource = {
   owner: string;
   pending: readonly SharedOutboxOp[];
   view: SharedConfirmedState;
+  confirmed: SharedConfirmedState;
+};
+
+const targetOf = (op: SharedOutboxOp['op'], sessionId: string) => {
+  if ('dropId' in op) return { target: 'drop' as const, targetId: op.dropId };
+  if ('gearId' in op) return { target: 'gear' as const, targetId: op.gearId };
+  return { target: 'session' as const, targetId: sessionId };
 };
 
 export const changesFor = ({
@@ -88,11 +97,40 @@ export const changesFor = ({
         .join('\n');
       return {
         opId,
+        ...targetOf(op, session.sessionId),
         position: drop?.active && latestMark === opId ? drop.position : null,
         title: [name ?? 'Gear', OP_LABELS[op.type]].join(' · '),
         detail
       };
     });
+
+export const unresolved = (
+  packet: Changes,
+  { confirmed, session }: CrewSource
+): Changes => {
+  const recent = new Set(session.recentOpIds);
+  const historyStart = confirmed.rev - recent.size;
+  const rows = packet.rows.filter(({ opId, target, targetId }) => {
+    if (recent.has(opId)) return false;
+    if (target === 'session') return confirmed.endedAt === null;
+    const drop = target === 'drop' ? confirmed.drops[targetId] : undefined;
+    if (
+      drop &&
+      [
+        drop.createdOpId,
+        drop.lastMoveOpId,
+        drop.lastRetrievalOpId,
+        drop.alarm?.id,
+        drop.correction?.id
+      ].includes(opId)
+    )
+      return false;
+    if (packet.rev >= historyStart) return true;
+    const record = target === 'gear' ? confirmed.gear[targetId] : drop;
+    return !record || record.rev <= packet.rev;
+  });
+  return rows.length === packet.rows.length ? packet : { ...packet, rows };
+};
 
 export const readPacket = (
   raw: unknown,
@@ -120,7 +158,8 @@ export const readPacket = (
       packet.rev < 0 ||
       new Set(packet.rows.map((row) => row.opId)).size !== packet.rows.length ||
       packet.rows.some(
-        ({ opId, position }) =>
+        ({ opId, position, targetId }) =>
+          targetId.length > SHARED_LIMITS.maxIdChars ||
           opId.length > SHARED_LIMITS.maxIdChars ||
           (position !== null &&
             (Math.abs(position.lat) > 90 ||
@@ -129,7 +168,8 @@ export const readPacket = (
       ) ||
       packet.at < 0 ||
       packet.at > 8.64e15 ||
-      (packet.receipt !== null && packet.receipt.length > 64)
+      packet.receipts.length > SHARED_LIMITS.maxMembers ||
+      packet.receipts.some((id) => id.length > 64)
     )
       return null;
   } else if (

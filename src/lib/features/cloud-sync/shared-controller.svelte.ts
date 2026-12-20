@@ -586,7 +586,7 @@ export class SharedSessionController {
       session,
       view,
       pending: this.#nearbyPending,
-      rev: this.confirmed.rev
+      confirmed: this.confirmed
     };
   }
 

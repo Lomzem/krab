@@ -650,7 +650,11 @@ export const liveConvexTransport = (
     watchHead: (sessionId, onUpdate, onError, guest) =>
       subscribeQuery(
         'shared:watchHead',
-        { sessionId, ...(guest !== undefined ? { guest } : {}) },
+        {
+          sessionId,
+          supportsSoak: true,
+          ...(guest !== undefined ? { guest } : {})
+        },
         (raw, runtime) => runtime.decodeSharedHead(raw),
         onUpdate,
         onError
@@ -732,6 +736,7 @@ export const liveConvexTransport = (
       runQuery(
         'shared:pullOps',
         {
+          supportsSoak: true,
           sessionId: args.sessionId,
           afterRev: args.afterRev,
           ...(args.limit !== undefined ? { limit: args.limit } : {}),
