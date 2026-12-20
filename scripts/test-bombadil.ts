@@ -29,8 +29,15 @@ import {
   type RelaySocket,
   type RelayUser
 } from '../e2e/convex-relay';
+import { stationaryFixes } from '../e2e/held-geolocation';
 
-const SCENARIOS = ['solo-320', 'solo-393', 'shared-393', 'guest-393'] as const;
+const SCENARIOS = [
+  'solo-320',
+  'solo-393',
+  'water-393',
+  'shared-393',
+  'guest-393'
+] as const;
 type ScenarioName = (typeof SCENARIOS)[number];
 type ScenarioMode = 'solo' | 'shared' | 'guest';
 
@@ -56,6 +63,13 @@ const SCENARIO_CONFIGS: Record<ScenarioName, ScenarioConfig> = {
     height: 852,
     specPath: 'e2e/bombadil/solo.bombadil.ts',
     mode: 'solo'
+  },
+  'water-393': {
+    name: 'water-393',
+    width: 393,
+    height: 852,
+    specPath: 'e2e/bombadil/water.bombadil.ts',
+    mode: 'shared'
   },
   'shared-393': {
     name: 'shared-393',
@@ -191,7 +205,7 @@ export const parseArgs = (argv: readonly string[]): BombadilCliArgs => {
   if (reproduce !== null) {
     assert.ok(
       scenarioArg !== 'all',
-      '--reproduce requires an explicit single --scenario (solo-320, solo-393, shared-393, or guest-393)'
+      `--reproduce requires an explicit single --scenario (${SCENARIOS.join(', ')})`
     );
   }
   const scenarios: readonly ScenarioName[] =
@@ -199,7 +213,7 @@ export const parseArgs = (argv: readonly string[]): BombadilCliArgs => {
   for (const name of scenarios) {
     assert.ok(
       (SCENARIOS as readonly string[]).includes(name),
-      `Unknown --scenario "${name}". Expected solo-320, solo-393, shared-393, guest-393, or all`
+      `Unknown --scenario "${name}". Expected ${SCENARIOS.join(', ')}, or all`
     );
   }
   return { scenarios, duration, traceDir, forceBuild, reproduce };
@@ -370,8 +384,24 @@ const reservePort = (): Promise<number> =>
     });
   });
 
-const serveTileFixture = (route: Route) =>
-  new URL(route.request().url()).pathname.endsWith('.png')
+const serveTileFixture = (route: Route) => {
+  const path = new URL(route.request().url()).pathname;
+  if (path === '/planet') {
+    return route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: {
+        tiles: ['https://tiles.openfreemap.org/planet/fixture/{z}/{x}/{y}.pbf']
+      }
+    });
+  }
+  if (path.endsWith('.pbf')) {
+    return route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      contentType: 'application/vnd.mapbox-vector-tile',
+      body: Buffer.from([26, 9, 10, 5, ...Buffer.from('water'), 120, 2])
+    });
+  }
+  return path.endsWith('.png')
     ? route.fulfill({
         contentType: 'image/png',
         headers: { 'access-control-allow-origin': '*' },
@@ -381,6 +411,7 @@ const serveTileFixture = (route: Route) =>
         json: STREET_STYLE,
         headers: { 'access-control-allow-origin': '*' }
       });
+};
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -680,6 +711,35 @@ const uiSnapOf = (step: TraceStep): Record<string, unknown> | null => {
     }
   }
   return null;
+};
+
+const evaluateWaterCoverage = (
+  steps: readonly TraceStep[]
+): CoverageSummary => {
+  const checks: Record<string, boolean> = {
+    snoozed: false,
+    acknowledged: false,
+    corrected: false,
+    planned: false,
+    skipped: false,
+    recording: false,
+    paused: false,
+    downloaded: false,
+    offlineMap: false,
+    nearby: false
+  };
+  let nonWaitActions = 0;
+  for (const step of steps) {
+    if (step.action && step.action !== 'Wait') nonWaitActions += 1;
+    const water = step.snapshots?.find(
+      (entry) => entry.name === 'water'
+    )?.value;
+    for (const key of Object.keys(checks)) {
+      if (water?.[key] === true) checks[key] = true;
+    }
+  }
+  const missing = Object.keys(checks).filter((key) => !checks[key]);
+  return { steps: steps.length, nonWaitActions, checks, missing };
 };
 
 const evaluateSoloCoverage = (steps: readonly TraceStep[]): CoverageSummary => {
@@ -1205,6 +1265,35 @@ const runScenario = async (
 
   const handleControl = async (command: string): Promise<void> => {
     controlCounts[command] = (controlCounts[command] ?? 0) + 1;
+    if (
+      command === 'waitForAlarm' &&
+      config.name === 'water-393' &&
+      primaryPage
+    ) {
+      const minutes = controlCounts[command] === 1 ? 30 : 10;
+      const now = await primaryPage.evaluate(() => Date.now());
+      await primaryPage.clock.setSystemTime(now + minutes * 60_000);
+      await primaryPage.evaluate(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      return;
+    }
+    if (
+      command === 'goOffline' &&
+      config.name === 'water-393' &&
+      primaryContext &&
+      hostHandle
+    ) {
+      const context = primaryContext;
+      const host = hostHandle;
+      scheduleTimer(80, () => {
+        host.setOffline(true);
+        void context.setOffline(true).catch((error: unknown) => {
+          if (!disposed) recordPartnerError('goOffline', error);
+        });
+      });
+      return;
+    }
     if (command === 'partnerEditPot1') {
       if (!partnerPage) {
         const msg = 'partnerEditPot1: missing partner page';
@@ -1338,7 +1427,11 @@ const runScenario = async (
     });
     primaryContext.on('request', (request) => {
       const reqUrl = request.url();
-      if (reqUrl.includes('-47.1234') || reqUrl.includes('-128.6543')) {
+      if (
+        reqUrl.includes('-47.1234') ||
+        reqUrl.includes('-128.6543') ||
+        reqUrl.includes('-47.129')
+      ) {
         leakedNetworkUrls.push(reqUrl);
       }
     });
@@ -1346,12 +1439,25 @@ const runScenario = async (
       localStorage.setItem('krab.location-explained', 'yes');
     });
 
+    if (config.name === 'water-393') {
+      await stationaryFixes(primaryContext);
+      await primaryPage.clock.install();
+      await primaryContext.route('https://tiles.openfreemap.org/**', (route) =>
+        controlCounts.goOffline
+          ? route.abort('internetdisconnected')
+          : serveTileFixture(route)
+      );
+    }
     if (config.mode === 'shared') {
       const relay = createConvexRelay();
       hostHandle = await relay.attachContext(
         primaryContext,
         [HOST_USER, OTHER_USER],
-        { initialSignedIn: HOST_USER.userId, routeWebSocket: false }
+        {
+          initialSignedIn: HOST_USER.userId,
+          routeWebSocket: false,
+          routeTiles: config.name !== 'water-393'
+        }
       );
       await primaryContext.addInitScript((targetWsUrl: string) => {
         const NativeWebSocket = window.WebSocket;
@@ -1515,7 +1621,9 @@ const runScenario = async (
         })
       : [];
     let coverage: CoverageSummary;
-    if (config.mode === 'shared') {
+    if (config.name === 'water-393') {
+      coverage = evaluateWaterCoverage(steps);
+    } else if (config.mode === 'shared') {
       coverage = evaluateSharedCoverage(steps, controlCounts);
     } else if (config.mode === 'guest') {
       coverage = evaluateGuestCoverage(steps);
@@ -1577,9 +1685,9 @@ const main = async () => {
   );
 
   await mkdir(args.traceDir, { recursive: true });
-  const needsShared =
-    args.scenarios.includes('shared-393') ||
-    args.scenarios.includes('guest-393');
+  const needsShared = args.scenarios.some(
+    (name) => SCENARIO_CONFIGS[name].mode !== 'solo'
+  );
   ensureAppBuilt(repoRoot, needsShared, args.forceBuild);
 
   console.log(

@@ -276,6 +276,14 @@ const findTarget = (
 ): ClickTarget | null =>
   makeTarget(doc, win, findButton(root, doc, win, match));
 
+export const buttonsIn = (doc: Document, win: Window, root: ParentNode) =>
+  visibleButtonsIn(root, win)
+    .filter((el) => !isDisabledControl(el))
+    .map((el) => ({
+      label: accessibleLabel(doc, el),
+      target: makeTarget(doc, win, el)
+    }));
+
 const labelTextOf = (labelEl: HTMLElement): string => {
   const parts: string[] = [];
   for (const child of labelEl.childNodes) {
@@ -285,7 +293,7 @@ const labelTextOf = (labelEl: HTMLElement): string => {
   return parts.join(' ');
 };
 
-const valueByLabel = (
+export const valueByLabel = (
   root: ParentNode,
   doc: Document,
   labelPattern: RegExp
