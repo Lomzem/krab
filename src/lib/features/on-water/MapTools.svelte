@@ -196,7 +196,7 @@
     {/if}
   {/snippet}
   {#if !page}
-    <div class="grid gap-2">
+    <div class="grid gap-2" data-drawer-no-drag>
       {#each pages as entry, i (entry)}
         <UiButton
           class="justify-between"

@@ -100,6 +100,28 @@ test.describe('offline', () => {
     await expect(page.getByText('Saved area', { exact: true })).toBeHidden();
   });
 });
+
+const tapTest = test.extend({ browserName: 'chromium' });
+tapTest(
+  'a tap opens the chosen map tool and Close returns to the map',
+  async ({ page }) => {
+    const button = (name: string) =>
+      page.getByRole('button', { name, exact: true });
+    await page.goto('/');
+    await button('Turn on location').tap();
+    await positionReady(page);
+    for (const tool of ['Boat tracking', 'Pickup planner']) {
+      await button('Map tools').tap();
+      await button(tool).tap();
+      const sheet = page.getByRole('dialog', { name: tool });
+      await expect(sheet).toBeVisible();
+      await sheet.getByRole('button', { name: 'Close' }).tap();
+      await expect(page.getByRole('dialog')).toBeHidden();
+      await expect(button('Map tools')).toBeVisible();
+    }
+  }
+);
+
 test('the launch track follows the first drop, pauses on reload and clears with its trip', async ({
   page
 }) => {
