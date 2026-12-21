@@ -32,7 +32,7 @@ type Soak = SoakFields & {
   readonly noPosition: Missing | null;
 };
 
-export type SoakChange =
+type SoakChange =
   | { readonly type: 'alarm'; readonly minutes: number | null }
   | { readonly type: 'acknowledge' }
   | { readonly type: 'snooze' }
@@ -60,21 +60,6 @@ const isCorrection = (change: SoakChange) =>
 
 const revision = (drop: Soak, change: SoakChange) =>
   (isCorrection(change) ? drop.correction?.id : drop.alarm?.id) ?? null;
-
-export const adjustment = (
-  drop: Soak & { readonly id: string },
-  change: SoakChange,
-  at: number
-): AdjustSoakOp => ({
-  type: 'adjustSoak',
-  dropId: drop.id,
-  placedAt: drop.placedAt,
-  moveCount: drop.moves?.length ?? 0,
-  ...(drop.placementId && { placementId: drop.placementId }),
-  expectedId: revision(drop, change),
-  at,
-  change
-});
 
 const timestamp = (n: unknown): n is number =>
   typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 8.64e15;
@@ -166,14 +151,8 @@ export const soakFields = ({
   ...(correction && { correction })
 });
 
-export const soakTarget = (drop: Pick<Soak, 'alarm' | 'placedAt'>) =>
+const soakTarget = (drop: Pick<Soak, 'alarm' | 'placedAt'>) =>
   drop.alarm?.minutes ? drop.placedAt + drop.alarm.minutes * 60000 : null;
-
-export const alarmTime = (drop: Pick<Soak, 'alarm' | 'placedAt'>) => {
-  const target = soakTarget(drop);
-  if (target === null || drop.alarm?.acknowledged) return null;
-  return Math.max(target, drop.alarm?.snoozedUntil ?? target);
-};
 
 const originalOf = ({
   position,

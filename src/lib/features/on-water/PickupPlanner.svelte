@@ -312,7 +312,7 @@
                   {#if stop.invalidExtra || stop.invalidSoak}<span
                       class="text-destructive">Check minutes</span
                     >
-                  {:else if stop.target !== null || stop.edit.soak || leg?.wait}<span
+                  {:else if stop.edit.soak || leg?.wait}<span
                       >Ready {time(stop.readyAt)}</span
                     >{/if}
                   {#if stop.extra > 0 && !stop.invalidExtra}<span
@@ -423,9 +423,6 @@
                   class="col-span-full text-sm text-destructive"
                 >
                   Travel 0 to 1440 min
-                </p>{/if}
-              {#if stop.target !== null}<p class="col-span-full text-sm">
-                  Alarm target {time(stop.target)}
                 </p>{/if}
             </div>
           {/if}

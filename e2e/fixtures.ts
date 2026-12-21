@@ -6,6 +6,7 @@ import {
   type Route
 } from '@playwright/test';
 
+import type { Drop } from '../src/lib/features/trip/index';
 import { stationaryFixes } from './held-geolocation';
 
 export { expect };
@@ -301,6 +302,10 @@ type SeededTrip = {
   endedAt: number | null;
   pots: number;
   collected: number;
+  firstPlacement?: Pick<
+    Drop,
+    'position' | 'noPosition' | 'alarm' | 'correction'
+  >;
 };
 
 const seededTrip = ({
@@ -308,7 +313,8 @@ const seededTrip = ({
   startedAt,
   endedAt,
   pots,
-  collected
+  collected,
+  firstPlacement
 }: SeededTrip) => {
   const gear = Array.from({ length: pots }, (_, index) => ({
     id: `${id}-pot-${String(index + 1)}`,
@@ -332,7 +338,8 @@ const seededTrip = ({
       label: '',
       bait: '',
       depthFt: null,
-      notes: ''
+      notes: '',
+      ...(index === 0 && firstPlacement)
     })),
     next: { pot: pots + 1, net: 1 }
   };

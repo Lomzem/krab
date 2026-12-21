@@ -208,7 +208,7 @@ test('the launch track follows the first drop, pauses on reload and clears with 
   await expect.poll(tracks).toEqual([]);
 });
 
-test('the planner includes the soak alarm in the deadline and keeps edits on reconnect', async ({
+test('the planner includes minimum soak in the deadline and keeps edits on reconnect', async ({
   page,
   context
 }) => {
@@ -220,16 +220,14 @@ test('the planner includes the soak alarm in the deadline and keeps edits on rec
   await positionReady(page);
   await button('Drop pot').click();
   await expect(toastOf(page)).toContainText('Pot 1 dropped');
-  await button(/^Pot 1,/).click();
-  await button('Soak alarm').click();
-  await button('30 min').click();
-  await expect(page.getByText(/30 min · Alarm/)).toBeVisible();
-  await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
   await button('Map tools').click();
   await button('Pickup planner').click();
   const sheet = page.getByRole('dialog', { name: 'Pickup planner' });
   await expect(sheet).toContainText('Straight-line estimates');
   await expect(sheet).toContainText('1 of 1 selected');
+  await button('Edit Pot 1').click();
+  await sheet.getByLabel('Minimum soak (min)').fill('30');
+  await button('Done Pot 1').click();
   await expect(sheet).toContainText('Ready 12:30');
   await button('Trip settings').click();
   await page.getByLabel('Return by').fill('2030-06-07T12:20');

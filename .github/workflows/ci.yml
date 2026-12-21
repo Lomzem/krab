@@ -162,20 +162,18 @@ jobs:
           bun-version-file: package.json
       - name: Run TLA+ model check
         run: bun run test:tla -- --lane ${{ matrix.lane }}
-      - name: Check soak and nearby crew models
+      - name: Check legacy soak operations
         if: matrix.lane == 'protocol'
         working-directory: tla/on-water
         run: |
-          for model in Soak Preview; do
-            "$JAVA_HOME_21_X64/bin/java" -XX:+UseParallelGC -cp "$GITHUB_WORKSPACE/.tools/tla2tools.jar" tlc2.TLC -workers 1 -config "$model.cfg" "$model.tla"
-          done
+          "$JAVA_HOME_21_X64/bin/java" -XX:+UseParallelGC -cp "$GITHUB_WORKSPACE/.tools/tla2tools.jar" tlc2.TLC -workers 1 -config Soak.cfg Soak.tla
 
   properties:
     name: test:properties ${{ matrix.scenario }}
     env:
-      PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393' || matrix.scenario == 'water-393') && 'pk_test_ZmljdGlvbmFsLWNyZXctNDIuY2xlcmsuYWNjb3VudHMuZGV2JA==' || '' }}
-      PUBLIC_CONVEX_URL: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393' || matrix.scenario == 'water-393') && 'https://fictional-crew-42.convex.cloud' || '' }}
-      PUBLIC_GOOGLE_SIGN_IN: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393' || matrix.scenario == 'water-393') && 'true' || '' }}
+      PUBLIC_CLERK_PUBLISHABLE_KEY: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393') && 'pk_test_ZmljdGlvbmFsLWNyZXctNDIuY2xlcmsuYWNjb3VudHMuZGV2JA==' || '' }}
+      PUBLIC_CONVEX_URL: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393') && 'https://fictional-crew-42.convex.cloud' || '' }}
+      PUBLIC_GOOGLE_SIGN_IN: ${{ (matrix.scenario == 'shared-393' || matrix.scenario == 'guest-393') && 'true' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     container:

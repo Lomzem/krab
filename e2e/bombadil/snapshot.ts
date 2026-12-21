@@ -293,7 +293,7 @@ const labelTextOf = (labelEl: HTMLElement): string => {
   return parts.join(' ');
 };
 
-export const valueByLabel = (
+const valueByLabel = (
   root: ParentNode,
   doc: Document,
   labelPattern: RegExp

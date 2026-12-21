@@ -351,7 +351,6 @@ export type SharedRemoteOp = {
 };
 
 export type SharedSessionMeta = {
-  readonly recentOpIds?: readonly string[];
   readonly sessionId: string;
   readonly hostUserId: string;
   readonly startedAt: number;
@@ -788,7 +787,6 @@ export const isSharedSnapshotOk = (v: unknown): v is SharedSnapshotOk =>
 
 const isSessionMeta = (v: unknown): v is SharedSessionMeta =>
   isRec(v) &&
-  isOpt(v.recentOpIds, isStrArr) &&
   isStr(v.sessionId) &&
   isStr(v.hostUserId) &&
   isNum(v.startedAt) &&

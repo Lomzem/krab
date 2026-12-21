@@ -2,7 +2,6 @@ import {
   distanceFt,
   isInWater,
   metresToFeet,
-  soakTarget,
   type GearRow
 } from '#lib/features/trip/index.js';
 import type { LatLon } from '#lib/shared/lat-lon.js';
@@ -45,11 +44,6 @@ export const pickupStops = (
       const edit = edits.get(drop.id) ?? {};
       const soak = planningNumber(edit.soak || '0');
       const extra = planningNumber(edit.extra || '0');
-      const target = soakTarget(drop);
-      const readyAt = Math.max(
-        drop.placedAt + soak * MINUTE,
-        target ?? drop.placedAt
-      );
       return {
         id: drop.id,
         name,
@@ -57,8 +51,7 @@ export const pickupStops = (
         position: drop.position,
         rough,
         edit,
-        target,
-        readyAt,
+        readyAt: drop.placedAt + soak * MINUTE,
         extra,
         number: edit.skipped ? null : ++number,
         invalidSoak: !(soak <= 10080),

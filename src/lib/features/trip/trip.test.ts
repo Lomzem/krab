@@ -1,4 +1,3 @@
-import { adjustment, alarmTime } from './index';
 import { Effect, Result } from 'effect';
 import {
   IDBDatabase,
@@ -3576,64 +3575,41 @@ it('dates and lists a trip with 200,000 drops', () => {
   ).toBe(200_000);
 });
 
-it('restores an absent mark without moving gear and persists its alarm through reopen and move undo', async () => {
+it('keeps the stored position through a move and undo despite legacy alarms', async () => {
   const setup = harness();
-  setup.state.denied = true;
-  setup.state.fix = null;
-  const book = await setup.open();
-  const { trip, drop } = await place(book, 'pot');
-  const adjust = async (d: Drop, change: Parameters<typeof adjustment>[1]) =>
-    (
-      await run(
-        book.adjustSoak(trip.id, adjustment(d, change, setup.state.now))
-      )
-    ).drops[0];
-  const alarm = await adjust(drop, { type: 'alarm', minutes: 30 });
-  const fix = {
-    type: 'correction',
-    lat: 0,
-    lon: -140,
-    reason: 'Missed fix'
-  } as const;
-  const corrected = await adjust(alarm, fix);
-  const changed = await adjust(corrected, {
-    ...fix,
-    lat: 2,
-    reason: 'Wrong latitude'
-  });
-  const reopened = await run(activeIn(await setup.open()));
-  expect(reopened?.drops).toEqual([changed]);
-  expect(changed).toMatchObject({
-    placedAt: T0,
-    position: { lat: 2, lon: -140 },
+  const { trip, drop } = await place(await setup.open(), 'pot');
+  const marked = {
+    ...drop,
+    position: { lat: 2, lon: -140, accuracyM: 0 },
+    noPosition: null,
     correction: {
-      original: { position: null, noPosition: drop.noPosition },
-      reason: 'Wrong latitude'
-    }
-  });
-  expect(changed.moves).toBeUndefined();
-  expect(alarmTime(changed)).toBe(T0 + 1800000);
-  const restored = await adjust(changed, { type: 'restore' });
-  expect(restored.position).toBeNull();
-  expect(restored.noPosition).toBe(drop.noPosition);
-  setup.state.denied = false;
-  setup.advance(60000);
-  setup.report({ ...SEA, accuracyM: 3, at: setup.state.now });
-  const { trip: moved, move } = await run(book.moveDrop(drop.id));
-  expect(moved.drops[0].alarm).toBeUndefined();
-  expect(moved.drops[0].correction).toBeUndefined();
-  expect(
-    await run(
-      Effect.flip(
-        book.adjustSoak(trip.id, adjustment(restored, fix, setup.state.now))
-      )
-    )
-  ).toMatchObject({ _tag: 'DropChanged' });
-  await run(book.undoMove(move));
-  expect((await run(activeIn(book)))?.drops).toEqual([restored]);
+      id: 'fix',
+      at: T0,
+      original: { position: drop.position, noPosition: drop.noPosition },
+      reason: 'Wrong mark'
+    },
+    alarm: { id: 'old', at: T0, minutes: 30 }
+  };
+  await withStoredTrips(setup.idb, 'readwrite', (trips) =>
+    trips.put({ ...trip, drops: [marked] })
+  );
+  const book = await setup.open();
+  expect((await run(activeIn(book)))?.drops).toEqual([marked]);
+  const moved = await run(book.moveDrop(drop.id));
+  const current = moved.trip.drops[0];
+  expect(current.alarm).toBeUndefined();
+  expect(current.correction).toBeUndefined();
+  await withStoredTrips(setup.idb, 'readwrite', (trips) =>
+    trips.put({
+      ...moved.trip,
+      drops: [{ ...current, alarm: { id: 'later', at: T0, minutes: 60 } }]
+    })
+  );
+  await run(book.undoMove(moved.move));
+  expect((await run(activeIn(await setup.open())))?.drops).toEqual([marked]);
 });
 
-it.each(['replacement', 'alarm', 'correction'] as const)(
+it.each(['replacement', 'correction'] as const)(
   'retained move undo cannot erase a later %s at the same time',
   async (later) => {
     const setup = harness();
@@ -3644,15 +3620,19 @@ it.each(['replacement', 'alarm', 'correction'] as const)(
       await run(book.undoMove(moved.move));
       await run(book.moveDrop(drop.id));
     } else {
-      const change =
-        later === 'alarm'
-          ? { type: later, minutes: 30 }
-          : { type: later, lat: 1, lon: -140, reason: 'Wrong mark' };
-      await run(
-        book.adjustSoak(
-          moved.trip.id,
-          adjustment(moved.trip.drops[0], change, setup.state.now)
-        )
+      const current = moved.trip.drops[0];
+      const corrected = {
+        ...current,
+        position: { lat: 1, lon: -140, accuracyM: 0 },
+        correction: {
+          id: 'legacy',
+          at: T0,
+          original: { position: current.position, noPosition: null },
+          reason: 'Wrong mark'
+        }
+      };
+      await withStoredTrips(setup.idb, 'readwrite', (trips) =>
+        trips.put({ ...moved.trip, drops: [corrected] })
       );
     }
     const before = await run(activeIn(book));
