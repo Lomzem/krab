@@ -456,11 +456,14 @@
   });
 
   $effect(() => {
-    const timer = setInterval(() => {
+    const update = () => {
       now = Date.now();
-    }, TICK_MS);
+    };
+    document.addEventListener('visibilitychange', update);
+    const timer = setInterval(update, TICK_MS);
     return () => {
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', update);
     };
   });
 

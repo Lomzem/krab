@@ -121,6 +121,11 @@ test('an older trip keeps its corrected mark and elapsed soak without alarms or 
   await expect(row).toContainText('20 min in the water');
   await expect(row).toContainText('330 ft');
   await expect(page.getByRole('button', { name: /Soak due/ })).toHaveCount(0);
+  await page.clock.setFixedTime(new Date(PAUSED.getTime() + 5 * 60_000));
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event('visibilitychange'))
+  );
+  await expect(row).toContainText('25 min in the water');
   await row.click();
   const sheet = page.getByRole('dialog');
   await expect(sheet.getByRole('button', { name: 'Move here' })).toBeVisible();
