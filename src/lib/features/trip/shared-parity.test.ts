@@ -7,7 +7,7 @@ import {
   SESSION_BASE_BYTES,
   type SharedConfirmedState as ServerState
 } from '../../../../convex/sharedReducer';
-import { adjustment, decodeTrip } from './index';
+import { decodeTrip } from './index';
 import {
   applySharedOp as clientApplySharedOp,
   entityKeysOf as clientEntityKeysOf,
@@ -532,12 +532,16 @@ it('rejects a correction for an undone move when its replacement has the same ti
     })
   ).toBe(true);
   expect(send('first', move('a', 1))).toBe(true);
-  const correct = () =>
-    adjustment(
-      projectSharedTrip(state).drops[0],
-      { type: 'correction', lat: 3, lon: -140, reason: 'Missed fix' },
-      T0 + 1
-    );
+  const correct = (): ClientOp => ({
+    type: 'adjustSoak',
+    dropId,
+    placedAt: T0,
+    moveCount: 1,
+    placementId: projectSharedTrip(state).drops[0].placementId,
+    expectedId: null,
+    at: T0 + 1,
+    change: { type: 'correction', lat: 3, lon: -140, reason: 'Missed fix' }
+  });
   const stale = correct();
   expect(
     send('undo', {

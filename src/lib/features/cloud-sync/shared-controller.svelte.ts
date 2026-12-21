@@ -564,32 +564,6 @@ export class SharedSessionController {
   #discardedRecovery = $state.raw<SharedRecoveryItem | null>(null);
   pendingJoin = $state.raw<PendingJoin | null>(null);
   pendingCount = $state(0);
-  #nearbyPending = $state.raw<readonly SharedOutboxOp[]>([]);
-  #nearbyOwner = $state<string | null>(null);
-
-  get nearbySource() {
-    const owner = this.owner;
-    const session = this.session;
-    const view = this.replayed;
-    if (
-      !owner ||
-      owner !== this.#nearbyOwner ||
-      !session ||
-      !view ||
-      !this.confirmed ||
-      session.endedAt !== null ||
-      view.sessionId !== session.sessionId
-    )
-      return null;
-    return {
-      owner,
-      session,
-      view,
-      pending: this.#nearbyPending,
-      confirmed: this.confirmed
-    };
-  }
-
   inFlight = $state(false);
   #guestState = $state.raw<GuestStorageState>(EMPTY_GUEST_STATE);
   #anonCooldownUntil = $state(0);
@@ -2356,7 +2330,6 @@ export class SharedSessionController {
   #syncFromStore(state: SharedLocalState): void {
     const owner = this.owner;
     this.#syncRecovery(state.recovery);
-    this.#nearbyOwner = state.owner;
     if (owner === null) {
       this.session = null;
       this.confirmed = null;
@@ -2382,7 +2355,6 @@ export class SharedSessionController {
       this.replayed = runtime
         ? runtime.replaySharedState(activeConfirmed, activeOutbox)
         : activeConfirmed;
-      this.#nearbyPending = activeOutbox;
       this.pendingCount = activeOutbox.filter(
         (entry) => entry.supersededAtRev === undefined
       ).length;

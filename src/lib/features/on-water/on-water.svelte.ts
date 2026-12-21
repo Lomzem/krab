@@ -8,7 +8,6 @@ import {
   roughness,
   tripBook,
   type CheckedDetails,
-  type AdjustSoakOp,
   type Deletion,
   type DropAttempt,
   type DropCapture,
@@ -760,22 +759,6 @@ export class OnWater {
     return resultOf(effect).finally(() => {
       this.#saving = this.#saving.filter((pending) => pending !== ids);
     });
-  }
-
-  async adjustSoak(
-    tripId: string,
-    op: AdjustSoakOp
-  ): Promise<SaveProblem | null> {
-    if (tripId !== this.trip?.id) return 'gone';
-    if (this.#shared?.isSharedDrop(op.dropId, tripId))
-      return this.#shared.adjustSoak(op);
-    const saved = await this.#trackSave(
-      [op.dropId],
-      this.#book.adjustSoak(tripId, op)
-    );
-    if (Result.isSuccess(saved)) return null;
-    if (saved.failure._tag === 'DropChanged') await this.reload();
-    return PROBLEMS[saved.failure._tag];
   }
 
   async save(

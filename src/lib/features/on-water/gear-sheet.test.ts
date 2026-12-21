@@ -64,7 +64,6 @@ const sessionWith = (overrides: Partial<SheetCommands> = {}) => {
   const commands: SheetCommands = {
     trips: () => [TRIP],
     prepared: () => [],
-    adjustSoak: vi.fn(() => Promise.resolve(null)),
     save: vi.fn(() => Promise.resolve(null)),
     reassign: vi.fn(() => Promise.resolve(null)),
     collect: vi.fn(() => Promise.resolve()),
@@ -110,7 +109,6 @@ const onWaterSheet = async ({
   const session = new GearSheetSession({
     trips: () => (water.trip ? [water.trip, ...water.past] : water.past),
     prepared: () => [],
-    adjustSoak: (tripId, op) => water.adjustSoak(tripId, op),
     save: (id, edit, kind) => water.save(id, edit, kind),
     reassign: (id, code, swapId) => water.reassign(id, code, swapId),
     collect: (id) => water.collect(id),

@@ -10,8 +10,7 @@
     gearName,
     sanitizeDisplayName,
     type SharedConflict,
-    type SharedMember,
-    type Fix
+    type SharedMember
   } from '#lib/features/trip/index.js';
   import Icon from '#lib/shared/Icon.svelte';
   import UiButton from '#lib/shared/ui/UiButton.svelte';
@@ -25,8 +24,6 @@
   } from './crew-text';
   import type { Notice } from './on-water.svelte';
   import RecoveryList from './RecoveryList.svelte';
-  import NearbyCrew from './NearbyCrew.svelte';
-  import { crewKey, NearbyLink } from './nearby-link.svelte';
   import Sheet from './Sheet.svelte';
 
   const NAME_ID = 'crew-display-name';
@@ -54,7 +51,6 @@
   let {
     open,
     shared,
-    fix,
     onclose,
     onend,
     returnFocus,
@@ -62,7 +58,6 @@
   }: {
     open: boolean;
     shared: SharedSessionController;
-    fix: Fix | null;
     onclose: () => void;
     onend: () => void;
     returnFocus: () => HTMLElement | null | undefined;
@@ -70,24 +65,6 @@
   } = $props();
 
   const session = $derived(shared.session);
-  const nearbyKey = $derived(crewKey(shared.nearbySource));
-  const nearby = $derived(
-    nearbyKey ? untrack(() => new NearbyLink(() => shared.nearbySource)) : null
-  );
-
-  $effect(() => {
-    const link = nearby;
-    return () => link?.close();
-  });
-
-  $effect(() => {
-    const link = nearby;
-    if (link && shared.nearbySource)
-      untrack(() => {
-        link.refresh();
-      });
-  });
-
   const isHost = $derived(session?.role === 'host');
   const formattedCode = $derived(
     session ? formatInviteCode(session.inviteCode) : ''
@@ -428,12 +405,6 @@
       {/if}
 
       <RecoveryList {shared} />
-
-      {#if nearby}
-        {#key nearby}
-          <NearbyCrew link={nearby} {fix} />
-        {/key}
-      {/if}
 
       <section
         aria-labelledby="crew-invite-heading"

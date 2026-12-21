@@ -416,7 +416,6 @@ export const unmoveDrop = (
     trip.endedAt !== null ||
     !isInWater(drop) ||
     drop.placementId !== move.placementId ||
-    drop.alarm ||
     drop.correction ||
     drop.placedAt !== move.placedAt ||
     moves.length !== move.moves

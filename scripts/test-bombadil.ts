@@ -69,7 +69,7 @@ const SCENARIO_CONFIGS: Record<ScenarioName, ScenarioConfig> = {
     width: 393,
     height: 852,
     specPath: 'e2e/bombadil/water.bombadil.ts',
-    mode: 'shared'
+    mode: 'solo'
   },
   'shared-393': {
     name: 'shared-393',
@@ -717,16 +717,12 @@ const evaluateWaterCoverage = (
   steps: readonly TraceStep[]
 ): CoverageSummary => {
   const checks: Record<string, boolean> = {
-    snoozed: false,
-    acknowledged: false,
-    corrected: false,
     planned: false,
     skipped: false,
     recording: false,
     paused: false,
     downloaded: false,
-    offlineMap: false,
-    nearby: false
+    offlineMap: false
   };
   let nonWaitActions = 0;
   for (const step of steps) {
@@ -1266,28 +1262,12 @@ const runScenario = async (
   const handleControl = async (command: string): Promise<void> => {
     controlCounts[command] = (controlCounts[command] ?? 0) + 1;
     if (
-      command === 'waitForAlarm' &&
-      config.name === 'water-393' &&
-      primaryPage
-    ) {
-      const minutes = controlCounts[command] === 1 ? 30 : 10;
-      const now = await primaryPage.evaluate(() => Date.now());
-      await primaryPage.clock.setSystemTime(now + minutes * 60_000);
-      await primaryPage.evaluate(() => {
-        document.dispatchEvent(new Event('visibilitychange'));
-      });
-      return;
-    }
-    if (
       command === 'goOffline' &&
       config.name === 'water-393' &&
-      primaryContext &&
-      hostHandle
+      primaryContext
     ) {
       const context = primaryContext;
-      const host = hostHandle;
       scheduleTimer(80, () => {
-        host.setOffline(true);
         void context.setOffline(true).catch((error: unknown) => {
           if (!disposed) recordPartnerError('goOffline', error);
         });
@@ -1427,11 +1407,7 @@ const runScenario = async (
     });
     primaryContext.on('request', (request) => {
       const reqUrl = request.url();
-      if (
-        reqUrl.includes('-47.1234') ||
-        reqUrl.includes('-128.6543') ||
-        reqUrl.includes('-47.129')
-      ) {
+      if (reqUrl.includes('-47.1234') || reqUrl.includes('-128.6543')) {
         leakedNetworkUrls.push(reqUrl);
       }
     });
@@ -1439,15 +1415,6 @@ const runScenario = async (
       localStorage.setItem('krab.location-explained', 'yes');
     });
 
-    if (config.name === 'water-393') {
-      await stationaryFixes(primaryContext);
-      await primaryPage.clock.install();
-      await primaryContext.route('https://tiles.openfreemap.org/**', (route) =>
-        controlCounts.goOffline
-          ? route.abort('internetdisconnected')
-          : serveTileFixture(route)
-      );
-    }
     if (config.mode === 'shared') {
       const relay = createConvexRelay();
       hostHandle = await relay.attachContext(
@@ -1455,8 +1422,7 @@ const runScenario = async (
         [HOST_USER, OTHER_USER],
         {
           initialSignedIn: HOST_USER.userId,
-          routeWebSocket: false,
-          routeTiles: config.name !== 'water-393'
+          routeWebSocket: false
         }
       );
       await primaryContext.addInitScript((targetWsUrl: string) => {
@@ -1581,9 +1547,11 @@ const runScenario = async (
         .getByRole('button', { name: 'Join trip' })
         .waitFor({ state: 'visible', timeout: 10_000 });
     } else {
-      await primaryContext.route(
-        'https://tiles.openfreemap.org/**',
-        serveTileFixture
+      if (config.name === 'water-393') await stationaryFixes(primaryContext);
+      await primaryContext.route('https://tiles.openfreemap.org/**', (route) =>
+        controlCounts.goOffline
+          ? route.abort('internetdisconnected')
+          : serveTileFixture(route)
       );
       await primaryPage.goto(`${server.origin}/`);
       await primaryPage
@@ -1594,6 +1562,12 @@ const runScenario = async (
           'button[aria-label="Centre on my position"]:not([aria-disabled="true"])'
         )
         .waitFor({ state: 'visible', timeout: 10_000 });
+      if (config.name === 'water-393') {
+        await primaryPage.getByRole('button', { name: 'Drop pot' }).click();
+        await primaryPage
+          .getByRole('button', { name: /^Pot 1,/ })
+          .waitFor({ state: 'visible', timeout: 5000 });
+      }
     }
 
     const cliArgs = buildBombadilArgs({

@@ -44,11 +44,13 @@ const row = (id: string, lon = start.lon): GearRow => ({
 
 it('charges travel, passage allowances, waiting, hauling and the final return to launch', () => {
   const a = row('a', -144.95);
-  const alarm = { id: 'bell', at: 0, minutes: 40, snoozedUntil: 90 * minute };
   const stops = pickupStops(
-    [{ ...a, drop: { ...a.drop, alarm } }, row('b', -144.95)],
+    [a, row('b', -144.95)],
     [],
-    new Map([['b', { extra: '3' }]])
+    new Map<string, StopEdit>([
+      ['a', { soak: '40' }],
+      ['b', { extra: '3' }]
+    ])
   );
   const plan = estimatePickup(stops, {
     ...route,
@@ -67,7 +69,7 @@ it('charges travel, passage allowances, waiting, hauling and the final return to
   expect(first.late).toBe(true);
 });
 
-it('recomputes the later soak limit after a move and removes lifted gear', () => {
+it('uses only the planner minimum after a move and removes lifted gear', () => {
   const a = row('a');
   const b = row('b');
   const edits = new Map([['a', { soak: '45' }]]);
@@ -79,8 +81,7 @@ it('recomputes the later soak limit after a move and removes lifted gear', () =>
       alarm: {
         id: 'alarm',
         at: 10 * minute,
-        minutes: 30,
-        acknowledged: true as const
+        minutes: 90
       }
     }
   };
@@ -94,6 +95,7 @@ it('recomputes the later soak limit after a move and removes lifted gear', () =>
       catch: null
     }
   };
+  expect(pickupStops([moved], [], new Map())[0].readyAt).toBe(10 * minute);
   const stops = pickupStops([moved, lifted], ['b', 'a'], edits);
   const plan = estimatePickup(stops, { ...route, now: 12 * minute });
   assert.isNotNull(plan);

@@ -30,7 +30,7 @@ export const OP_LABELS: Record<SharedOp['type'], string> = {
   collectDrop: 'Collect',
   bringAboard: 'Lift',
   moveDrop: 'Move',
-  adjustSoak: 'Soak change',
+  adjustSoak: 'Details',
   deleteDrop: 'Delete',
   restoreDrop: 'Restore',
   undoDrop: 'Undo',
@@ -90,34 +90,11 @@ export const opValues = (op: SharedOp): readonly OpValue[] => {
       });
     }
   }
-  if (op.type === 'adjustSoak') {
-    const change = op.change;
-    switch (change.type) {
-      case 'correction':
-        values.push(
-          {
-            label: 'Corrected position',
-            text: [change.lat, change.lon].join(', ')
-          },
-          { label: 'Reason', text: change.reason }
-        );
-        break;
-      case 'restore':
-        values.push({ label: 'Position', text: 'Restore original' });
-        break;
-      case 'alarm':
-        values.push({
-          label: 'Soak alarm',
-          text: change.minutes ? String(change.minutes) + ' min' : 'Off'
-        });
-        break;
-      case 'acknowledge':
-        values.push({ label: 'Soak alarm', text: 'Acknowledged' });
-        break;
-      case 'snooze':
-        values.push({ label: 'Soak alarm', text: 'Snooze 10 min' });
-        break;
-    }
+  if (op.type === 'adjustSoak' && op.change.type === 'correction') {
+    values.push(
+      { label: 'Position', text: [op.change.lat, op.change.lon].join(', ') },
+      { label: 'Reason', text: op.change.reason }
+    );
   }
   if ('kind' in op && op.kind) {
     values.push({ label: 'Gear type', text: KIND_NAMES[op.kind] });
